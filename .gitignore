@@ -1,0 +1,16 @@
+# macOS / Windows
+.DS_Store
+Thumbs.db
+
+# 편집기
+.idea/
+.vscode/
+*.swp
+
+# 비밀값은 절대 커밋하지 않습니다
+.env
+.env.*
+*.key
+
+# 로그
+*.log
