@@ -1191,6 +1191,23 @@ function timerElapsedMs(t, now = Date.now()) {
   return base + Math.max(0, now - started);
 }
 
+/**
+ * 서버 snapshot은 elapsedMs에 이미 진행 중인 구간(now - startedAt)까지 더해서 내려준다.
+ * 화면은 elapsedMs를 '기준 누적값'으로 두고 timerElapsedMs에서 구간을 한 번만 더하므로,
+ * 저장 전에 서버 값에서 구간을 빼서 기준값만 남긴다. 서버·브라우저 시각 차이와 전송 지연은
+ * 0 클램프로 흡수한다(다음 폴링에서 서버 값으로 다시 맞춰지므로 오차가 쌓이지 않는다).
+ */
+function baseElapsedMsOf(item, now = Date.now()) {
+  const reported = Math.max(0, Number(item.elapsedMs) || 0);
+  if (!item.running || typeof item.startedAt !== 'string') return reported;
+  const started = Date.parse(item.startedAt);
+  if (Number.isNaN(started)) return reported;
+  const base = Math.max(0, reported - Math.max(0, now - started));
+  // 서버 snapshot을 만든 시각과 브라우저가 받은 시각의 1초 미만 차이를 흡수해
+  // '55분'이 '54분'으로 깎여 보이는 경계 오차를 막는다.
+  return Math.round(base / 1000) * 1000;
+}
+
 function timerDueMs(t, now = Date.now()) {
   if (!t || !t.nextDueAt) return null;
   const due = Date.parse(t.nextDueAt);
@@ -1497,7 +1514,7 @@ function applyTimers(payload) {
       intervalMinutes: Number(item.intervalMinutes) > 0 ? Number(item.intervalMinutes) : cur.intervalMinutes,
       running: Boolean(item.running),
       startedAt: typeof item.startedAt === 'string' ? item.startedAt : null,
-      elapsedMs: Number.isFinite(Number(item.elapsedMs)) ? Math.max(0, Number(item.elapsedMs)) : cur.elapsedMs,
+      elapsedMs: Number.isFinite(Number(item.elapsedMs)) ? baseElapsedMsOf(item) : cur.elapsedMs,
       lastRecordedAt: typeof item.lastRecordedAt === 'string' ? item.lastRecordedAt : null,
       nextDueAt: typeof item.nextDueAt === 'string' ? item.nextDueAt : null,
       history: Array.isArray(item.history) ? item.history.slice(-10) : cur.history,
@@ -2542,6 +2559,7 @@ window.HomeHub = {
   timerAction,
   timerView,
   localAlerts,
+  applyTimers,
   get pendingRelayCount() { return relayPending.size; },
 };
 

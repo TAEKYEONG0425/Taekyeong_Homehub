@@ -272,6 +272,51 @@ test('프론트 — 앱 부팅·타이머 5개 렌더·상태 전이', async () 
   assert.equal(HH.state.timers.feeding.elapsedMs, 0);
 });
 
+test('프론트 — 실행 중 타이머 경과 시간이 두 번 더해지지 않음(회귀)', async () => {
+  const { sandbox, byId } = createHarness(html);
+  const HH = sandbox.HomeHub;
+  const now = Date.now();
+  const MIN = 60 * 1000;
+  const startedAt = new Date(now - 45 * MIN).toISOString();
+
+  // 서버 lib/timers.mjs의 snapshotTimer는 elapsedMs에 진행 중 구간까지 더해 내려준다.
+  const applied = HH.applyTimers({
+    timers: [{
+      id: 'feeding', label: '수유·분유', short: '수유', icon: '🍼', intervalMinutes: 180,
+      running: true, startedAt, elapsedMs: 45 * MIN, lastRecordedAt: null,
+      nextDueAt: new Date(now + 135 * MIN).toISOString(), history: [],
+    }],
+    alerts: [],
+  });
+  assert.equal(applied, true);
+
+  const t = HH.state.timers.feeding;
+  assert.equal(t.running, true);
+  assert.ok(t.elapsedMs < MIN, `진행 구간이 기준값에 남았습니다: ${t.elapsedMs}ms`);
+
+  const view = HH.timerView(t);
+  assert.ok(view.sub.startsWith('45분 경과'), view.sub);
+  assert.ok(!view.sub.includes('1시간 30분'), view.sub);
+  assert.ok(byId.get('timer-feeding-sub').textContent.startsWith('45분 경과'), byId.get('timer-feeding-sub').textContent);
+  assert.ok(!byId.get('timer-feeding-sub').textContent.includes('1시간 30분'), byId.get('timer-feeding-sub').textContent);
+  assert.equal(byId.get('timer-feeding-chip').textContent, '돌아가는 중');
+
+  // 일시정지로 10분 쌓인 타이머를 이어 45분째 돌리는 중 → 서버 elapsedMs는 55분, 화면도 55분.
+  HH.applyTimers({
+    timers: [{
+      id: 'feeding', label: '수유·분유', short: '수유', icon: '🍼', intervalMinutes: 180,
+      running: true, startedAt, elapsedMs: 55 * MIN, lastRecordedAt: null,
+      nextDueAt: new Date(now + 135 * MIN).toISOString(), history: [],
+    }],
+    alerts: [],
+  });
+  const resumed = HH.state.timers.feeding;
+  assert.ok(Math.abs(resumed.elapsedMs - 10 * MIN) < 1000, `기준 누적값: ${resumed.elapsedMs}ms`);
+  const resumedView = HH.timerView(resumed);
+  assert.ok(resumedView.sub.startsWith('55분 경과'), resumedView.sub);
+  assert.ok(!resumedView.sub.includes('1시간 40분'), resumedView.sub);
+});
+
 test('프론트 — 임박/초과 알림과 한국어 문구', () => {
   const { sandbox } = createHarness(html);
   const HH = sandbox.HomeHub;
