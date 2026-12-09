@@ -8,12 +8,17 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer } from './helpers.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHarness, startTestServer } from './helpers.mjs';
 import { dayStamp } from '../lib/dday.mjs';
 import { upsertTimetreeEvent, snapshotDay } from '../lib/schedule.mjs';
 import { parseVoice } from '../lib/voice-parser.mjs';
 
 const TZ = 'Asia/Seoul';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const TODAY = dayStamp(Date.now(), TZ);
 const TOMORROW = dayStamp(Date.now() + 86_400_000, TZ);
 const LOVER = '98714789';
@@ -352,6 +357,42 @@ test('일정 쓰기 — 보관 기간(180일)보다 오래된 타임트리 일�
 
   const day = await s.get(`/api/schedule?date=${TODAY}`);
   assert.deepEqual(day.body.events.map((event) => event.title), ['오늘 일정']);
+});
+
+test('화면 — 「일정을 올릴 달력」 목록과 지금 올라가는 달력을 보여 준다', async () => {
+  const { sandbox, byId } = createHarness(HTML);
+  const HH = sandbox.HomeHub;
+  HH.state.timetree = {
+    mode: 'session',
+    enabled: true,
+    label: '연동됨',
+    needsReconnect: false,
+    intervalMinutes: 15,
+    calendars: [
+      { id: LOVER, name: '캘린더', selected: true },
+      { id: WORK, name: '업무', selected: true },
+    ],
+    selectedCalendars: [LOVER, WORK],
+    write: { ready: true, auto: true, calendarId: LOVER, calendarName: '캘린더' },
+    session: { saved: true, masked: '_session_id=••••' },
+    ics: { kind: 'url', configured: false },
+    lastSyncText: '12월 10일 04:16',
+    count: 114,
+    next: [],
+  };
+  HH.renderTimetree();
+
+  const options = byId.get('timetree-write-calendar').innerHTML;
+  assert.ok(options.includes(`value="${LOVER}"`), options);
+  assert.ok(options.includes(`value="${WORK}"`), options);
+  assert.match(options, /자동/);
+  assert.match(byId.get('timetree-write-state').textContent, /종일 일정으로 올라가요/);
+  assert.match(byId.get('timetree-write-state').textContent, /캘린더/);
+
+  // 직접 고른 달력이 있으면 그 달력이 선택된 채로 보인다.
+  HH.state.timetree = { ...HH.state.timetree, write: { ready: true, auto: false, calendarId: WORK, calendarName: '업무' } };
+  HH.renderTimetree();
+  assert.equal(byId.get('timetree-write-calendar').value, WORK);
 });
 
 test('음성 파서 — 날짜 표현과 일정 이름을 갈라 낸다', () => {
