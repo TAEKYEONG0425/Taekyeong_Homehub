@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="태경 홈허브">
-<meta name="description" content="거실 아이패드 홈허브 — 조명·TV·가전·차량을 한 화면에서 제어하고, 링콩 에이전트에게 말로 부탁하세요.">
+<meta name="description" content="거실 홈허브 — 육아 타이머·조명·TV·가전·차량을 한 화면에서 제어하고, 폰이나 태블릿에서 말로 부탁하세요.">
 <title>태경 홈허브 · HomeHub</title>
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f7d6a'/%3E%3Cpath d='M8 17l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 8 25z' fill='%23fff'/%3E%3C/svg%3E">
@@ -63,6 +63,15 @@
     <div class="mode-chips" id="mode-chips"></div>
     <span class="modes-hint" id="mode-hint">한 번 누르면 집 전체가 그 모드로 바뀌어요</span>
   </nav>
+
+  <section class="baby" id="baby" aria-labelledby="sec-baby-title">
+    <div class="section-head baby-head">
+      <h2 id="sec-baby-title">육아 타이머</h2>
+      <p class="section-sub" id="timer-summary" data-level="" role="status" aria-live="polite">다음 알림을 계산하는 중…</p>
+      <span class="baby-hint">한 번 누르면 기록 · 수유는 ml까지 · 말로도 “분유 타이머 시작해”</span>
+    </div>
+    <div class="timer-grid" id="timer-grid"></div>
+  </section>
 
   <main class="layout">
     <div class="main-col">
@@ -155,7 +164,7 @@
     <form class="voice-form" id="voice-form" autocomplete="off">
       <label class="sr-only" for="voice-input">명령 입력</label>
       <input class="voice-input" id="voice-input" type="text" inputmode="text" enterkeyhint="send"
-             placeholder="예: 거실 조명 켜줘 · TV 볼륨 20 · 외출 모드">
+             placeholder="예: 분유 타이머 시작해 · 기저귀 갈았어 · 거실 불 꺼">
       <button class="send-btn" type="submit" aria-label="명령 실행">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4.5 12h14"></path>
@@ -163,6 +172,47 @@
         </svg>
       </button>
     </form>
+
+    <button class="tts-btn" id="tts-btn" type="button" aria-pressed="true" aria-label="몬치치 음성 안내 켜져 있음"
+            title="몬치치 음성 안내 켜짐 — 눌러서 끄기">
+      <svg class="tts-on-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 9.2h3.2L12 5.4v13.2L7.2 14.8H4z"></path>
+        <path d="M15.4 9a4.2 4.2 0 0 1 0 6"></path>
+        <path d="M18 6.6a7.6 7.6 0 0 1 0 10.8"></path>
+      </svg>
+      <svg class="tts-off-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 9.2h3.2L12 5.4v13.2L7.2 14.8H4z"></path>
+        <path d="M16 9.6l4.4 4.8"></path>
+        <path d="M20.4 9.6L16 14.4"></path>
+      </svg>
+    </button>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="log-sheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="log-sheet-title">
+    <header class="sheet-head">
+      <h3 id="log-sheet-title">기록</h3>
+      <button class="sheet-close" id="log-sheet-close" type="button" aria-label="닫기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18"></path>
+        </svg>
+      </button>
+    </header>
+    <p class="sheet-sub" id="log-sheet-hint">방금 있었던 일을 남겨 주세요.</p>
+    <div class="amount-row" id="log-amounts" hidden></div>
+    <label class="sheet-field" for="log-amount" id="log-amount-field" hidden>
+      <span>직접 입력 (ml)</span>
+      <input id="log-amount" type="number" inputmode="numeric" min="0" max="500" step="5" placeholder="80">
+    </label>
+    <label class="sheet-field" for="log-note">
+      <span>메모 (선택)</span>
+      <input id="log-note" type="text" maxlength="60" autocomplete="off" placeholder="예: 분유 · 왼쪽 20분">
+    </label>
+    <div class="sheet-actions">
+      <button class="ghost-btn" id="log-cancel" type="button">취소</button>
+      <button class="primary-btn" id="log-save" type="button">기록하기</button>
+    </div>
   </div>
 </div>
 

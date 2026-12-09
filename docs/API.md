@@ -220,7 +220,7 @@
 
 ## 6. 음성 명령
 
-`POST /api/voice` — 파싱과 실행을 한 번에 합니다. 아이패드 Web Speech API(`ko-KR`)와 링콩 앱 「금콩아」가 같은 규격을 씁니다.
+`POST /api/voice` — 파싱과 실행을 한 번에 합니다. 태블릿·폰 Web Speech API(`ko-KR`)와 링콩 앱 「금콩아」가 같은 규격을 씁니다.
 
 ```json
 { "text": "분유 타이머 시작해" }
