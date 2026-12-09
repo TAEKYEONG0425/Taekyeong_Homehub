@@ -2912,6 +2912,27 @@ function renderTimetree() {
       ? list.map((item) => `<label class="timetree-calendar"><input type="checkbox" data-calendar="${esc(item.id)}"${item.selected ? ' checked' : ''}> ${esc(item.name)}</label>`).join('')
       : '<span class="timetree-hint">쿠키를 저장하면 캘린더 목록이 여기에 보여요.</span>';
   }
+  // 일정을 올릴 달력 — 비우면 '자동'(고른 달력 중 첫 번째 = 1번 공유 달력).
+  const writeSelect = $('#timetree-write-calendar');
+  const writeState = $('#timetree-write-state');
+  if (writeSelect) {
+    const list = Array.isArray(tt.calendars) ? tt.calendars : [];
+    const selectedId = String((tt.write && tt.write.calendarId) || '');
+    const options = [`<option value="">자동 — 첫 번째 달력</option>`]
+      .concat(list.map((item) => `<option value="${esc(item.id)}"${item.id === selectedId ? ' selected' : ''}>${esc(item.name)} (${esc(item.id)})</option>`));
+    const html = options.join('');
+    if (writeSelect.innerHTML !== html) writeSelect.innerHTML = html;
+    if (active !== writeSelect && !timetreeDirty) writeSelect.value = tt.write && tt.write.auto === false ? selectedId : '';
+  }
+  if (writeState) {
+    const ready = Boolean(tt.write && tt.write.ready);
+    const name = tt.write && tt.write.calendarName ? String(tt.write.calendarName) : '첫 번째 달력';
+    writeState.textContent = !enabled
+      ? '타임트리 로그인 연동을 켜면 홈허브에서 만든 일정이 타임트리에도 종일 일정으로 올라가요.'
+      : ready
+        ? `지금은 '${name}'에 종일 일정으로 올라가요.`
+        : '타임트리 로그인 쿠키를 저장하면 홈허브에서 만든 일정이 타임트리에도 종일 일정으로 올라가요.';
+  }
   if (icsUrlInput && active !== icsUrlInput && tt.ics && tt.ics.urlMasked && !icsUrlInput.value) {
     icsUrlInput.placeholder = `${tt.ics.urlMasked} (저장됨 · 바꿀 때만 새로 입력)`;
   }
@@ -2933,6 +2954,8 @@ function timetreeFormPayload() {
     else if (!(timetreeView()?.session?.saved)) return { ok: false, message: '타임트리 로그인 쿠키를 붙여 넣어 주세요.' };
     const chosen = selectedTimetreeCalendars();
     if (chosen) payload.calendars = chosen;
+    const writeSelect = $('#timetree-write-calendar');
+    if (writeSelect) payload.writeCalendar = String(writeSelect.value || '');
   }
   if (mode === 'ics') {
     const icsUrlInput = $('#timetree-ics-url');
@@ -3295,6 +3318,7 @@ async function saveEvent(payload, id = null) {
       renderToday();
       renderStandbyTimers(Date.now(), { rebuild: true });
       toast(body.message || '일정을 저장했어요');
+      if (body.warning) toast(body.warning, 'warn');
       return body;
     }
     if (id) {
@@ -3349,7 +3373,15 @@ function openStandbyForm(kind, id = null) {
   const title = $('#standby-sheet-title');
   if (title) title.textContent = `${isDday ? 'D-day' : '일정'} ${item ? '수정' : '추가'}`;
   const hint = $('#standby-sheet-hint');
-  if (hint) hint.textContent = isDday ? '다가오는 날을 담아 두면 대기 화면에 보여요.' : '오늘 일정 카드에 바로 보여요.';
+  if (hint) {
+    const tt = timetreeView();
+    const willPush = Boolean(tt && tt.enabled && tt.write && tt.write.ready);
+    hint.textContent = isDday
+      ? '다가오는 날을 담아 두면 대기 화면에 보여요.'
+      : willPush
+        ? '오늘 일정 카드에 바로 보이고, 타임트리에도 종일 일정으로 올라가요.'
+        : '오늘 일정 카드에 바로 보여요.';
+  }
 
   const titleInput = $('#standby-form-title');
   if (titleInput) titleInput.value = item ? String(item.title || '') : '';
