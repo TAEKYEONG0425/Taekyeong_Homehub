@@ -2669,6 +2669,10 @@ function setStandbyTab(tab) {
   } else {
     stopFrameRotation();
   }
+  // 탭을 바꾸면 이전 탭에서 내려 둔 스크롤 위치를 그대로 두지 않고 맨 위부터 보여 준다.
+  const leftPane = $('#standby-left');
+  if (leftPane) leftPane.scrollTop = 0;
+  if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, left: 0 });
 }
 
 /* ------------------------------------------------------------ 모드 전환 */
