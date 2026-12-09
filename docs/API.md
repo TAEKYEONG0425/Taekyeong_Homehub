@@ -866,7 +866,7 @@ curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
 | `HOMEHUB_TTS_CACHE` / `HOMEHUB_TTS_CACHE_TTL_MINUTES` | `60` / `30` | 문장 캐시 개수·유지 시간 |
 | `HOMEHUB_TTS_RATE_PER_MINUTE` | `60` | 한 클라이언트 분당 요청 상한(0이면 제한 없음) |
 | `HOMEHUB_TTS_ENDPOINT` | Edge 읽기 API | 테스트·자체 프록시용 주소 재정의 |
-| `HOMEHUB_TTS_GEC_VERSION` | `1-143.0.3650.75` | Edge 클라이언트 버전 표시(서버가 거절하면 올린다) |
+| `HOMEHUB_TTS_GEC_VERSION` | `2-143.0.3650.75` | Edge 토큰 형식·클라이언트 버전. 앞의 `2-`가 Sec-MS-GEC v2를 뜻한다(2026-10부터 v2만 허용, `1-`이면 403) |
 
 ## 15. 테스트
 

@@ -57,18 +57,34 @@ test('tts — SSML: 문장은 이스케이프하고 목소리는 화이트리스
   assert.throws(() => buildSsml('안녕', 'ko-KR-NopeNeural'), /목소리/);
 });
 
-test('tts — Sec-MS-GEC: 64자 대문자 hex, 5분 창 안에서는 같은 값', () => {
+test('tts — Sec-MS-GEC v2: `<16 hex>-<64 hex>`이고 5분 창 안에서는 같은 값', () => {
   const base = Date.UTC(2026, 11, 9, 12, 0, 0);
   const first = edgeSecMsGec(base);
-  assert.match(first, /^[0-9A-F]{64}$/);
+  assert.match(first, /^[0-9A-F]{16}-[0-9A-F]{64}$/);
   assert.equal(edgeSecMsGec(base + 60_000), first);
   assert.equal(edgeSecMsGec(base + 299_000), first);
   assert.notEqual(edgeSecMsGec(base + 300_000), first);
-  // 파이썬으로 따로 계산한 값과 같은지(윈도 epoch·300초 내림·1e7 틱·SHA-256 대문자).
+  // 공개 구현 rany2/edge-tts 7.3.1(파이썬)이 같은 시각에 만드는 값과 같은지.
   assert.equal(
-    edgeSecMsGec(Date.UTC(2026, 11, 9, 20, 13, 58)),
+    edgeSecMsGec(1791888000 * 1000),
+    '492D7694A183A45E-56E821F95D4579C5B7C7E33DC7303FF379EC36D510213555BBBB9EB17EF15876',
+  );
+  assert.equal(
+    edgeSecMsGec(1765312276 * 1000),
+    'BAAA4F52FE82EE56-5CF6B33125F9E305A57DB34D6450F0F44A184241799D74231BF42B275931DD0A',
+  );
+  assert.equal(
+    edgeSecMsGec(1700000000 * 1000),
+    '2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2',
+  );
+});
+
+test('tts — Sec-MS-GEC v1: 예전 형식(64자 hex)도 버전을 지정하면 그대로 만든다', () => {
+  assert.equal(
+    edgeSecMsGec(Date.UTC(2026, 11, 9, 20, 13, 58), '1-143.0.3650.75'),
     '4B5182CDD9BA5F30CC8A75CD6B9E7B42C6C6D4EBE188402DBA2986F058857815',
   );
+  assert.match(edgeSecMsGec(Date.UTC(2026, 11, 9, 20, 13, 58), '1-143.0.3650.75'), /^[0-9A-F]{64}$/);
 });
 
 test('tts — X-Timestamp: Edge가 쓰는 자바스크립트식 UTC 문자열', () => {
@@ -502,7 +518,8 @@ test('edge — 가짜 서버와 실제로 합성한다(SSML·설정·오디오 �
 
     const params = new URL(edge.seen.url, 'ws://local').searchParams;
     assert.equal(params.get('TrustedClientToken'), '6A5AA1D4EAFF4E9FB37E23D68491D6F4');
-    assert.match(params.get('Sec-MS-GEC'), /^[0-9A-F]{64}$/);
+    assert.match(params.get('Sec-MS-GEC'), /^[0-9A-F]{16}-[0-9A-F]{64}$/);
+    assert.equal(params.get('Sec-MS-GEC-Version'), '2-143.0.3650.75');
     assert.ok(params.get('ConnectionId'));
 
     const config = edge.seen.messages.find((m) => m.includes('Path:speech.config'));
