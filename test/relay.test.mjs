@@ -160,3 +160,33 @@ test('NORR — 방 열쇠가 없으면 들어오는 결과를 거절한다', asy
   const res = await s.post('/api/norr/incoming', { text: '[HOMEHUB_RES] {"id":"cmd_001","ok":true}' });
   assert.equal(res.status, 401);
 });
+
+test('릴레이 — 아직 건네지 않은 같은 명령은 마지막 하나만 남긴다', async (t) => {
+  const s = await startTestServer();
+  t.after(() => s.close());
+
+  // 폰이 꺼져 있을 때 버튼을 여러 번 누르면 큐가 같은 일로 쌓이지 않는다.
+  const first = await s.post('/api/command', { route: 'thinqapp', target: 'tv', action: 'turn_on' });
+  const second = await s.post('/api/command', { route: 'thinqapp', target: 'tv', action: 'turn_on' });
+  const third = await s.post('/api/command', { route: 'thinqapp', target: 'tv', action: 'turn_on' });
+  assert.notEqual(first.body.commandId, second.body.commandId);
+
+  let pending = await s.get('/api/relay/pending');
+  assert.deepEqual(pending.body.commands.map((c) => c.id), [third.body.commandId]);
+
+  // 뜻이 달라지는 동작(볼륨 올리기)은 합치지 않는다.
+  await s.post('/api/command', { route: 'thinqapp', target: 'tv', action: 'volume_step', params: { delta: 10 } });
+  await s.post('/api/command', { route: 'thinqapp', target: 'tv', action: 'volume_step', params: { delta: 10 } });
+  pending = await s.get('/api/relay/pending');
+  assert.equal(pending.body.commands.filter((c) => c.action === 'volume_step').length, 2);
+
+  // 이미 폰이 가져간 명령은 합치지 않는다(결과를 기다리는 중).
+  const delivered = await s.get('/api/relay/pending');
+  assert.ok(delivered.body.commands.length >= 3);
+  const again = await s.post('/api/command', { route: 'thinqapp', target: 'tv', action: 'turn_on' });
+  const after = await s.get('/api/relay/pending');
+  const turnOns = after.body.commands.filter((c) => c.action === 'turn_on');
+  assert.equal(turnOns.length, 2);
+  assert.ok(turnOns.some((c) => c.id === again.body.commandId));
+  assert.ok(turnOns.some((c) => c.id === third.body.commandId));
+});
