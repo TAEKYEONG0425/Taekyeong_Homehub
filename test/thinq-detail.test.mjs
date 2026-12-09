@@ -401,6 +401,29 @@ test('전력 — 지원 기기는 어제·이번 달 사용량을 kWh로 준다'
   assert.match(usageCall.search.get('startDate'), /^\d{8}$/);
 });
 
+test('전력 — LG 실제 응답 모양(response.result)에서도 사용량을 읽는다', async () => {
+  // 실제 LG 응답은 { messageId, timestamp, response: { resultCode, result: {...} } } 처럼 한 겹 더 들어간다.
+  // 이 모양을 못 벗기면 지원하는 기기도 '미지원'으로 잘못 나온다(2026-12-10 실서버 확인).
+  const fetchImpl = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === '/devices') return jsonResponse({ messageId: 'm', timestamp: 't', response: DEVICES });
+    if (parsed.pathname === `/devices/energy/${WASHER}/profile`) {
+      return jsonResponse({ messageId: 'm', timestamp: 't', response: { resultCode: '0000', result: { property: ['energyUsage'] } } });
+    }
+    if (parsed.pathname === `/devices/energy/${WASHER}/usage`) {
+      const value = parsed.searchParams.get('period') === 'MONTHLY' ? 15000 : 900;
+      return jsonResponse({ messageId: 'm', timestamp: 't', response: { resultCode: '0000', result: { dataList: [{ energyUsage: value }] } } });
+    }
+    return jsonResponse({}, 404);
+  };
+  const thinq = adapter(fetchImpl);
+  const usage = await thinq.energy(WASHER);
+  assert.equal(usage.ok, true);
+  assert.equal(usage.yesterdayWh, 900);
+  assert.equal(usage.yesterdayKwh, 0.9);
+  assert.equal(usage.thisMonthKwh, 15);
+});
+
 test('전력 — 미지원 모델은 오류 없이 unsupported로 돌려준다', async () => {
   const thinq = adapter(makeFetch({ energy: {} }));
   const usage = await thinq.energy(DRYER);
