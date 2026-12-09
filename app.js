@@ -22,6 +22,7 @@ const CONFIG = {
     office: '/api/office',
     timers: '/api/timers',
     timerAlerts: '/api/timers/alerts',
+    baby: '/api/baby',
     voice: '/api/voice',
     mascot: '/api/mascot',
     standby: '/api/standby',
@@ -58,6 +59,21 @@ const CONFIG = {
   frameMaxBytes: 5 * 1024 * 1024,
   frameShrinkEdge: 1600,
   standbyPollMs: 120000,
+  /** 야간 저자극 모드 — 이 시간(로컬)에는 자동으로 어두운 톤. */
+  night: { startHour: 22, endHour: 6 },
+  /** 음성 인식 신뢰도가 이보다 낮으면 바로 실행하지 않고 한 번 더 묻습니다. */
+  minConfidence: 0.45,
+  /** 마이크가 없는 브라우저에서도 누를 수 있는 빠른 명령. */
+  voiceChips: [
+    '분유 120ml 먹였어',
+    '모유 왼쪽 먹였어',
+    '기저귀 소변 갈았어',
+    '10분 전부터 잤어',
+    '지금 깼어',
+    '마지막 수유 언제야?',
+    '오늘 얼마나 잤어?',
+    '방금 거 취소해',
+  ],
 };
 
 const AGENTS = [
@@ -129,6 +145,7 @@ function emptyTimers() {
       elapsedMs: 0,
       lastRecordedAt: null,
       nextDueAt: null,
+      undoable: false,
       history: [],
     };
   }
@@ -165,6 +182,8 @@ const state = {
   car: { engine: false, locked: true, climate: false, temp: 22 },
   timers: emptyTimers(),
   timerAlerts: [],
+  baby: null,
+  nightOverride: null,
   relayPendingCount: 0,
   /** 대기 화면 — panel은 'standby'(액자) 또는 'control'(제어판). */
   panel: 'standby',
@@ -1227,6 +1246,10 @@ async function handleAction(act, el) {
     case 'timer:pause': return timerAction(el.dataset.timer, 'pause');
     case 'timer:log': return logTimerNow(el.dataset.timer);
     case 'timer:reset': return armTimerReset(el);
+    case 'timer:undo': return undoTimerNow(el && el.dataset ? el.dataset.timer : 'all');
+    case 'timer:backdate': return backdateTimer(el.dataset.timer, Number(el.dataset.minutes));
+    case 'night:toggle': return toggleNightMode();
+    case 'voice:chip': return handleText(el.dataset.text);
     case 'panel:control': return setPanel('control');
     case 'panel:standby': return setPanel('standby');
     case 'standby:tab': return setStandbyTab(el.dataset.tab);
@@ -1328,6 +1351,21 @@ function lastEntryOf(t) {
   return null;
 }
 
+/** 기록 한 건을 짧게 — "02:55 · 분유 120ml", "02:55 · 모유 왼쪽", "02:55 · 대변". */
+function entryShortText(entry) {
+  if (!entry) return '';
+  const bits = [];
+  if (entry.mode === 'formula') bits.push('분유');
+  else if (entry.mode === 'pumped') bits.push('유축');
+  else if (entry.mode === 'breast') bits.push(entry.side === 'left' ? '모유 왼쪽' : entry.side === 'right' ? '모유 오른쪽' : '모유');
+  if (entry.amountMl != null) bits.push(`${entry.amountMl}ml`);
+  if (entry.diaper === 'pee') bits.push('소변');
+  else if (entry.diaper === 'poop') bits.push('대변');
+  else if (entry.diaper === 'both') bits.push('소변·대변');
+  if (!bits.length && entry.note) bits.push(String(entry.note).slice(0, 24));
+  return `${fmtClock(entry.at)}${bits.length ? ` · ${bits.join(' ')}` : ''}`.trim();
+}
+
 function dueParts(due) {
   if (due > 0) return { main: fmtSpan(due, 'ceil'), unit: '남음' };
   if (due > -MINUTE_MS) return { main: '지금', unit: '' };
@@ -1340,9 +1378,7 @@ function timerView(t, now = Date.now()) {
   const due = timerDueMs(t, now);
   const level = timerLevelOf(t, now);
   const last = lastEntryOf(t);
-  const lastText = last
-    ? `${fmtClock(last.at)}${last.amountMl != null ? ` · ${last.amountMl}ml` : last.note ? ` · ${String(last.note).slice(0, 24)}` : ''}`.trim()
-    : '';
+  const lastText = entryShortText(last);
 
   let main = '—';
   let unit = '';
@@ -1420,6 +1456,12 @@ function timerTile(def) {
       <button class="timer-btn" type="button" id="timer-${def.id}-reset"
               data-act="timer:reset" data-timer="${def.id}">리셋</button>
     </div>
+    <div class="timer-backdate" id="timer-${def.id}-backdate" hidden>
+      <span class="timer-backdate-label">전부터</span>
+      <button class="backdate-chip" type="button" data-act="timer:backdate" data-timer="${def.id}" data-minutes="5">5분 전</button>
+      <button class="backdate-chip" type="button" data-act="timer:backdate" data-timer="${def.id}" data-minutes="10">10분 전</button>
+      <button class="backdate-chip" type="button" data-act="timer:backdate" data-timer="${def.id}" data-minutes="15">15분 전</button>
+    </div>
   </article>`;
 }
 
@@ -1473,6 +1515,9 @@ function updateTimerTiles() {
       reset.classList.toggle('is-armed', armed);
       reset.setAttribute('aria-label', armed ? `${def.label} 타이머 리셋 확인` : `${def.label} 타이머 리셋`);
     }
+
+    const backdate = document.getElementById(`timer-${def.id}-backdate`);
+    if (backdate) backdate.hidden = !t.running;
   }
 }
 
@@ -1571,6 +1616,7 @@ function syncAlertState(alerts) {
 
 function applyTimers(payload) {
   if (!payload || !Array.isArray(payload.timers)) return false;
+  if (payload.baby && typeof payload.baby === 'object') state.baby = payload.baby;
   for (const item of payload.timers) {
     const def = TIMER_DEFS.find((d) => d.id === item.id);
     if (!def || !item || typeof item !== 'object') continue;
@@ -1586,6 +1632,7 @@ function applyTimers(payload) {
       elapsedMs: Number.isFinite(Number(item.elapsedMs)) ? baseElapsedMsOf(item) : cur.elapsedMs,
       lastRecordedAt: typeof item.lastRecordedAt === 'string' ? item.lastRecordedAt : null,
       nextDueAt: typeof item.nextDueAt === 'string' ? item.nextDueAt : null,
+      undoable: Boolean(item.undoable),
       history: Array.isArray(item.history) ? item.history.slice(-10) : cur.history,
     };
   }
@@ -1602,12 +1649,16 @@ function applyTimers(payload) {
       ? payload.timerAlerts
       : localAlerts();
   syncAlertState(alerts);
+  renderBabySummary();
+  applyNightMode();
   return true;
 }
 
 function tickTimers() {
   if (document.hidden) return;
   updateTimerTiles();
+  renderBabySummary();
+  applyNightMode();
   syncAlertState(localAlerts());
 }
 
@@ -1680,13 +1731,29 @@ function demoTimerAction(id, action, payload = {}) {
   } else if (action === 'log') {
     const rawAmount = payload.amountMl;
     const amount = rawAmount === null || rawAmount === undefined || rawAmount === '' ? null : Number(rawAmount);
+    const back = Math.max(0, Math.min(720, Number(payload.backdateMinutes) || 0));
+    const loggedAt = now - back * MINUTE_MS;
+    const loggedIso = new Date(loggedAt).toISOString();
     t.running = false;
     t.startedAt = null;
     t.elapsedMs = 0;
-    t.lastRecordedAt = at;
-    t.nextDueAt = new Date(now + interval).toISOString();
-    history.push({ kind: 'log', at, durationMs: elapsed > 0 ? elapsed : null, note: payload.note || null, amountMl: Number.isFinite(amount) ? amount : null });
-    message = `${t.label}${Number.isFinite(amount) ? ` ${amount}ml` : ''} 기록을 남겼어요.`;
+    t.lastRecordedAt = loggedIso;
+    t.nextDueAt = new Date(loggedAt + interval).toISOString();
+    t.undoable = true;
+    history.push({
+      kind: 'log',
+      at: loggedIso,
+      durationMs: elapsed > 0 ? elapsed : null,
+      note: payload.note || null,
+      amountMl: Number.isFinite(amount) ? amount : null,
+      mode: payload.mode || null,
+      side: payload.side || null,
+      diaper: payload.diaper || null,
+    });
+    const amountText = Number.isFinite(amount) ? ` ${amount}ml` : '';
+    const modeText = payload.mode === 'breast' ? ` 모유${payload.side === 'left' ? ' 왼쪽' : payload.side === 'right' ? ' 오른쪽' : ''}` : payload.mode === 'formula' ? ' 분유' : payload.mode === 'pumped' ? ' 유축' : '';
+    const diaperText = payload.diaper === 'pee' ? ' 소변' : payload.diaper === 'poop' ? ' 대변' : payload.diaper === 'both' ? ' 소변·대변' : '';
+    message = `${t.label}${amountText || modeText}${diaperText} 기록을 남겼어요.${back ? ` (${back}분 전)` : ''}`;
   } else if (action === 'reset') {
     t.running = false;
     t.startedAt = null;
@@ -1732,13 +1799,22 @@ function armTimerReset(el) {
 
 let logTargetId = null;
 let logAmount = null;
+let logMode = null;
+let logSide = null;
+let logDiaper = null;
+let logBackdate = 0;
 
-/** 수유·이유식은 분량을 고르는 시트를 열고, 나머지는 한 번에 기록합니다. */
+/** 수유·이유식은 분량과 방식, 기저귀는 구분을 고르는 시트를 열고, 나머지는 한 번에 기록합니다. */
 function logTimerNow(id) {
   const def = TIMER_DEFS.find((d) => d.id === id);
   if (!def) return undefined;
-  if (def.amounts) return openLogSheet(id);
+  if (def.amounts || id === 'diaper') return openLogSheet(id);
   return timerAction(id, 'log', {});
+}
+
+function syncLogChips(container, attr, value) {
+  if (!container) return;
+  $$('.amount-chip', container).forEach((chip) => chip.setAttribute('aria-pressed', String(chip.dataset[attr] === value)));
 }
 
 function openLogSheet(id) {
@@ -1750,13 +1826,35 @@ function openLogSheet(id) {
 
   logTargetId = id;
   logAmount = null;
+  logMode = null;
+  logSide = null;
+  logDiaper = null;
+  logBackdate = 0;
 
   const title = $('#log-sheet-title');
   if (title) title.textContent = `${t.label} 기록`;
   const hint = $('#log-sheet-hint');
-  if (hint) hint.textContent = def.amounts
-    ? '분량을 고르고 기록하면 다음 알림이 새로 잡혀요.'
-    : '메모를 남기고 기록하면 다음 알림이 새로 잡혀요.';
+  if (hint) {
+    hint.textContent = id === 'diaper'
+      ? '소변·대변을 고르고 기록하면 다음 알림이 새로 잡혀요.'
+      : id === 'feeding'
+        ? '모유는 방향까지, 분유·유축은 ml까지 고르면 오늘 요약에 바로 반영돼요.'
+        : def.amounts ? '분량을 고르고 기록하면 다음 알림이 새로 잡혀요.' : '메모를 남기고 기록하면 다음 알림이 새로 잡혀요.';
+  }
+
+  const feedMode = $('#log-feed-mode');
+  if (feedMode) feedMode.hidden = !(id === 'feeding' || id === 'solid');
+  const feedSide = $('#log-feed-side');
+  if (feedSide) feedSide.hidden = id !== 'feeding';
+  const diaperKind = $('#log-diaper-kind');
+  if (diaperKind) diaperKind.hidden = id !== 'diaper';
+  const backdateRow = $('#log-backdate');
+  if (backdateRow) backdateRow.hidden = false;
+
+  syncLogChips(feedMode, 'mode', logMode);
+  syncLogChips(feedSide, 'side', logSide);
+  syncLogChips(diaperKind, 'diaper', logDiaper);
+  syncLogChips(backdateRow, 'backdate', String(logBackdate));
 
   const amounts = $('#log-amounts');
   if (amounts) {
@@ -1783,6 +1881,10 @@ function closeLogSheet() {
   document.body.classList.remove('sheet-open');
   logTargetId = null;
   logAmount = null;
+  logMode = null;
+  logSide = null;
+  logDiaper = null;
+  logBackdate = 0;
 }
 
 function initLogSheet() {
@@ -1804,6 +1906,25 @@ function initLogSheet() {
     logAmount = Number.isFinite(value) ? value : null;
     if (amounts) $$('.amount-chip', amounts).forEach((chip) => chip.setAttribute('aria-pressed', String(Number(chip.dataset.amount) === logAmount)));
   });
+
+  [['log-feed-mode', 'mode', (v) => { logMode = v; }],
+    ['log-feed-side', 'side', (v) => { logSide = v; if (v && !logMode) logMode = 'breast'; }],
+    ['log-diaper-kind', 'diaper', (v) => { logDiaper = v; }],
+    ['log-backdate', 'backdate', (v) => { logBackdate = Number(v) || 0; }]].forEach(([id, attr, set]) => {
+    const row = $(`#${id}`);
+    if (!row) return;
+    row.addEventListener('click', (event) => {
+      const btn = event.target.closest('.amount-chip');
+      if (!btn || !(attr in btn.dataset)) return;
+      set(btn.dataset[attr]);
+      syncLogChips(row, attr, String(btn.dataset[attr]));
+      if (attr === 'side' && logSide) {
+        const modeRow = $('#log-feed-mode');
+        syncLogChips(modeRow, 'mode', logMode);
+      }
+    });
+  });
+
   $('#log-cancel')?.addEventListener('click', closeLogSheet);
   $('#log-sheet-close')?.addEventListener('click', closeLogSheet);
   sheet.addEventListener('click', (event) => {
@@ -1821,9 +1942,274 @@ function initLogSheet() {
       note: noteInput && noteInput.value.trim() ? noteInput.value.trim() : null,
     };
     if (!def || !Number.isFinite(payload.amountMl)) payload.amountMl = null;
+    if (id === 'feeding' || id === 'solid') {
+      payload.mode = logMode;
+      payload.side = logMode === 'breast' ? logSide : null;
+    }
+    if (id === 'diaper') payload.diaper = logDiaper;
+    if (logBackdate > 0) payload.backdateMinutes = logBackdate;
     closeLogSheet();
     timerAction(id, 'log', payload);
   });
+}
+
+/* ------------------------------------------------- 부모 요약 · 야간 모드 */
+
+/** 화면에서 바로 쓰는 부모 요약 — 서버(lib/baby-stats.mjs)와 같은 규칙, 같은 모양. */
+function localBabyStats(now = Date.now()) {
+  const dayOf = (ms) => {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  };
+  const today = dayOf(now);
+  const logsOf = (t) => (Array.isArray(t && t.history) ? t.history : [])
+    .filter((e) => e && (e.kind === 'log' || e.kind === 'record') && typeof e.at === 'string')
+    .map((e) => ({ ...e, ms: Date.parse(e.at) }))
+    .filter((e) => Number.isFinite(e.ms))
+    .sort((a, b) => a.ms - b.ms);
+  const lastOf = (list) => (list.length ? list[list.length - 1] : null);
+  const sumMl = (list) => list.reduce((s, e) => (Number.isFinite(Number(e.amountMl)) ? s + Number(e.amountMl) : s), 0);
+  const since = (ms) => (Number.isFinite(ms) ? Math.max(0, now - ms) : null);
+
+  const sleepTimer = state.timers.sleep;
+  const sleepLogs = logsOf(sleepTimer);
+  const lastSleep = lastOf(sleepLogs);
+  const sleeping = Boolean(sleepTimer && sleepTimer.running);
+  const awakeMs = sleeping ? 0 : lastSleep ? since(lastSleep.ms) : null;
+
+  const feedingTimer = state.timers.feeding;
+  const feedingLogs = logsOf(feedingTimer);
+  const lastFeed = lastOf(feedingLogs);
+  const diaperTimer = state.timers.diaper;
+  const diaperLogs = logsOf(diaperTimer);
+  const lastDiaper = lastOf(diaperLogs);
+
+  const todayLogs = (list) => list.filter((e) => dayOf(e.ms) === today);
+  const feedToday = todayLogs(feedingLogs);
+  const sleepToday = todayLogs(sleepLogs);
+  const diaperToday = todayLogs(diaperLogs);
+  const breastToday = feedToday.filter((e) => e.mode === 'breast' || (!e.mode && e.amountMl == null));
+  const sleepTotal = sleepToday.reduce((s, e) => s + (Number.isFinite(Number(e.durationMs)) ? Number(e.durationMs) : 0), 0);
+
+  const feedingText = (entry) => {
+    if (!entry) return '';
+    const amount = entry.amountMl != null ? `${Number(entry.amountMl)}ml` : '';
+    if (entry.mode === 'formula') return `분유 ${amount}`.trim();
+    if (entry.mode === 'pumped') return `유축 ${amount}`.trim();
+    if (entry.mode === 'breast') return `모유 ${entry.side === 'left' ? '왼쪽' : entry.side === 'right' ? '오른쪽' : ''}`.trim();
+    return `수유 ${amount}`.trim();
+  };
+  const diaperText = (kind) => (kind === 'pee' ? '소변' : kind === 'poop' ? '대변' : kind === 'both' ? '소변·대변' : '기저귀');
+
+  const awakeText = sleeping
+    ? `자는 중${sleepTimer && sleepTimer.startedAt ? ` · ${fmtSpan(timerElapsedMs(sleepTimer, now), 'floor')}째` : ''}`
+    : awakeMs === null ? '수면 기록 없음' : `깬 지 ${fmtSpan(awakeMs, 'floor')}`;
+
+  const parts = [];
+  if (sleeping) parts.push(awakeText);
+  else if (awakeMs !== null) parts.push(`깬 지 ${fmtSpan(awakeMs, 'floor')}`);
+  if (lastFeed) parts.push(`마지막 수유 ${fmtSpan(since(lastFeed.ms), 'floor')} 전`);
+  if (feedToday.length) parts.push(`오늘 분유·유축 ${sumMl(feedToday)}ml`);
+  if (diaperToday.length) parts.push(`기저귀 ${diaperToday.length}번`);
+  if (!parts.length) parts.push('오늘 기록이 아직 없어요');
+
+  return {
+    now,
+    date: today,
+    awake: { sleeping, awakeMs, text: awakeText },
+    lastFeeding: {
+      at: lastFeed ? lastFeed.at : null,
+      agoMs: lastFeed ? since(lastFeed.ms) : null,
+      amountMl: lastFeed && lastFeed.amountMl != null ? Number(lastFeed.amountMl) : null,
+      mode: lastFeed?.mode || null,
+      side: lastFeed?.side || null,
+      text: lastFeed ? `${feedingText(lastFeed)} · ${fmtSpan(since(lastFeed.ms), 'floor')} 전` : '수유 기록 없음',
+    },
+    lastDiaper: {
+      at: lastDiaper ? lastDiaper.at : null,
+      agoMs: lastDiaper ? since(lastDiaper.ms) : null,
+      kind: lastDiaper?.diaper || null,
+      text: lastDiaper ? `${diaperText(lastDiaper.diaper)} · ${fmtSpan(since(lastDiaper.ms), 'floor')} 전` : '기저귀 기록 없음',
+    },
+    today: {
+      date: today,
+      feeding: {
+        count: feedToday.length,
+        totalMl: sumMl(feedToday),
+        breastCount: breastToday.length,
+        leftCount: breastToday.filter((e) => e.side === 'left').length,
+        rightCount: breastToday.filter((e) => e.side === 'right').length,
+      },
+      sleep: { count: sleepToday.length, totalMs: sleepTotal },
+      diaper: {
+        total: diaperToday.length,
+        pee: diaperToday.filter((e) => e.diaper === 'pee' || e.diaper === 'both').length,
+        poop: diaperToday.filter((e) => e.diaper === 'poop' || e.diaper === 'both').length,
+      },
+    },
+    summary: parts.join(' · '),
+  };
+}
+
+function renderBabySummary(now = Date.now()) {
+  const b = localBabyStats(now);
+  state.baby = b;
+  const awake = $('#baby-awake');
+  if (awake) awake.textContent = b.awake.text;
+  const lastFeed = $('#baby-last-feeding');
+  if (lastFeed) lastFeed.textContent = b.lastFeeding.at ? `마지막 수유 ${b.lastFeeding.text}` : '마지막 수유 기록 없어요';
+  const lastDiaper = $('#baby-last-diaper');
+  if (lastDiaper) lastDiaper.textContent = b.lastDiaper.at ? `마지막 기저귀 ${b.lastDiaper.text}` : '마지막 기저귀 기록 없어요';
+
+  const f = b.today.feeding;
+  const d = b.today.diaper;
+  const todayParts = [];
+  const feedBits = [];
+  if (f.totalMl) feedBits.push(`분유·유축 ${f.totalMl}ml`);
+  if (f.breastCount) feedBits.push(`모유 ${f.breastCount}번`);
+  todayParts.push(feedBits.length ? `오늘 ${feedBits.join(' · ')}` : '오늘 수유 기록 없음');
+  todayParts.push(b.today.sleep.count ? `수면 ${fmtSpan(b.today.sleep.totalMs, 'floor')}` : '수면 기록 없음');
+  todayParts.push(d.total ? `기저귀 ${d.total}번(소변 ${d.pee}·대변 ${d.poop})` : '기저귀 기록 없음');
+  const today = $('#baby-today');
+  if (today) today.textContent = todayParts.join(' · ');
+
+  const undo = $('#baby-undo');
+  if (undo) {
+    const any = timerList().some((t) => t.undoable);
+    undo.disabled = !any;
+    undo.setAttribute('aria-disabled', String(!any));
+  }
+}
+
+const NIGHT_KEY = 'homehub.nightOverride';
+
+function loadNightOverride() {
+  try {
+    const saved = localStorage.getItem(NIGHT_KEY);
+    if (saved === 'on') return true;
+    if (saved === 'off') return false;
+  } catch (_) { /* 저장소 없음 */ }
+  return null;
+}
+
+/** 수면 타이머가 돌거나 밤 시간대(기본 22:00~06:00)면 야간 저자극 모드. */
+function nightModeOn(now = new Date()) {
+  if (state.nightOverride === true) return true;
+  if (state.nightOverride === false) return false;
+  if (state.timers.sleep && state.timers.sleep.running) return true;
+  const hour = now.getHours();
+  const { startHour, endHour } = CONFIG.night;
+  return startHour > endHour ? hour >= startHour || hour < endHour : hour >= startHour && hour < endHour;
+}
+
+function applyNightMode() {
+  const on = nightModeOn();
+  if (document.body && document.body.classList) document.body.classList.toggle('night', on);
+  const btn = $('#night-btn');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(on));
+    btn.dataset.override = state.nightOverride === null ? 'auto' : state.nightOverride ? 'on' : 'off';
+    const label = state.nightOverride === null ? (on ? '야간 모드 (자동으로 켜짐)' : '야간 모드 (자동)') : state.nightOverride ? '야간 모드 켜짐' : '야간 모드 꺼짐';
+    btn.title = label;
+    btn.setAttribute('aria-label', on ? '야간 모드 끄기' : '야간 모드 켜기');
+  }
+  return on;
+}
+
+function toggleNightMode() {
+  const on = nightModeOn();
+  state.nightOverride = !on;
+  try { localStorage.setItem(NIGHT_KEY, state.nightOverride ? 'on' : 'off'); } catch (_) { /* 저장소 없음 */ }
+  applyNightMode();
+  toast(state.nightOverride ? '야간 모드를 켰어요 · 화면을 어둡게 줄였어요' : '야간 모드를 껐어요');
+}
+
+/** 방금 기록 한 번 취소 — 서버면 /api/timers/all/undo, 데모면 화면 기록을 직접 되돌린다. */
+async function undoTimerNow(id = 'all') {
+  if (state.backend !== 'live') return demoUndoTimer(id);
+  try {
+    const res = await request('POST', `${CONFIG.endpoints.timers}/${encodeURIComponent(id)}/undo`, {});
+    const body = res.data || {};
+    if (!res.ok || body.ok === false) {
+      toast(body.message || '되돌릴 기록이 없어요', 'warn');
+      return null;
+    }
+    if (Array.isArray(body.timers)) applyTimers({ timers: body.timers, alerts: body.timerAlerts, baby: body.baby });
+    else if (body.timer) applyTimers({ timers: [body.timer], alerts: body.timerAlerts, baby: body.baby });
+    syncAll();
+    setBubble('done', (body.mascot && body.mascot.text) || body.message, 5200);
+    if (body.speech) TTS.speak(body.speech);
+    toast(body.message);
+    return body;
+  } catch (err) {
+    toast(`되돌리지 못했어요 (${err.message})`, 'warn');
+    return null;
+  }
+}
+
+function demoUndoTimer(id = 'all') {
+  const candidates = (id === 'all' ? timerList() : [state.timers[id]]).filter(Boolean)
+    .map((t) => {
+      const history = Array.isArray(t.history) ? t.history : [];
+      const last = history[history.length - 1];
+      return last && last.at && (last.kind === 'log' || last.kind === 'record') ? { t, last, ms: Date.parse(last.at) } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => (Number.isFinite(b.ms) ? b.ms : 0) - (Number.isFinite(a.ms) ? a.ms : 0));
+  const target = candidates[0];
+  if (!target) {
+    toast('되돌릴 기록이 없어요', 'warn');
+    return null;
+  }
+  const { t } = target;
+  const history = t.history.slice(0, -1);
+  const lastLog = [...history].reverse().find((e) => e && (e.kind === 'log' || e.kind === 'record') && e.at);
+  t.history = history;
+  t.running = false;
+  t.startedAt = null;
+  t.elapsedMs = 0;
+  t.lastRecordedAt = lastLog ? lastLog.at : null;
+  t.nextDueAt = lastLog ? new Date(Date.parse(lastLog.at) + Math.max(1, Number(t.intervalMinutes) || 0) * MINUTE_MS).toISOString() : null;
+  const message = `${t.label} 방금 기록을 취소했어요. (데모)`;
+  applyTimers({ timers: timerList() });
+  setBubble('done', message, 4800);
+  TTS.speak(message);
+  toast(message);
+  return { ok: true, message };
+}
+
+/** 돌고 있는 타이머를 "N분 전부터"로 당긴다. */
+async function backdateTimer(id, minutes = 5) {
+  const t = state.timers[id];
+  if (!t) return null;
+  const value = Math.max(1, Math.min(120, Number(minutes) || 5));
+  if (state.backend !== 'live') {
+    if (!t.running || !t.startedAt) { toast(`${t.label} 타이머가 돌고 있지 않아요`, 'warn'); return null; }
+    t.startedAt = new Date(Date.parse(t.startedAt) - value * MINUTE_MS).toISOString();
+    applyTimers({ timers: timerList() });
+    const message = `${t.label} 시작을 ${value}분 앞당겼어요. (데모)`;
+    setBubble('done', message, 4600);
+    toast(message);
+    return { ok: true, message };
+  }
+  try {
+    const res = await request('POST', `${CONFIG.endpoints.timers}/${encodeURIComponent(id)}/backdate`, { minutes: value });
+    const body = res.data || {};
+    if (!res.ok || body.ok === false) {
+      toast(body.message || '시간을 보정하지 못했어요', 'warn');
+      return null;
+    }
+    if (Array.isArray(body.timers)) applyTimers({ timers: body.timers, alerts: body.timerAlerts, baby: body.baby });
+    else if (body.timer) applyTimers({ timers: [body.timer], alerts: body.timerAlerts, baby: body.baby });
+    syncAll();
+    setBubble('done', body.message, 4600);
+    if (body.speech) TTS.speak(body.speech);
+    toast(body.message);
+    return body;
+  } catch (err) {
+    toast(`시간을 보정하지 못했어요 (${err.message})`, 'warn');
+    return null;
+  }
 }
 
 /* ---------------------------------------------------------------- 대기 화면 */
@@ -3069,6 +3455,8 @@ function runTimerIntent(intent) {
   const now = Date.now();
   const t = intent.id ? state.timers[intent.id] : null;
 
+  if (intent.action === 'undo') return undoTimerNow(intent.id || 'all');
+
   if (intent.action === 'status' || !t) {
     const parts = timerList().map((x) => {
       const due = timerDueMs(x, now);
@@ -3084,7 +3472,13 @@ function runTimerIntent(intent) {
     return undefined;
   }
 
-  if (intent.action === 'log') return timerAction(intent.id, 'log', { amountMl: intent.amount ?? null, note: null });
+  if (intent.action === 'log') return timerAction(intent.id, 'log', {
+    amountMl: intent.amount ?? null,
+    mode: intent.mode || null,
+    side: intent.side || null,
+    diaper: intent.diaper || null,
+    note: null,
+  });
   if (intent.action === 'start' || intent.action === 'pause' || intent.action === 'reset') {
     return timerAction(intent.id, intent.action, {});
   }
@@ -3092,11 +3486,11 @@ function runTimerIntent(intent) {
 }
 
 const TIMER_WORDS = [
-  { id: 'feeding', re: /수유|분유|모유|젖병|우유/ },
-  { id: 'sleep', re: /낮잠|수면|잠들|잠잤|잤어|재웠|재워/ },
-  { id: 'diaper', re: /기저귀/ },
-  { id: 'bath', re: /목욕/ },
-  { id: 'solid', re: /이유식|유축/ },
+  { id: 'feeding', re: /수유|분유|모유|젖병|우유|부뉴|분뉴/ },
+  { id: 'sleep', re: /낮잠|밤잠|수면|잠들|잠잤|잤어|잤|재웠|재워|깼|깨서|수연/ },
+  { id: 'diaper', re: /기저귀|기저기|응가|응아|오줌|소변|대변/ },
+  { id: 'bath', re: /목욕|모욕/ },
+  { id: 'solid', re: /이유식|유축|유측/ },
 ];
 
 function parseCommand(raw) {
@@ -3109,12 +3503,18 @@ function parseCommand(raw) {
   };
 
   // 육아 타이머 — 데모 모드에서도 말로 시작·기록·조회가 되게 합니다.
+  if (/(?:취소|되돌려)/.test(t) && /(?:방금|마지막|거)/.test(t)) return { type: 'timer', action: 'undo', id: null };
   const timerWord = TIMER_WORDS.find((word) => word.re.test(t));
   if (timerWord) {
     if (/리셋|초기화|지워/.test(t)) return { type: 'timer', action: 'reset', id: timerWord.id };
     if (/멈|정지|중지|일시/.test(t)) return { type: 'timer', action: 'pause', id: timerWord.id };
     const amount = numAfter(/(\d{1,3})\s*(?:ml|미리|밀리리터)/i);
-    if (/먹였|먹어|먹음|갔|갈았|했어|기록|마쳤|마셨|잤|잔|잠들|잠잤/.test(t)) return { type: 'timer', action: 'log', id: timerWord.id, amount };
+    if (/먹였|먹어|먹음|갔|갈았|했어|기록|마쳤|마셨|잤|잔|잠들|잠잤|깼/.test(t)) {
+      const mode = /유축/.test(t) ? 'pumped' : /분유/.test(t) ? 'formula' : /모유/.test(t) ? 'breast' : null;
+      const side = /왼쪽/.test(t) ? 'left' : /오른쪽/.test(t) ? 'right' : null;
+      const diaper = /둘\s*다/.test(t) ? 'both' : /대변|응가/.test(t) ? 'poop' : /소변|쉬|오줌/.test(t) ? 'pee' : null;
+      return { type: 'timer', action: 'log', id: timerWord.id, amount, mode, side, diaper };
+    }
     if (/시작|재워|재웠|돌려|켜/.test(t)) return { type: 'timer', action: 'start', id: timerWord.id };
     if (/상태|알려|언제|남았|얼마/.test(t)) return { type: 'timer', action: 'status', id: timerWord.id };
     return { type: 'timer', action: 'status', id: timerWord.id };
@@ -3402,9 +3802,11 @@ async function sendVoice(text) {
 
     const speech = body.speech || body.message || '';
     if (body.handled === false) {
-      const line = speech || '무슨 말인지 못 알아들었어요. 다시 말씀해 주세요.';
+      const heard = String(body.heard || body.text || text || '').slice(0, 60);
+      const line = `다시 말씀해 주세요. (들은 말: ${heard})`;
       setBubble('error', line, 7000);
-      toast(line, 'warn');
+      toast(body.hint || '예: “분유 120ml 먹였어”, “기저귀 소변 갈았어”, “10분 전부터 잤어”', 'warn');
+      showVoiceLive(line, lastConfidence);
     } else {
       const bubbleText = (body.mascot && body.mascot.text) || speech || '완료했어요!';
       const kind = body.ok === false ? 'error' : pendingItems.length ? 'running' : 'done';
@@ -3562,6 +3964,47 @@ async function checkRelayPending() {
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognition = null;
 let listening = false;
+let lastConfidence = null;
+let voiceLiveTimer = null;
+
+/** 마이크가 없거나 권한이 막혀도 누를 수 있는 빠른 명령 버튼. */
+function renderVoiceChips() {
+  const wrap = $('#voice-chips');
+  if (!wrap) return;
+  const chips = Array.isArray(CONFIG.voiceChips) ? CONFIG.voiceChips : [];
+  wrap.innerHTML = chips
+    .map((text) => `<button class="voice-chip" type="button" data-act="voice:chip" data-text="${esc(text)}">${esc(text)}</button>`)
+    .join('');
+}
+
+function showVoiceLive(text, confidence = null) {
+  const box = $('#voice-live');
+  const label = $('#voice-live-text');
+  const conf = $('#voice-live-conf');
+  if (!box || !label) return;
+  if (voiceLiveTimer) { clearTimeout(voiceLiveTimer); voiceLiveTimer = null; }
+  box.hidden = false;
+  label.textContent = text;
+  if (conf) {
+    const value = Number(confidence);
+    const known = Number.isFinite(value) && value > 0;
+    conf.hidden = !known;
+    if (known) {
+      conf.textContent = `인식 ${Math.round(value * 100)}%`;
+      conf.dataset.level = value < CONFIG.minConfidence ? 'low' : value < 0.7 ? 'mid' : 'high';
+    }
+  }
+}
+
+function hideVoiceLive(delayMs = 2200) {
+  const box = $('#voice-live');
+  if (!box) return;
+  if (voiceLiveTimer) clearTimeout(voiceLiveTimer);
+  voiceLiveTimer = setTimeout(() => {
+    voiceLiveTimer = null;
+    box.hidden = true;
+  }, delayMs);
+}
 
 function initVoice() {
   const mic = $('#mic-btn');
@@ -3570,6 +4013,7 @@ function initVoice() {
   if (!mic || !form || !input) return;
 
   TTS.syncButton();
+  renderVoiceChips();
   $('#tts-btn')?.addEventListener('click', () => TTS.toggle());
   document.addEventListener('pointerdown', () => TTS.unlock(), { once: true, passive: true });
 
@@ -3585,7 +4029,8 @@ function initVoice() {
     mic.disabled = true;
     mic.setAttribute('aria-label', '이 브라우저는 음성 인식을 지원하지 않습니다. 글로 입력해 주세요.');
     mic.title = '이 브라우저는 음성 인식을 지원하지 않아요. 글로 입력해 주세요.';
-    input.placeholder = '음성 인식이 안 되는 환경이에요 · 예: 분유 타이머 시작해';
+    input.placeholder = '음성 인식이 안 되는 환경이에요 · 아래 빠른 명령을 누르거나 글로 입력하세요';
+    showVoiceLive('이 브라우저(iOS Safari 등)는 음성 인식을 지원하지 않아요. 아래 빠른 명령을 누르거나 글로 입력해 주세요.', null);
   } else {
     recognition.lang = 'ko-KR';
     recognition.interimResults = true;
@@ -3594,23 +4039,47 @@ function initVoice() {
 
     recognition.onstart = () => {
       listening = true;
+      lastConfidence = null;
       mic.setAttribute('aria-pressed', 'true');
+      showVoiceLive('듣고 있어요… 말씀해 주세요!', null);
       setBubble('listening', '듣고 있어요… 말씀해 주세요!');
     };
 
     recognition.onresult = (event) => {
       let interim = '';
       let finalText = '';
+      let confidence = null;
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const result = event.results[i];
-        if (result.isFinal) finalText += result[0].transcript;
-        else interim += result[0].transcript;
+        const alternative = result[0] || {};
+        const value = Number(alternative.confidence);
+        if (Number.isFinite(value) && value > 0) confidence = value;
+        if (result.isFinal) finalText += alternative.transcript || '';
+        else interim += alternative.transcript || '';
       }
-      if (interim) input.value = interim;
+      if (confidence !== null) lastConfidence = confidence;
+      if (interim) {
+        input.value = interim;
+        showVoiceLive(interim, confidence);
+      }
       if (finalText) {
-        input.value = finalText.trim();
+        const clean = finalText.trim();
+        input.value = clean;
+        const conf = confidence !== null ? confidence : lastConfidence;
+        const unsure = Number.isFinite(conf) && conf > 0 && conf < CONFIG.minConfidence;
         stopListening();
-        handleText(finalText).then(() => {
+        if (unsure) {
+          showVoiceLive(`다시 말씀해 주세요 (들은 말: ${clean})`, conf);
+          setBubble('error', `잘 못 들었어요. 다시 말씀해 주세요. (들은 말: ${clean})`, 6000);
+          toast('인식이 흐릿해요. 글로 고쳐 보내거나 한 번 더 말해 주세요', 'warn');
+          input.focus();
+          return;
+        }
+        showVoiceLive(`들은 말: ${clean}`, conf);
+        handleText(clean).then((result) => {
+          const heard = result && result.heard ? `다시 말씀해 주세요 (들은 말: ${result.heard})` : null;
+          if (result && result.handled === false && heard) showVoiceLive(heard, conf);
+          else hideVoiceLive(2600);
           setTimeout(() => { input.value = ''; }, 1200);
         });
       }
@@ -3619,17 +4088,22 @@ function initVoice() {
     recognition.onerror = (event) => {
       const code = event.error;
       if (code === 'not-allowed' || code === 'service-not-allowed') {
+        showVoiceLive('마이크 권한이 필요해요. 브라우저 주소창의 마이크 권한을 허용해 주세요.', null);
         setBubble('error', '마이크 권한이 필요해요. 브라우저 설정을 확인해 주세요.');
         toast('마이크 권한을 허용해 주세요', 'warn');
       } else if (code === 'no-speech') {
+        showVoiceLive('못 들었어요. 한 번 더 말씀해 주세요.', null);
         setBubble('idle', '못 들었어요. 한 번 더 말씀해 주세요.');
       } else if (code === 'network') {
+        showVoiceLive('음성 인식 네트워크가 불안해요. 아래 빠른 명령이나 글로 입력해 주세요.', null);
         setBubble('error', '음성 인식 네트워크가 불안해요. 글로 입력해 주세요.');
       } else if (code === 'aborted') {
-        /* 사용자가 멈춘 경우 */
+        hideVoiceLive(600);
       } else if (code === 'not-supported') {
+        showVoiceLive('이 브라우저는 음성 인식을 지원하지 않아요. 글로 입력해 주세요.', null);
         setBubble('error', '이 브라우저는 음성 인식을 지원하지 않아요. 글로 입력해 주세요.');
       } else {
+        showVoiceLive('음성 인식에 문제가 생겼어요. 글로 입력해 주세요.', null);
         setBubble('error', '음성 인식에 문제가 생겼어요. 글로 입력해 주세요.');
       }
     };
@@ -3638,6 +4112,8 @@ function initVoice() {
       listening = false;
       mic.setAttribute('aria-pressed', 'false');
       if ($('#bubble') && $('#bubble').dataset.state === 'listening') setBubble('idle');
+      const box = $('#voice-live');
+      if (box && !box.hidden && /듣고 있어요/.test($('#voice-live-text')?.textContent || '')) hideVoiceLive(1200);
     };
 
     mic.addEventListener('click', () => {
@@ -3913,6 +4389,8 @@ async function boot() {
   bindEvents();
   setPanel('standby');
   setBubble('idle');
+  applyNightMode();
+  renderBabySummary();
 
   setInterval(tickTimers, CONFIG.timerTickMs);
 
@@ -3957,10 +4435,25 @@ window.HomeHub = {
   runText,
   parseCommand,
   handleText,
+  handleAction,
   timerAction,
   timerView,
   localAlerts,
   applyTimers,
+  applyBaby: renderBabySummary,
+  localBabyStats,
+  renderBabySummary,
+  nightModeOn,
+  applyNightMode,
+  toggleNightMode,
+  undoTimerNow,
+  demoUndoTimer,
+  backdateTimer,
+  logTimerNow,
+  openLogSheet,
+  closeLogSheet,
+  renderVoiceChips,
+  showVoiceLive,
   setPanel,
   setStandbyTab,
   applyStandby,

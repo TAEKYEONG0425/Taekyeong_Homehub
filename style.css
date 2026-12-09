@@ -2142,3 +2142,207 @@ body.panel-standby .voicebar { display: none; }
   .standby-weather { padding: 8px 12px; }
   .app[data-panel="standby"] .mascot-img { height: 88%; }
 }
+
+/* ================================================= 부모 요약 · 야간 모드 · 음성 v2 */
+
+/* 부모 요약 카드 — "지금 몇 시간 지났지?"에 한 줄로 답한다 */
+.baby-summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 14px;
+  padding: 13px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: linear-gradient(160deg, #f7fbf9, #ffffff 62%);
+  box-shadow: var(--shadow);
+}
+.baby-summary-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.baby-summary-line {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.baby-summary-line.baby-awake { font-size: 15px; font-weight: 750; color: var(--ink); letter-spacing: -.01em; }
+.baby-summary-line.baby-today { color: var(--muted); }
+.baby-summary-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+.baby-summary-actions .mini-btn[disabled] { opacity: .45; cursor: default; }
+
+/* 타이머 타일 — 돌아가는 중에만 보이는 "N분 전" 보정 칩 */
+.timer-backdate { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.timer-backdate[hidden] { display: none; }
+.timer-backdate-label { font-size: 11.5px; font-weight: 700; color: var(--muted); }
+.backdate-chip {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  background: #f7f9fb;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.backdate-chip:active { transform: scale(.96); }
+
+/* 시트의 칩 줄 (수유 방식·방향·기저귀 구분·과거 시점) */
+.chip-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.chip-row[hidden] { display: none; }
+.chip-label { font-size: 12.5px; font-weight: 700; color: var(--muted); margin-right: 2px; }
+
+/* 상단 야간 모드 버튼 */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  appearance: none;
+  border: 1px solid var(--line-strong);
+  background: #fff;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 0 11px;
+  min-height: 34px;
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease, border-color .16s ease;
+}
+.icon-btn svg { width: 16px; height: 16px; }
+.icon-btn[aria-pressed="true"] { background: #1d2630; border-color: #2d3a45; color: #f4d9a6; }
+.icon-btn[data-override="auto"] { border-style: dashed; }
+
+/* 음성 인식 실시간 표시 + 빠른 명령 칩 */
+.voicebar { flex-direction: column; align-items: center; }
+.voice-live {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(920px, calc(100% - 24px));
+  margin: 8px auto 0;
+  padding: 8px 14px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 26px rgba(20, 26, 33, .1);
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.voice-live[hidden] { display: none; }
+.voice-live-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-live-conf {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #eef2f6;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.voice-live-conf[hidden] { display: none; }
+.voice-live-conf[data-level="low"] { background: var(--danger-soft); color: #93332e; }
+.voice-live-conf[data-level="mid"] { background: var(--warm-soft); color: #8a5a20; }
+.voice-live-conf[data-level="high"] { background: var(--accent-soft); color: var(--accent-ink); }
+
+.voice-chips {
+  pointer-events: auto;
+  display: flex;
+  gap: 8px;
+  width: min(920px, calc(100% - 24px));
+  margin: 8px auto 0;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.voice-chips::-webkit-scrollbar { display: none; }
+.voice-chip {
+  flex: none;
+  min-height: 38px;
+  padding: 0 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.voice-chip:active { transform: scale(.97); background: var(--accent-soft); color: var(--accent-ink); }
+
+/* 야간 저자극 모드 — 수면 타이머·밤 시간에 자동으로 어두운 톤 */
+body.night {
+  --bg: #0f1418;
+  --card: #141b20;
+  --ink: #cdd7de;
+  --ink-2: #a3b1bb;
+  --muted: #7b8892;
+  --line: #232f36;
+  --line-strong: #2c3a42;
+  --accent: #69b39d;
+  --accent-ink: #99d8c5;
+  --accent-soft: #17261f;
+  --accent-line: #24433a;
+  --warm: #c49a66;
+  --warm-soft: #241c12;
+  --danger: #cf8079;
+  --danger-soft: #2a1a19;
+  --shadow: 0 10px 30px rgba(0, 0, 0, .38), 0 2px 6px rgba(0, 0, 0, .28);
+  background: #0f1418;
+  color: var(--ink);
+}
+body.night .topbar,
+body.night .card,
+body.night .device,
+body.night .modes,
+body.night .timer-tile,
+body.night .baby-summary,
+body.night .standby-card,
+body.night .standby-weather,
+body.night .frame,
+body.night .sheet,
+body.night .timetree-card,
+body.night .device-card {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--ink);
+}
+body.night .timer-btn,
+body.night .amount-chip,
+body.night .backdate-chip,
+body.night .frame-btn,
+body.night .icon-btn,
+body.night .mini-btn,
+body.night .ghost-btn,
+body.night .timer-chip,
+body.night .voice-input,
+body.night .voice-chip,
+body.night .voice-live,
+body.night .sheet-field input,
+body.night .sheet-field select,
+body.night .sheet-close {
+  background: #1a232a;
+  border-color: var(--line-strong);
+  color: var(--ink-2);
+}
+body.night .voicebar {
+  background: linear-gradient(to top, rgba(15, 20, 24, .98) 34%, rgba(15, 20, 24, .82) 62%, rgba(15, 20, 24, 0) 100%);
+}
+body.night .voicebar-inner { background: #141b20; border-color: var(--line); }
+body.night .timer-track { background: #1d262d; }
+body.night .sheet-backdrop { background: rgba(0, 0, 0, .62); }
+body.night .timer-btn.is-primary { background: linear-gradient(150deg, #3a8a76, #1f5f50); border-color: #1f5f50; color: #eaf6f1; }
+body.night .baby-summary { background: linear-gradient(160deg, #16221f, #141b20 62%); }
+body.night .baby-summary-line.baby-awake { color: var(--ink); }
+body.night .voice-live-conf { background: #202a31; color: var(--ink-2); }

@@ -51,6 +51,12 @@
     </div>
 
     <div class="topbar-status">
+      <button class="icon-btn night-btn" id="night-btn" type="button" data-act="night:toggle" aria-pressed="false" title="야간 저자극 모드 (수면 중·밤에는 자동)" aria-label="야간 저자극 모드 켜기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 14.4A8.2 8.2 0 0 1 9.6 4a8.4 8.4 0 1 0 10.4 10.4z"></path>
+        </svg>
+        <span class="night-label">야간</span>
+      </button>
       <button class="frame-btn" id="frame-btn" type="button" data-act="panel:standby" title="대기 화면(액자 모드)으로 돌아가기">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.4"></rect>
@@ -186,8 +192,21 @@
           <div class="section-head baby-head">
             <h2 id="sec-baby-title">육아 타이머</h2>
             <p class="section-sub" id="timer-summary" data-level="" role="status" aria-live="polite">다음 알림을 계산하는 중…</p>
-            <span class="baby-hint">한 번 누르면 기록 · 수유는 ml까지 · 말로도 “분유 타이머 시작해”</span>
+            <span class="baby-hint">한 번 눌러 기록 · 수유는 ml와 좌/우까지 · 말로도 “분유 120ml 먹였어”</span>
           </div>
+
+          <div class="baby-summary" id="baby-summary" role="status" aria-live="polite">
+            <div class="baby-summary-body">
+              <p class="baby-summary-line baby-awake" id="baby-awake">깬 지 –</p>
+              <p class="baby-summary-line baby-last" id="baby-last-feeding">마지막 수유 –</p>
+              <p class="baby-summary-line baby-last" id="baby-last-diaper">마지막 기저귀 –</p>
+              <p class="baby-summary-line baby-today" id="baby-today">오늘 분유 – · 수면 – · 기저귀 –</p>
+            </div>
+            <div class="baby-summary-actions">
+              <button class="mini-btn" id="baby-undo" type="button" data-act="timer:undo" title="방금 남긴 기록 한 번을 취소해요">방금 취소</button>
+            </div>
+          </div>
+
           <div class="timer-grid" id="timer-grid"></div>
         </section>
 
@@ -353,7 +372,7 @@
     <form class="voice-form" id="voice-form" autocomplete="off">
       <label class="sr-only" for="voice-input">명령 입력</label>
       <input class="voice-input" id="voice-input" type="text" inputmode="text" enterkeyhint="send"
-             placeholder="예: 분유 타이머 시작해 · 기저귀 갈았어 · 거실 불 꺼">
+             placeholder="예: 분유 120ml 먹였어 · 기저귀 응가 갈았어 · 거실 불 꺼">
       <button class="send-btn" type="submit" aria-label="명령 실행">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4.5 12h14"></path>
@@ -376,6 +395,11 @@
       </svg>
     </button>
   </div>
+  <div class="voice-live" id="voice-live" hidden aria-live="polite">
+    <span class="voice-live-text" id="voice-live-text">듣고 있어요…</span>
+    <span class="voice-live-conf" id="voice-live-conf" hidden></span>
+  </div>
+  <div class="voice-chips" id="voice-chips" aria-label="빠른 음성 명령"></div>
 </div>
 
 <div class="sheet-backdrop" id="log-sheet" hidden>
@@ -389,11 +413,35 @@
       </button>
     </header>
     <p class="sheet-sub" id="log-sheet-hint">방금 있었던 일을 남겨 주세요.</p>
+    <div class="chip-row" id="log-feed-mode" hidden>
+      <span class="chip-label">수유</span>
+      <button class="amount-chip" type="button" data-mode="breast" aria-pressed="false">모유</button>
+      <button class="amount-chip" type="button" data-mode="formula" aria-pressed="false">분유</button>
+      <button class="amount-chip" type="button" data-mode="pumped" aria-pressed="false">유축</button>
+    </div>
+    <div class="chip-row" id="log-feed-side" hidden>
+      <span class="chip-label">방향</span>
+      <button class="amount-chip" type="button" data-side="left" aria-pressed="false">왼쪽</button>
+      <button class="amount-chip" type="button" data-side="right" aria-pressed="false">오른쪽</button>
+    </div>
+    <div class="chip-row" id="log-diaper-kind" hidden>
+      <span class="chip-label">구분</span>
+      <button class="amount-chip" type="button" data-diaper="pee" aria-pressed="false">소변</button>
+      <button class="amount-chip" type="button" data-diaper="poop" aria-pressed="false">대변</button>
+      <button class="amount-chip" type="button" data-diaper="both" aria-pressed="false">둘 다</button>
+    </div>
     <div class="amount-row" id="log-amounts" hidden></div>
     <label class="sheet-field" for="log-amount" id="log-amount-field" hidden>
       <span>직접 입력 (ml)</span>
       <input id="log-amount" type="number" inputmode="numeric" min="0" max="500" step="5" placeholder="80">
     </label>
+    <div class="chip-row" id="log-backdate" hidden>
+      <span class="chip-label">전부터</span>
+      <button class="amount-chip" type="button" data-backdate="0" aria-pressed="true">방금</button>
+      <button class="amount-chip" type="button" data-backdate="5" aria-pressed="false">5분</button>
+      <button class="amount-chip" type="button" data-backdate="10" aria-pressed="false">10분</button>
+      <button class="amount-chip" type="button" data-backdate="15" aria-pressed="false">15분</button>
+    </div>
     <label class="sheet-field" for="log-note">
       <span>메모 (선택)</span>
       <input id="log-note" type="text" maxlength="60" autocomplete="off" placeholder="예: 분유 · 왼쪽 20분">
