@@ -98,6 +98,10 @@ lib/mascot.mjs             몬치치 대사·상태
 monchhichi-responses.json  상황별 대사
 test/*.test.mjs            API·타이머·음성·릴레이 테스트
 docs/API.md                프론트 계약 + 확장 규격
+scripts/deploy-oracle.sh   오라클 VM 원클릭 배포 (클론·env·systemd·Caddy·상태 확인)
+deploy/homehub.service     systemd 템플릿 (메모리 상한 180M)
+deploy/Caddyfile.snippet   https 역프록시 블록 템플릿
+docs/oracle-deploy.md      오라클 배포 실행법·문제 해결
 ```
 
 ### 이번에 더한 것
@@ -132,6 +136,20 @@ node --test test/*.test.mjs
 ```
 
 상태·명령·타이머·음성·릴레이·영속화·보안·프론트 검사 **53개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인합니다.
+
+## 배포 (오라클 VM)
+
+거실 홈허브를 오라클 VM(`168.110.12.217`)에 올려 `https://home.168-110-12-217.sslip.io` 로 띄우는 원클릭 스크립트가 있습니다.
+
+```bash
+bash scripts/deploy-oracle.sh --dry-run   # 먼저 미리 보기(변경 없음)
+sudo bash scripts/deploy-oracle.sh        # 코드 pull → env·systemd·Caddy → 상태 확인
+```
+
+- `scripts/deploy-oracle.sh` — 클론·갱신, `/etc/homehub/homehub.env`(0600, `HOMEHUB_RELAY_KEY` 자동 생성·기존 키 유지), `homehub.service` 설치, Caddy 블록 안전 추가, `/api/health` 확인
+- `deploy/homehub.service`, `deploy/Caddyfile.snippet` — systemd·Caddy 템플릿 (1GB VM 메모리 상한 180M)
+- 자세한 실행법·문제 해결: [`docs/oracle-deploy.md`](docs/oracle-deploy.md)
+
 
 ## 수정 지점
 
