@@ -20,10 +20,16 @@ server.listen(config.port, config.host, () => {
   console.log(`[homehub] Home Assistant: ${app.ha.configured ? '연결' : '시뮬레이션'} · ThinQ: ${config.thinq.url ? '연결' : '시뮬레이션'} · WOL: ${app.wol.configured ? '연결' : '시뮬레이션'} · NORR: ${app.relay.norrEnabled ? '연결' : '로컬'}`);
   console.log(`[homehub] 상태 파일: ${config.stateFile}`);
   if (app.store.loadError) console.warn(`[homehub] 상태 파일을 읽지 못해 새로 시작합니다: ${app.store.loadError}`);
+
+  // 타임트리 일정 자동 동기화 — 설정이 켜져 있을 때만(기본 15분 주기, setInterval().unref()).
+  const timetree = app.timetree.status();
+  console.log(`[homehub] 타임트리: ${timetree.label}${timetree.enabled ? ` · ${timetree.intervalMinutes}분마다` : ''}${timetree.needsReconnect ? ' · 재연결 필요' : ''}`);
+  app.timetree.start({ syncOnStart: config.timetree.syncOnStart });
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    app.timetree.stop();
     app.store.save();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();

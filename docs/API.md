@@ -404,6 +404,8 @@
 | `POST /api/schedule/:id/delete` | – | 삭제 |
 
 - 시각이 있는 일정이 먼저, `HH:MM` 오름차순. 시각이 없으면 '종일'로 표시합니다.
+- 여러 날 일정(`endDate`)은 그 기간의 어느 날 조회에도 들어갑니다.
+- 저장할 때 `source`가 붙습니다. 손으로 넣으면 `manual`, 타임트리에서 동기화하면 `timetree`(+`externalId`·`sourceRef`·`allDay`·`endDate`·`endTime`)입니다. 타임트리 일정은 홈허브에서 수정·삭제하면 `409 timetree_readonly`로 안내합니다(타임트리 앱에서 고칩니다).
 - 180일이 지난 일정은 저장할 때 정리하고, 최대 200개를 유지합니다.
 
 ### 디지털 액자 사진
@@ -421,7 +423,131 @@
 - `visible: false`인 사진은 `GET /api/standby`의 `slideshow.count`에서 빠지고 화면 슬라이드쇼에도 나오지 않습니다.
 - 프론트엔드는 올리기 전에 긴 변 1600px·JPEG 품질 0.82로 줄여서 보냅니다(큰 태블릿 사진 대비).
 
-## 11. 환경변수
+## 11. 타임트리(TimeTree) 일정 동기화
+
+대기 화면 **오늘의 일정**을 타임트리와 자동으로 맞춥니다. 두 가지 방식이 있고, 한 번 고르면 `data/`에 저장되어 재시작해도 이어집니다.
+
+| 방식 | 무엇을 읽나 | 세션이 만료되면 |
+| --- | --- | --- |
+| `session` | 타임트리 웹 로그인 쿠키(`_session_id`)로 `GET /api/v1/calendars`, `GET /api/v1/calendar/{id}/events/sync` 호출 | 화면에 `재연결 필요`만 표시(캐시 유지) |
+| `ics` | ICS(.ics) 구독 주소 또는 올린 `.ics` 파일 | 없음(주소가 바뀌면 새로 넣기) |
+| `off` | 사용 안 함(기본) | – |
+
+- 외부 패키지 없이 Node 내장 `fetch`만 씁니다(오라클 1GB RAM에서도 부담 없게 캘린더 20개·400건·페이지 8장 상한).
+- 저장 위치(모두 `data/` 안이라 git에 올라가지 않습니다):
+  - `data/timetree-config.json` — 방식·캘린더 선택·주기·마지막 동기화·마지막 오류
+  - `data/timetree-session.json` — 세션 쿠키(파일 권한 `0600`)
+  - `data/timetree-upload.ics` — 올린 ICS 파일
+- **비밀값은 응답에 싣지 않습니다.** 세션은 `session.masked`(`_session_id=••••`), ICS 주소는 `ics.urlMasked`(호스트만)로만 나갑니다.
+- 동기화는 `source: "timetree"` 일정만 추가·수정·삭제합니다. 손으로 넣은 일정(`source: "manual"`)은 건드리지 않습니다. 세션 만료·네트워크 오류가 나도 **마지막으로 받아 둔 캐시 일정은 그대로** 남습니다.
+- 고르지 않은 캘린더의 일정은 남기지 않습니다. `calendars`에서 빼거나 `mode`를 `off`로 저장하면 그 캘린더(또는 이전 방식)의 타임트리 일정이 **저장 즉시** 정리됩니다(`removedEvents`로 몇 건 지웠는지 알려 줌). 수동 일정은 그대로이고, 빈 `calendars`는 '전체'라는 뜻이라 아무것도 지우지 않습니다.
+- **ICS 주소로 안쪽 주소를 찌를 수 없습니다(SSRF 차단).** `http:`/`https:`만 허용하고 `localhost`·`*.localhost`·`*.local`·`*.internal`·사설/루프백/링크로컬 IP(127/8, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10, `::1`, `fc00::/7`, `fe80::/10` 등)는 저장 단계에서 `400 blocked_ics_url`로 거절합니다. 동기화 직전에는 `dns.lookup(host, { all: true })`로 모든 IP를 확인해 하나라도 안쪽이면 요청하지 않고, 리다이렉트는 `redirect: 'manual'`로 매 홉을 같은 검사에 통과시키며 최대 3홉만 따라갑니다. 이 차단은 환경변수로 풀리지 않습니다(테스트만 로컬 가짜 ICS 서버용 허용 목록을 주입).
+- 범위는 오늘 -7일 ~ +120일이고, 종일·여러 날(`endDate`)·반복(ICS `RRULE`의 DAILY/WEEKLY/MONTHLY/YEARLY, `COUNT`·`UNTIL`·`BYDAY`·`EXDATE`)을 읽습니다. 타임트리 웹 API가 주는 반복 일정 인스턴스는 그대로 받습니다.
+- 자동 동기화는 기본 **15분** 간격(`setInterval().unref()`)이며, 서버를 켤 때 한 번 시도합니다(`TIMETREE_SYNC_ON_START=0`으로 끌 수 있음).
+
+### `GET /api/timetree/status`
+
+```json
+{
+  "ok": true,
+  "mode": "session",
+  "enabled": true,
+  "intervalMinutes": 15,
+  "label": "연동됨",
+  "needsReconnect": false,
+  "session": { "saved": true, "savedAt": "2026-12-10T00:10:00.000Z", "cookieName": "_session_id", "masked": "_session_id=••••" },
+  "ics": { "kind": "url", "configured": false, "urlMasked": null, "savedAt": null },
+  "calendars": [{ "id": "123456789", "name": "우리 가족", "selected": true }],
+  "selectedCalendars": ["123456789"],
+  "lastSyncAt": "2026-12-10T00:30:00.000Z",
+  "lastSyncText": "12월 10일 09:30",
+  "lastAttemptAt": "2026-12-10T00:30:00.000Z",
+  "lastResult": { "ok": true, "added": 0, "updated": 1, "removed": 0, "total": 2, "at": "...", "reason": "auto" },
+  "lastError": null,
+  "count": 2,
+  "next": [{ "id": "evt_...", "title": "예방접종", "date": "2026-12-11", "time": "09:30", "allDay": false, "source": "timetree", "diffDays": 1 }]
+}
+```
+
+- `label`: `연동됨` / `재연결 필요`(세션 401·403) / `연결 문제`(최근 오류) / `동기화 전` / `연동 안 함`.
+- `count`는 캐시해 둔 타임트리 일정 수, `next`는 다가오는 일정 3개(D-day 후보)입니다.
+- `GET /api/status`와 `GET /api/standby`에도 같은 요약(`timetree`)이 실립니다.
+
+### `POST /api/timetree/config`
+
+```json
+{
+  "mode": "session",
+  "intervalMinutes": 15,
+  "calendars": ["123456789"],
+  "sessionCookie": "_session_id=...",
+  "icsUrl": "",
+  "syncNow": true
+}
+```
+
+| 필드 | 설명 |
+| --- | --- |
+| `mode` | `session` · `ics` · `off` |
+| `intervalMinutes` | 5~720, 기본 15 |
+| `calendars` | 읽을 캘린더 id 배열(최대 20). 비우면 전체 |
+| `sessionCookie` (또는 `session`, `sessionId`) | `_session_id=...` 형태 그대로. 저장만 하고 응답에는 싣지 않음. `clearSession: true`로 지움 |
+| `icsUrl` | http(s) ICS 주소. 안쪽 주소(루프백·사설·링크로컬)는 400. 응답에는 `ics.urlMasked`로만 표시 |
+| `icsText` | `.ics` 파일 내용(200KB까지). 보내면 `data/timetree-upload.ics`에 저장하고 `icsSource: "upload"`로 바꿈 |
+| `syncNow` | `true`면 저장 직후 한 번 동기화 |
+
+- 응답: `{ ok, message, warning, timetree, calendars, sync, removedEvents, date, events }`. `events`는 오늘 일정입니다.
+- 잘못된 값은 `400 { ok:false, code, message }` (`invalid_mode` · `invalid_interval` · `invalid_ics_url` · `blocked_ics_url` · `ics_missing` · `invalid_calendars` · `invalid_session` · `invalid_ics`).
+- 세션을 저장하면 캘린더 목록을 바로 읽어 `calendars`에 채웁니다(읽기 실패 시 `warning`).
+
+### `POST /api/timetree/sync` — 별칭 `POST /api/schedule/sync`
+
+즉시 수동 동기화. 두 경로는 같은 동작입니다(금콩 요청으로 `/api/schedule/sync`를 함께 둠).
+
+```json
+{ "ok": true, "message": "타임트리 일정을 맞췄어요. (새로 1 · 고침 0 · 지움 0)", "counts": { "added": 1, "updated": 0, "removed": 0, "total": 2 }, "timetree": { }, "date": "2026-12-10", "events": [ ] }
+```
+
+- 연동이 꺼져 있거나(`disabled`), 세션이 만료됐거나(`auth`), 주소에 연결하지 못하면(`network`) **HTTP 200 + `{ ok:false, code, message, needsReconnect }`**로 안내하고 기존 일정은 그대로 둡니다. 화면은 `message`를 그대로 보여 줍니다.
+- ICS 주소가 안쪽 주소로 풀리거나(`blocked_ics_url`) · 리다이렉트가 3홉을 넘거나(`blocked_ics_url`) · 이름을 못 찾으면(`ics_dns`)도 같은 모양으로 거절하고, 그 주소로는 **요청을 보내지 않습니다**.
+- `auth`면 `needsReconnect: true`가 되고, 제어판·오늘 일정 머리에 `TimeTree · 재연결 필요`만 조용히 뜹니다.
+
+### 오라클에서 타임트리 세션 연결하기 (금콩용)
+
+1. 개인 PC·폰 브라우저에서 <https://timetreeapp.com> 에 Apple/Google(`xorud8584000@gmail.com`)로 로그인합니다.
+2. 개발자도구 → **Application(저장공간) → Cookies → `https://timetreeapp.com`** 에서 `_session_id` 값을 복사합니다. (Safari는 설정 → 고급 → 웹 개발자 기능을 켜고 Web Inspector → 저장공간 → 쿠키)
+3. 오라클 VM의 홈허브에 그대로 저장하고 한 번 동기화합니다.
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/timetree/config \
+  -H 'Content-Type: application/json' \
+  -d '{"mode":"session","sessionCookie":"_session_id=붙여넣은값","intervalMinutes":15,"syncNow":true}'
+```
+
+4. 캘린더 목록과 상태를 확인하고, 필요한 캘린더만 고릅니다.
+
+```bash
+curl -s http://127.0.0.1:8787/api/timetree/status
+curl -X POST http://127.0.0.1:8787/api/timetree/config \
+  -H 'Content-Type: application/json' \
+  -d '{"calendars":["캘린더id"]}'
+```
+
+5. ICS를 쓰려면 `.ics` 주소나 파일을 넣습니다.
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/timetree/config \
+  -H 'Content-Type: application/json' \
+  -d '{"mode":"ics","icsUrl":"https://.../basic.ics","syncNow":true}'
+# 파일로 올릴 때 (내용을 JSON 문자열로)
+# {"mode":"ics","icsText":"BEGIN:VCALENDAR..."}
+```
+
+- `_session_id`는 HttpOnly 쿠키라 `document.cookie`에는 안 보입니다. 브라우저 저장공간 화면에서 값만 복사하세요. 노출이 걱정되면 타임트리에서 로그아웃해 기존 세션을 끊고 다시 로그인해 새 값을 넣습니다.
+- TimeTree 웹 API는 공식 API가 아니라 웹 내부 API입니다. 응답 모양이 바뀌면 `lastError`에 `HTTP n`·`응답을 읽지 못했어요` 같은 문구가 남고, 그때는 ICS 방식으로 우회할 수 있습니다.
+- 세션 파일은 `data/timetree-session.json`(0600)에만 있습니다. 백업·이전할 때 이 파일과 `data/timetree-config.json`을 함께 옮기면 됩니다.
+
+## 12. 환경변수
 
 | 이름 | 기본 | 설명 |
 | --- | --- | --- |
@@ -442,11 +568,15 @@
 | `PC_BOOT_MS` | `8000` | PC 부팅 표시 시간 |
 | `ALLOWED_ORIGINS` | – | 추가로 허용할 출처(쉼표 구분, 예: `https://ipad.home.example`). 같은 호스트는 자동 허용. `*`는 무시 |
 | `HOMEHUB_CORS_ORIGIN` | – | 예전 이름. `ALLOWED_ORIGINS`와 같이 읽음(`*`는 무시) |
+| `TIMETREE_API_BASE` | `https://timetreeapp.com/api` | 타임트리 웹 API 주소(바뀌면 여기서 교체) |
+| `TIMETREE_TIMEOUT_MS` | `12000` | 타임트리·ICS 요청 제한 시간 |
+| `TIMETREE_SYNC_ON_START` | `1` | 서버를 켤 때 한 번 동기화할지 |
+| `HOMEHUB_TIMETREE_CONFIG_FILE` / `HOMEHUB_TIMETREE_SESSION_FILE` / `HOMEHUB_TIMETREE_ICS_FILE` | `data/timetree-config.json` / `data/timetree-session.json` / `data/timetree-upload.ics` | 저장 위치 재정의 |
 
-## 12. 테스트
+## 13. 테스트
 
 ```bash
 node --test test/*.test.mjs
 ```
 
-`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동은 가짜 방 서버(`test/helpers.mjs`)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
+`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동은 가짜 방 서버(`test/helpers.mjs`)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.

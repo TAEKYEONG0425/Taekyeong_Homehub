@@ -28,6 +28,9 @@ const CONFIG = {
     dday: '/api/dday',
     schedule: '/api/schedule',
     photos: '/api/photos',
+    timetreeStatus: '/api/timetree/status',
+    timetreeConfig: '/api/timetree/config',
+    timetreeSync: '/api/schedule/sync',
   },
   targets: {
     light: 'light.living_room',
@@ -162,6 +165,7 @@ const state = {
   dday: [],
   events: [],
   photos: [],
+  timetree: null,
   slideshowSec: 8,
   frameIndex: 0,
   frameManageOpen: false,
@@ -318,6 +322,11 @@ function applyRemoteStatus(data, opts = {}) {
   const relayCount = Number(data.relay && data.relay.pending);
   if (Number.isFinite(relayCount)) state.relayPendingCount = relayCount;
   if (data.standby && typeof data.standby === 'object') applyStandby(data.standby);
+  if (data.timetree && typeof data.timetree === 'object') {
+    state.timetree = data.timetree;
+    renderTimetree();
+    renderTodaySource();
+  }
   syncAll();
 }
 
@@ -1215,6 +1224,8 @@ async function handleAction(act, el) {
     case 'frame:manage': return toggleFrameManage();
     case 'photo:visible': return setPhotoVisible(el.dataset.id, el.dataset.visible !== 'true');
     case 'photo:delete': return removePhoto(el.dataset.id);
+    case 'timetree:save': return saveTimetreeSettings();
+    case 'timetree:sync': return syncTimetreeNow();
     default: return undefined;
   }
 }
@@ -1930,10 +1941,14 @@ function renderDday(now = Date.now()) {
   if (card) card.dataset.count = String(items.length);
 }
 
-/** 오늘 일정 — 서버가 오늘자만 주지만, 데모·오프라인에서는 화면에서도 한 번 걸러 준다. */
+/** 오늘 일정 — 서버가 오늘자만 주지만, 데모·오프라인에서는 화면에서도 한 번 걸러 준다. 여러 날 일정은 오늘도 보인다. */
 function todayEvents(now = Date.now()) {
   const today = isoDateLocal(new Date(now));
-  const list = (Array.isArray(state.events) ? state.events : []).filter((event) => !event || !event.date || event.date === today);
+  const list = (Array.isArray(state.events) ? state.events : []).filter((event) => {
+    if (!event || !event.date) return true;
+    if (event.date === today) return true;
+    return Boolean(event.endDate) && event.date <= today && today <= event.endDate;
+  });
   return list.slice().sort((a, b) => {
     if (a.time && b.time) return a.time.localeCompare(b.time);
     if (a.time) return -1;
@@ -1942,19 +1957,67 @@ function todayEvents(now = Date.now()) {
   });
 }
 
+function isTimetreeEvent(event) {
+  return Boolean(event && event.source === 'timetree');
+}
+
+function eventRangeText(event) {
+  if (!event) return '';
+  if (event.endDate) {
+    const end = monthDayText(event.endDate);
+    return end ? `~ ${end}` : '';
+  }
+  if (event.endTime && event.endTime !== event.time) return `~ ${event.endTime}`;
+  return '';
+}
+
 function renderToday(now = Date.now()) {
   const list = $('#today-list');
   if (!list) return;
   const events = todayEvents(now);
-  list.innerHTML = events.map((event) => `
-    <li class="today-item" data-act="event:edit" data-id="${esc(event.id)}">
+  list.innerHTML = events.map((event) => {
+    const badge = isTimetreeEvent(event) ? '<span class="today-tag" title="타임트리에서 가져온 일정">TimeTree</span>' : '';
+    const range = eventRangeText(event);
+    return `
+    <li class="today-item" data-act="event:edit" data-id="${esc(event.id)}" data-source="${isTimetreeEvent(event) ? 'timetree' : 'manual'}">
       <span class="today-time" data-allday="${event.time ? 'false' : 'true'}">${event.time ? esc(event.time) : '종일'}</span>
-      <span class="today-title">${esc(event.title)}</span>
-    </li>`).join('');
+      <span class="today-title">${esc(event.title)}${range ? `<small class="today-range">${esc(range)}</small>` : ''}</span>
+      ${badge}
+    </li>`;
+  }).join('');
   const empty = $('#today-empty');
   if (empty) empty.hidden = events.length > 0;
   const count = $('#today-count');
   if (count) count.textContent = String(events.length);
+  renderTodaySource();
+}
+
+/** 오늘 일정 카드 머리에 타임트리 동기화 상태를 조용히 한 줄로. */
+function renderTodaySource() {
+  const el = $('#today-source');
+  if (!el) return;
+  const tt = state.timetree && typeof state.timetree === 'object' ? state.timetree : null;
+  if (!tt || !tt.enabled) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  let text;
+  let kind = 'ok';
+  if (tt.needsReconnect) {
+    text = 'TimeTree · 재연결 필요';
+    kind = 'warn';
+  } else if (tt.lastError) {
+    text = 'TimeTree · 연결 확인 필요';
+    kind = 'warn';
+  } else if (tt.lastSyncText) {
+    text = `TimeTree · ${tt.lastSyncText} 동기화`;
+  } else {
+    text = 'TimeTree · 동기화 전';
+  }
+  el.textContent = text;
+  el.dataset.state = kind;
+  el.hidden = false;
 }
 
 /** 돌아가는(또는 잠깐 멈춘) 육아 타이머 요약. 경과·남은 시간은 매번 다시 계산한다. */
@@ -2240,10 +2303,240 @@ function renderStandby(now = Date.now()) {
   renderStandbyWeather();
   renderDday(now);
   renderToday(now);
+  renderTimetree();
   renderStandbyTimers(now, { rebuild: true });
   renderFrame();
   renderFrameManage();
   syncMascotMood(new Date(now));
+}
+
+/* ------------------------------------------------------- 타임트리 연동 설정 */
+
+let pendingIcsText = '';
+/** 사용자가 제어판에서 아직 저장하지 않은 입력이 있으면 자동 새로고침이 양식을 덮어쓰지 않는다. */
+let timetreeDirty = false;
+
+function timetreeView() {
+  return state.timetree && typeof state.timetree === 'object' ? state.timetree : null;
+}
+
+function syncTimetreePanes() {
+  const select = $('#timetree-mode');
+  const mode = select ? String(select.value || 'off') : 'off';
+  const session = $('#timetree-pane-session');
+  const ics = $('#timetree-pane-ics');
+  if (session) session.hidden = mode !== 'session';
+  if (ics) ics.hidden = mode !== 'ics';
+}
+
+/** 캘린더 선택 체크박스 — 화면에 없으면(아직 목록을 못 읽었으면) null. */
+function selectedTimetreeCalendars() {
+  const nodes = document.querySelectorAll('#timetree-calendars input[data-calendar]');
+  if (!nodes || !nodes.length) return null;
+  return Array.from(nodes)
+    .filter((node) => node.checked)
+    .map((node) => String(node.dataset.calendar || ''))
+    .filter(Boolean);
+}
+
+/** 연동 상태를 화면에 반영한다. 쿠키·주소 원문은 서버가 주지 않으므로 여기에도 없다. */
+function renderTimetree() {
+  const tt = timetreeView();
+  const badge = $('#timetree-badge');
+  const statusEl = $('#timetree-status');
+  const summary = $('#timetree-summary');
+  const errorEl = $('#timetree-error');
+  const nextEl = $('#timetree-next');
+  const modeSelect = $('#timetree-mode');
+  const intervalInput = $('#timetree-interval');
+  const sessionState = $('#timetree-session-state');
+  const icsState = $('#timetree-ics-state');
+  const icsUrlInput = $('#timetree-ics-url');
+  const active = document.activeElement;
+
+  if (!tt) {
+    if (badge) {
+      badge.textContent = '연동 안 함';
+      badge.dataset.state = 'off';
+    }
+    if (statusEl) statusEl.textContent = '타임트리 일정을 자동으로 받아 오려면 연동 방식을 골라 주세요.';
+    if (modeSelect && active !== modeSelect) modeSelect.value = 'off';
+    syncTimetreePanes();
+    return;
+  }
+
+  const enabled = Boolean(tt.enabled);
+  const label = tt.label || (enabled ? '연동됨' : '연동 안 함');
+  if (badge) {
+    badge.textContent = label;
+    badge.dataset.state = !enabled ? 'off' : tt.needsReconnect || tt.lastError ? 'warn' : 'ok';
+  }
+  if (statusEl) {
+    statusEl.textContent = !enabled
+      ? '타임트리 일정을 자동으로 받아 오려면 연동 방식을 골라 주세요.'
+      : tt.needsReconnect
+        ? '타임트리 로그인이 만료됐어요. 쿠키를 다시 넣으면 이어져요. 기존 일정은 그대로 보여요.'
+        : `${tt.intervalMinutes}분마다 자동으로 맞춰요.`;
+  }
+  if (modeSelect && active !== modeSelect && !timetreeDirty) modeSelect.value = tt.mode || 'off';
+  if (intervalInput && active !== intervalInput && !timetreeDirty) intervalInput.value = String(tt.intervalMinutes || 15);
+  if (summary) {
+    const count = Number(tt.count) || 0;
+    summary.textContent = !enabled
+      ? '지금은 타임트리 일정을 받아 오지 않아요.'
+      : tt.lastSyncText
+        ? `마지막 동기화 ${tt.lastSyncText} · 타임트리 일정 ${count}개 보관 중`
+        : '아직 동기화하지 않았어요. ‘지금 동기화’를 눌러 주세요.';
+  }
+  if (errorEl) {
+    const message = tt.lastError && tt.lastError.message ? String(tt.lastError.message) : '';
+    errorEl.textContent = message;
+    errorEl.hidden = !message;
+  }
+  if (nextEl) {
+    const list = Array.isArray(tt.next) ? tt.next : [];
+    nextEl.innerHTML = list.length
+      ? `<strong>다가오는 일정</strong> ${list.map((item) => {
+          const diff = Number(item.diffDays);
+          const when = Number.isFinite(diff) ? labelForDiff(diff) : monthDayText(item.date);
+          return `<span class="timetree-next-item">${esc(when)} · ${esc(item.title)}</span>`;
+        }).join('')}`
+      : '';
+    nextEl.hidden = !list.length;
+  }
+  if (sessionState) {
+    const saved = tt.session && tt.session.saved;
+    sessionState.textContent = saved
+      ? `세션이 저장돼 있어요. (${esc(tt.session.masked || '_session_id=••••')}) 다시 넣지 않아도 돼요.`
+      : '로그인 쿠키를 저장하면 서버의 data/timetree-session.json에만 보관되고, 화면에는 다시 보이지 않아요.';
+  }
+  if (icsState) {
+    const ics = tt.ics || {};
+    icsState.textContent = ics.configured
+      ? `ICS ${ics.kind === 'upload' ? '파일' : '주소'}가 저장돼 있어요.${ics.urlMasked ? ` (${ics.urlMasked})` : ''}`
+      : '타임트리에서 내보낸 .ics 파일을 올리거나 ICS 주소를 넣어 주세요.';
+  }
+  const calWrap = $('#timetree-calendars');
+  if (calWrap) {
+    const list = Array.isArray(tt.calendars) ? tt.calendars : [];
+    calWrap.innerHTML = list.length
+      ? list.map((item) => `<label class="timetree-calendar"><input type="checkbox" data-calendar="${esc(item.id)}"${item.selected ? ' checked' : ''}> ${esc(item.name)}</label>`).join('')
+      : '<span class="timetree-hint">쿠키를 저장하면 캘린더 목록이 여기에 보여요.</span>';
+  }
+  if (icsUrlInput && active !== icsUrlInput && tt.ics && tt.ics.urlMasked && !icsUrlInput.value) {
+    icsUrlInput.placeholder = `${tt.ics.urlMasked} (저장됨 · 바꿀 때만 새로 입력)`;
+  }
+  syncTimetreePanes();
+}
+
+function timetreeFormPayload() {
+  const modeSelect = $('#timetree-mode');
+  const intervalInput = $('#timetree-interval');
+  const mode = modeSelect ? String(modeSelect.value || 'off') : 'off';
+  const payload = {
+    mode,
+    intervalMinutes: Number(intervalInput && intervalInput.value) || 15,
+  };
+  if (mode === 'session') {
+    const cookieInput = $('#timetree-cookie');
+    const cookie = String(cookieInput && cookieInput.value ? cookieInput.value : '').trim();
+    if (cookie) payload.sessionCookie = cookie;
+    else if (!(timetreeView()?.session?.saved)) return { ok: false, message: '타임트리 로그인 쿠키를 붙여 넣어 주세요.' };
+    const chosen = selectedTimetreeCalendars();
+    if (chosen) payload.calendars = chosen;
+  }
+  if (mode === 'ics') {
+    const icsUrlInput = $('#timetree-ics-url');
+    const url = String(icsUrlInput && icsUrlInput.value ? icsUrlInput.value : '').trim();
+    if (url) payload.icsUrl = url;
+    if (pendingIcsText) payload.icsText = pendingIcsText;
+    if (!url && !pendingIcsText && !(timetreeView()?.ics?.configured)) return { ok: false, message: 'ICS 주소를 넣거나 .ics 파일을 올려 주세요.' };
+  }
+  return { ok: true, payload };
+}
+
+async function saveTimetreeSettings() {
+  const form = timetreeFormPayload();
+  if (!form.ok) {
+    toast(form.message, 'warn');
+    return;
+  }
+  const payload = form.payload;
+  const button = $('#timetree-save');
+  if (button) button.disabled = true;
+  try {
+    if (payload.mode === 'session') payload.syncNow = true; // 쿠키를 새로 넣었으면 바로 한 번 맞춰 본다
+    const res = await request('POST', CONFIG.endpoints.timetreeConfig, payload);
+    const body = res.data || {};
+    if (!res.ok || body.ok === false) {
+      toast(body.message || '타임트리 설정을 저장하지 못했어요.', 'warn');
+      return;
+    }
+    if (body.timetree) state.timetree = body.timetree;
+    if (Array.isArray(body.events)) {
+      state.events = body.events;
+      state.standbyDate = body.date || state.standbyDate;
+    }
+    pendingIcsText = '';
+    timetreeDirty = false;
+    const fileInput = $('#timetree-ics-file');
+    if (fileInput) fileInput.value = '';
+    renderTimetree();
+    renderToday();
+    toast(body.message || '타임트리 설정을 저장했어요');
+    if (body.warning) toast(body.warning, 'warn');
+    if (body.sync && body.sync.ok === false) toast(body.sync.message || '타임트리 동기화에 실패했어요. 기존 일정은 그대로예요.', 'warn');
+  } catch (_) {
+    toast('타임트리 설정을 저장하지 못했어요. 연결을 확인해 주세요.', 'warn');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function syncTimetreeNow() {
+  const button = $('#timetree-sync');
+  if (button) {
+    button.disabled = true;
+    button.textContent = '동기화 중…';
+  }
+  try {
+    const res = await request('POST', CONFIG.endpoints.timetreeSync);
+    const body = res.data || {};
+    if (body.timetree) state.timetree = body.timetree;
+    if (Array.isArray(body.events)) {
+      state.events = body.events;
+      state.standbyDate = body.date || state.standbyDate;
+    }
+    renderTimetree();
+    renderToday();
+    if (res.ok && body.ok) toast(body.warning || body.message || '타임트리 일정을 맞췄어요');
+    else toast(body.message || '타임트리 동기화에 실패했어요. 기존 일정은 그대로예요.', 'warn');
+  } catch (_) {
+    toast('타임트리 동기화에 실패했어요. 연결을 확인해 주세요.', 'warn');
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = '지금 동기화';
+    }
+  }
+}
+
+function loadTimetreeStatus() {
+  if (state.backend !== 'live') {
+    renderTimetree();
+    return Promise.resolve(false);
+  }
+  return request('GET', CONFIG.endpoints.timetreeStatus)
+    .then((res) => {
+      if (res.ok && res.data) {
+        state.timetree = res.data;
+        renderTimetree();
+        renderTodaySource();
+        return true;
+      }
+      return false;
+    })
+    .catch(() => false);
 }
 
 /* ------------------------------------------------------ 대기 화면 데이터 */
@@ -2274,6 +2567,7 @@ function applyStandby(payload) {
     state.events = payload.events;
   }
   if (Array.isArray(payload.photos)) state.photos = payload.photos;
+  if (payload.timetree && typeof payload.timetree === 'object') state.timetree = payload.timetree;
   if (payload.slideshow && Number(payload.slideshow.intervalSec) > 0) state.slideshowSec = Number(payload.slideshow.intervalSec);
   state.standbyLoadedAt = Date.now();
   renderStandby();
@@ -2416,6 +2710,10 @@ function openStandbyForm(kind, id = null) {
   const isDday = kind === 'dday';
   const source = isDday ? state.dday : state.events;
   const item = id ? (Array.isArray(source) ? source.find((entry) => entry.id === id) : null) : null;
+  if (item && item.source === 'timetree') {
+    toast('타임트리에서 가져온 일정이에요. 타임트리 앱에서 고쳐 주세요.', 'warn');
+    return undefined;
+  }
   standbyForm = { kind: isDday ? 'dday' : 'event', id: item ? item.id : null };
 
   const title = $('#standby-sheet-title');
@@ -3470,6 +3768,39 @@ function bindEvents() {
     if (file) uploadPhotoFile(file);
   });
 
+  $('#timetree-mode')?.addEventListener('change', () => {
+    timetreeDirty = true;
+    syncTimetreePanes();
+  });
+
+  document.addEventListener('input', (event) => {
+    const target = event && event.target ? event.target : null;
+    if (target && ['timetree-cookie', 'timetree-ics-url', 'timetree-interval'].includes(target.id)) timetreeDirty = true;
+  });
+
+  $('#timetree-ics-file')?.addEventListener('change', async (event) => {
+    const input = event && event.target ? event.target : null;
+    const file = input && input.files && input.files[0] ? input.files[0] : null;
+    if (!file) return;
+    if (Number(file.size) > 200 * 1024) {
+      toast('ICS 파일이 너무 커요. 200KB 이하 .ics 파일을 올려 주세요.', 'warn');
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (!text || !String(text).includes('BEGIN:VEVENT')) {
+        toast('.ics 파일 내용이 아니에요. 타임트리에서 받은 .ics 파일을 올려 주세요.', 'warn');
+        return;
+      }
+      pendingIcsText = text;
+      timetreeDirty = true;
+      const hint = $('#timetree-ics-state');
+      if (hint) hint.textContent = `${file.name} 파일을 읽었어요. ‘설정 저장’을 누르면 서버에 저장하고 일정을 맞춰요.`;
+    } catch (_) {
+      toast('ICS 파일을 읽지 못했어요.', 'warn');
+    }
+  });
+
   // 대기 화면 왼쪽의 빈 곳·카드를 한 번 터치하면 제어판이 열린다.
   $('#standby-left')?.addEventListener('click', (event) => {
     const target = event && event.target;
@@ -3498,6 +3829,7 @@ async function boot() {
   renderWeather();
   await loadWeather();
   await loadOffice();
+  await loadTimetreeStatus();
   await loadStandby();
   setStandbyBubble();
 
@@ -3516,6 +3848,10 @@ async function boot() {
   setInterval(() => {
     if (!document.hidden) loadStandby();
   }, CONFIG.standbyPollMs);
+
+  setInterval(() => {
+    if (!document.hidden) loadTimetreeStatus();
+  }, CONFIG.statusPollMs);
 
   setTimeout(() => {
     if (state.backend === 'demo') {
@@ -3543,6 +3879,13 @@ window.HomeHub = {
   diffDaysLocal,
   standbyTimerBadges,
   todayEvents,
+  isTimetreeEvent,
+  renderTimetree,
+  renderTodaySource,
+  loadTimetreeStatus,
+  saveTimetreeSettings,
+  syncTimetreeNow,
+  syncTimetreePanes,
   framePhotos,
   nextPhotoIndex,
   prevPhotoIndex,
