@@ -114,6 +114,7 @@
                   <h3>오늘의 일정 <span class="today-count" id="today-count">0</span></h3>
                   <button class="mini-btn" id="event-add" type="button" data-act="event:add" aria-label="오늘 일정 추가">+ 추가</button>
                 </div>
+                <p class="today-source" id="today-source" hidden></p>
                 <ul class="today-list" id="today-list"></ul>
                 <p class="standby-empty" id="today-empty">오늘은 비어 있어요.</p>
               </div>
@@ -177,6 +178,62 @@
             <span class="baby-hint">한 번 누르면 기록 · 수유는 ml까지 · 말로도 “분유 타이머 시작해”</span>
           </div>
           <div class="timer-grid" id="timer-grid"></div>
+        </section>
+
+        <section class="section timetree" id="timetree" aria-labelledby="sec-timetree-title">
+          <div class="section-head">
+            <h2 id="sec-timetree-title">타임트리 일정 연동</h2>
+            <p class="section-sub" id="timetree-status">연동 상태를 확인하는 중…</p>
+            <span class="timetree-badge" id="timetree-badge" data-state="off">연동 안 함</span>
+          </div>
+
+          <div class="timetree-card" id="timetree-card">
+            <div class="timetree-row">
+              <label class="sheet-field" for="timetree-mode">
+                <span>연동 방식</span>
+                <select id="timetree-mode">
+                  <option value="off">사용 안 함</option>
+                  <option value="session">타임트리 로그인 쿠키</option>
+                  <option value="ics">ICS 주소 · 파일</option>
+                </select>
+              </label>
+              <label class="sheet-field" for="timetree-interval">
+                <span>자동 동기화 주기(분)</span>
+                <input id="timetree-interval" type="number" min="5" max="720" step="5" value="15" inputmode="numeric">
+              </label>
+            </div>
+
+            <div class="timetree-pane" id="timetree-pane-session" hidden>
+              <label class="sheet-field" for="timetree-cookie">
+                <span>타임트리 로그인 쿠키 (_session_id)</span>
+                <input id="timetree-cookie" type="password" autocomplete="off" spellcheck="false"
+                       placeholder="_session_id=... (브라우저 개발자도구에서 복사)">
+              </label>
+              <p class="timetree-hint" id="timetree-session-state">로그인 쿠키를 저장하면 서버의 data/timetree-session.json에만 보관되고, 화면에는 다시 보이지 않아요.</p>
+              <div class="timetree-calendars" id="timetree-calendars"></div>
+            </div>
+
+            <div class="timetree-pane" id="timetree-pane-ics" hidden>
+              <label class="sheet-field" for="timetree-ics-url">
+                <span>ICS 주소 (비공개 구독 주소)</span>
+                <input id="timetree-ics-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://… (.ics 구독 주소)">
+              </label>
+              <label class="sheet-field" for="timetree-ics-file">
+                <span>.ics 파일 올리기 (선택)</span>
+                <input id="timetree-ics-file" type="file" accept=".ics,text/calendar">
+              </label>
+              <p class="timetree-hint" id="timetree-ics-state">타임트리에서 내보낸 .ics 파일을 올리거나 ICS 주소를 넣어 주세요. 세션이 없어도 계속 쓸 수 있어요.</p>
+            </div>
+
+            <p class="timetree-hint timetree-summary" id="timetree-summary">아직 동기화하지 않았어요.</p>
+            <p class="timetree-hint" id="timetree-error" hidden></p>
+            <p class="timetree-next" id="timetree-next" hidden></p>
+
+            <div class="timetree-actions">
+              <button class="ghost-btn" id="timetree-sync" type="button" data-act="timetree:sync">지금 동기화</button>
+              <button class="primary-btn" id="timetree-save" type="button" data-act="timetree:save">설정 저장</button>
+            </div>
+          </div>
         </section>
 
         <main class="layout">
