@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f4f6f8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="태경 홈허브">
+<meta name="description" content="거실 아이패드 홈허브 — 조명·TV·가전·차량을 한 화면에서 제어하고, 링콩 에이전트에게 말로 부탁하세요.">
+<title>태경 홈허브 · HomeHub</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f7d6a'/%3E%3Cpath d='M8 17l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 8 25z' fill='%23fff'/%3E%3C/svg%3E">
+</head>
+<body>
+<div class="app" id="app">
+
+  <header class="topbar" id="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3.5 10.8 12 3.8l8.5 7"></path>
+          <path d="M5.6 10.2V19a1.5 1.5 0 0 0 1.5 1.5h9.8a1.5 1.5 0 0 0 1.5-1.5v-8.8"></path>
+          <path d="M10 20.5v-4.3h4v4.3"></path>
+        </svg>
+      </span>
+      <span class="brand-text">
+        <strong>태경 홈허브</strong>
+        <small>HomeHub · 거실</small>
+      </span>
+    </div>
+
+    <div class="clock" aria-live="off">
+      <div class="clock-time">
+        <span id="clock-hm">--:--</span><span class="clock-sec" id="clock-sec">00</span>
+      </div>
+      <div class="clock-date" id="clock-date">날짜를 불러오는 중…</div>
+    </div>
+
+    <div class="weather" id="weather-card">
+      <span class="weather-icon" id="weather-icon" aria-hidden="true"></span>
+      <div class="weather-body">
+        <div class="weather-temp"><span id="weather-temp">–</span><span class="deg">°</span></div>
+        <div class="weather-meta">
+          <span id="weather-place">대구</span>
+          <span class="dot-sep" aria-hidden="true">·</span>
+          <span id="weather-cond">불러오는 중</span>
+        </div>
+        <div class="weather-extra" id="weather-extra">미세먼지 –</div>
+      </div>
+    </div>
+
+    <div class="topbar-status">
+      <span class="link-badge" id="link-badge" data-state="unknown">
+        <span class="link-dot" aria-hidden="true"></span>
+        <span id="link-text">연결 확인 중</span>
+      </span>
+    </div>
+  </header>
+
+  <nav class="modes" aria-label="빠른 모드">
+    <span class="modes-label">빠른 모드</span>
+    <div class="mode-chips" id="mode-chips"></div>
+    <span class="modes-hint" id="mode-hint">한 번 누르면 집 전체가 그 모드로 바뀌어요</span>
+  </nav>
+
+  <main class="layout">
+    <div class="main-col">
+
+      <section class="section" aria-labelledby="sec-direct-title">
+        <div class="section-head">
+          <h2 id="sec-direct-title">직접 제어</h2>
+          <p class="section-sub">Home Assistant · LG ThinQ · Wake-on-LAN</p>
+        </div>
+        <div class="grid" id="grid-direct"></div>
+      </section>
+
+      <section class="section" aria-labelledby="sec-agent-title">
+        <div class="section-head">
+          <h2 id="sec-agent-title">링콩 대리 제어</h2>
+          <p class="section-sub">에이전트 라우팅 · 공기계 링콩 경유</p>
+        </div>
+        <div class="grid" id="grid-agent"></div>
+      </section>
+
+      <p class="page-note" id="page-note">
+        백엔드가 연결되면 실제 기기로, 연결되지 않으면 데모 모드로 동작합니다.
+      </p>
+    </div>
+
+    <aside class="side" aria-label="마스코트와 알림">
+
+      <section class="card mascot-card">
+        <div class="bubble" id="bubble" data-state="idle" aria-live="polite">
+          <p class="bubble-text" id="bubble-text">안녕하세요!</p>
+          <span class="bubble-state" id="bubble-state">대기</span>
+        </div>
+
+        <div class="mascot-stage">
+          <img class="mascot-img" id="mascot-img" src="assets/monchhichi.png"
+               alt="몬치 — 거실 마스코트" width="320" height="320" decoding="async">
+          <div class="mascot-fallback" id="mascot-fallback" hidden aria-hidden="true">
+            <svg viewBox="0 0 200 200" role="img" aria-label="몬치 마스코트 그림">
+              <ellipse cx="100" cy="185" rx="46" ry="7" fill="#e6ebf1"/>
+              <ellipse cx="56" cy="142" rx="15" ry="30" fill="#f7ead2" transform="rotate(16 56 142)"/>
+              <ellipse cx="146" cy="132" rx="13" ry="26" fill="#f7ead2" transform="rotate(-22 146 132)"/>
+              <ellipse cx="100" cy="134" rx="43" ry="45" fill="#f9efd9"/>
+              <circle cx="43" cy="68" r="19" fill="#f7ead2"/>
+              <circle cx="43" cy="68" r="9" fill="#e6cfa8"/>
+              <circle cx="157" cy="68" r="19" fill="#f7ead2"/>
+              <circle cx="157" cy="68" r="9" fill="#e6cfa8"/>
+              <circle cx="100" cy="80" r="53" fill="#f9efd9"/>
+              <path d="M100 60c-12-16-40-12-40 10 0 20 24 30 40 46 16-16 40-26 40-46 0-22-28-26-40-10z" fill="#f0dcb8"/>
+              <ellipse cx="84" cy="84" rx="8" ry="9.5" fill="#3a2a1e"/>
+              <circle cx="87" cy="80" r="3" fill="#fff"/>
+              <ellipse cx="116" cy="84" rx="8" ry="9.5" fill="#3a2a1e"/>
+              <circle cx="119" cy="80" r="3" fill="#fff"/>
+              <ellipse cx="100" cy="99" rx="5" ry="4" fill="#8a5a3b"/>
+              <path d="M92 107q8 8 16 0" stroke="#8a5a3b" stroke-width="3" fill="none" stroke-linecap="round"/>
+              <circle cx="72" cy="99" r="6" fill="#f6c9b4" opacity=".75"/>
+              <circle cx="128" cy="99" r="6" fill="#f6c9b4" opacity=".75"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="mascot-name">
+          <strong>몬치</strong>
+          <small>거실 마스코트</small>
+        </div>
+      </section>
+
+      <section class="card office-card">
+        <div class="office-head">
+          <h3>태경비서방</h3>
+          <span class="office-tag" id="office-tag">데모</span>
+        </div>
+        <ul class="office-list" id="office-list" aria-live="polite"></ul>
+      </section>
+
+    </aside>
+  </main>
+</div>
+
+<div class="voicebar">
+  <div class="voicebar-inner">
+    <button class="mic-btn" id="mic-btn" type="button" aria-pressed="false" aria-label="음성 명령 말하기">
+      <svg class="mic-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3.5a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0v-5a3 3 0 0 1 3-3z"></path>
+        <path d="M6 11.5a6 6 0 0 0 12 0"></path>
+        <path d="M12 17.5v3"></path>
+      </svg>
+      <span class="mic-ring" aria-hidden="true"></span>
+    </button>
+
+    <form class="voice-form" id="voice-form" autocomplete="off">
+      <label class="sr-only" for="voice-input">명령 입력</label>
+      <input class="voice-input" id="voice-input" type="text" inputmode="text" enterkeyhint="send"
+             placeholder="예: 거실 조명 켜줘 · TV 볼륨 20 · 외출 모드">
+      <button class="send-btn" type="submit" aria-label="명령 실행">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4.5 12h14"></path>
+          <path d="M12.5 6l6 6-6 6"></path>
+        </svg>
+      </button>
+    </form>
+  </div>
+</div>
+
+<div class="toast-stack" id="toasts" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
