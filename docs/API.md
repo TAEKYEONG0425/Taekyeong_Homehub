@@ -440,6 +440,8 @@
   - `data/timetree-upload.ics` — 올린 ICS 파일
 - **비밀값은 응답에 싣지 않습니다.** 세션은 `session.masked`(`_session_id=••••`), ICS 주소는 `ics.urlMasked`(호스트만)로만 나갑니다.
 - 동기화는 `source: "timetree"` 일정만 추가·수정·삭제합니다. 손으로 넣은 일정(`source: "manual"`)은 건드리지 않습니다. 세션 만료·네트워크 오류가 나도 **마지막으로 받아 둔 캐시 일정은 그대로** 남습니다.
+- 고르지 않은 캘린더의 일정은 남기지 않습니다. `calendars`에서 빼거나 `mode`를 `off`로 저장하면 그 캘린더(또는 이전 방식)의 타임트리 일정이 **저장 즉시** 정리됩니다(`removedEvents`로 몇 건 지웠는지 알려 줌). 수동 일정은 그대로이고, 빈 `calendars`는 '전체'라는 뜻이라 아무것도 지우지 않습니다.
+- **ICS 주소로 안쪽 주소를 찌를 수 없습니다(SSRF 차단).** `http:`/`https:`만 허용하고 `localhost`·`*.localhost`·`*.local`·`*.internal`·사설/루프백/링크로컬 IP(127/8, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10, `::1`, `fc00::/7`, `fe80::/10` 등)는 저장 단계에서 `400 blocked_ics_url`로 거절합니다. 동기화 직전에는 `dns.lookup(host, { all: true })`로 모든 IP를 확인해 하나라도 안쪽이면 요청하지 않고, 리다이렉트는 `redirect: 'manual'`로 매 홉을 같은 검사에 통과시키며 최대 3홉만 따라갑니다. 이 차단은 환경변수로 풀리지 않습니다(테스트만 로컬 가짜 ICS 서버용 허용 목록을 주입).
 - 범위는 오늘 -7일 ~ +120일이고, 종일·여러 날(`endDate`)·반복(ICS `RRULE`의 DAILY/WEEKLY/MONTHLY/YEARLY, `COUNT`·`UNTIL`·`BYDAY`·`EXDATE`)을 읽습니다. 타임트리 웹 API가 주는 반복 일정 인스턴스는 그대로 받습니다.
 - 자동 동기화는 기본 **15분** 간격(`setInterval().unref()`)이며, 서버를 켤 때 한 번 시도합니다(`TIMETREE_SYNC_ON_START=0`으로 끌 수 있음).
 
@@ -490,12 +492,12 @@
 | `intervalMinutes` | 5~720, 기본 15 |
 | `calendars` | 읽을 캘린더 id 배열(최대 20). 비우면 전체 |
 | `sessionCookie` (또는 `session`, `sessionId`) | `_session_id=...` 형태 그대로. 저장만 하고 응답에는 싣지 않음. `clearSession: true`로 지움 |
-| `icsUrl` | http(s) ICS 주소. 응답에는 `ics.urlMasked`로만 표시 |
+| `icsUrl` | http(s) ICS 주소. 안쪽 주소(루프백·사설·링크로컬)는 400. 응답에는 `ics.urlMasked`로만 표시 |
 | `icsText` | `.ics` 파일 내용(200KB까지). 보내면 `data/timetree-upload.ics`에 저장하고 `icsSource: "upload"`로 바꿈 |
 | `syncNow` | `true`면 저장 직후 한 번 동기화 |
 
-- 응답: `{ ok, message, warning, timetree, calendars, sync, date, events }`. `events`는 오늘 일정입니다.
-- 잘못된 값은 `400 { ok:false, code, message }` (`invalid_mode` · `invalid_interval` · `invalid_ics_url` · `ics_missing` · `invalid_calendars` · `invalid_session` · `invalid_ics`).
+- 응답: `{ ok, message, warning, timetree, calendars, sync, removedEvents, date, events }`. `events`는 오늘 일정입니다.
+- 잘못된 값은 `400 { ok:false, code, message }` (`invalid_mode` · `invalid_interval` · `invalid_ics_url` · `blocked_ics_url` · `ics_missing` · `invalid_calendars` · `invalid_session` · `invalid_ics`).
 - 세션을 저장하면 캘린더 목록을 바로 읽어 `calendars`에 채웁니다(읽기 실패 시 `warning`).
 
 ### `POST /api/timetree/sync` — 별칭 `POST /api/schedule/sync`
@@ -507,6 +509,7 @@
 ```
 
 - 연동이 꺼져 있거나(`disabled`), 세션이 만료됐거나(`auth`), 주소에 연결하지 못하면(`network`) **HTTP 200 + `{ ok:false, code, message, needsReconnect }`**로 안내하고 기존 일정은 그대로 둡니다. 화면은 `message`를 그대로 보여 줍니다.
+- ICS 주소가 안쪽 주소로 풀리거나(`blocked_ics_url`) · 리다이렉트가 3홉을 넘거나(`blocked_ics_url`) · 이름을 못 찾으면(`ics_dns`)도 같은 모양으로 거절하고, 그 주소로는 **요청을 보내지 않습니다**.
 - `auth`면 `needsReconnect: true`가 되고, 제어판·오늘 일정 머리에 `TimeTree · 재연결 필요`만 조용히 뜹니다.
 
 ### 오라클에서 타임트리 세션 연결하기 (금콩용)

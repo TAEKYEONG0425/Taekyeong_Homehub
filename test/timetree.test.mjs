@@ -4,6 +4,8 @@
  * - ICS 주소/업로드 동기화, 수동 일정 보존, 추가·수정·삭제 반영
  * - 세션 모드(목업 fetch)·청크 이어받기·세션 만료(재연결 필요) 시 캐시 유지
  * - 비밀값(세션 쿠키·ICS 원문 주소) 미노출, 보안 403·413·415
+ * - SSRF 방어(프로토콜·루프백·사설·링크로컬·DNS 리바인딩·리다이렉트)
+ * - 캘린더 선택 해제·연동 끔·방식 전환 시 타임트리 일정 정리
  * - 대기 화면 '오늘의 일정'의 TimeTree 배지·상태 표시
  */
 import test from 'node:test';
@@ -13,7 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { startTestServer, createHarness } from './helpers.mjs';
 import { dayStamp } from '../lib/dday.mjs';
-import { parseIcs, humanSyncTime } from '../lib/timetree.mjs';
+import { parseIcs, humanSyncTime, assertSafeIcsUrl, isBlockedIp, isBlockedHostName } from '../lib/timetree.mjs';
+import { pruneTimetreeEvents } from '../lib/schedule.mjs';
 
 const KB = 1024;
 const TZ = 'Asia/Seoul';
@@ -75,10 +78,16 @@ function at(hourMinute) {
   return Date.parse(`${TODAY}T${hourMinute}:00+09:00`);
 }
 
-/** ICS 서버 — body를 바꿔 가며 갱신·삭제를 흉내 낸다. */
+/** ICS 서버 — body를 바꿔 가며 갱신·삭제를 흉내 낸다. state.hits는 받은 요청 수, state.redirect는 첫 요청만 302. */
 async function startIcsServer() {
-  const state = { body: '', status: 200 };
+  const state = { body: '', status: 200, hits: 0, redirect: null };
   const server = http.createServer((req, res) => {
+    state.hits += 1;
+    if (state.redirect && state.hits === 1) {
+      res.writeHead(302, { location: state.redirect });
+      res.end();
+      return;
+    }
     res.writeHead(state.status, { 'content-type': 'text/calendar; charset=utf-8' });
     res.end(state.body);
   });
@@ -569,4 +578,298 @@ test('대기 화면 — 타임트리 일정 배지·동기화 상태·재연결 
 test('타임트리 — 화면의 상태 문구(사람이 읽는 한국어)', () => {
   assert.equal(humanSyncTime('2026-12-10T00:30:00.000Z', TZ), '12월 10일 09:30');
   assert.equal(humanSyncTime(null, TZ), null);
+});
+
+/* ================================================== 11. SSRF 방어 — 단위 */
+
+test('타임트리 — SSRF: 루프백·사설·링크로컬·다른 프로토콜은 어떤 표기로도 막는다', async () => {
+  const blocked = [
+    'http://localhost:8787/index.html',
+    'http://LOCALHOST/x.ics',
+    'http://app.localhost/x.ics',
+    'http://homeassistant.local/x.ics',
+    'http://printer.internal/x.ics',
+    'http://metadata.google.internal/computeMetadata/v1/',
+    'http://127.0.0.1:8787/index.html',
+    'http://127.1.2.3/x.ics',
+    'http://0.0.0.0/x.ics',
+    'http://10.0.0.5/x.ics',
+    'http://172.16.4.2/x.ics',
+    'http://172.31.255.254/x.ics',
+    'http://192.168.0.10/x.ics',
+    'http://169.254.169.254/opc/v2/instance/',
+    'http://100.64.0.9/x.ics',
+    'http://2130706433/x.ics', // 10진수 표기 — URL이 127.0.0.1로 정규화한다
+    'http://[::1]/x.ics',
+    'http://[::ffff:127.0.0.1]/x.ics',
+    'http://[fe80::1]/x.ics',
+    'http://[fd00::1]/x.ics',
+    'ftp://example.com/a.ics',
+    'file:///etc/passwd',
+    'gopher://example.com/x.ics',
+    'javascript:alert(1)',
+  ];
+  for (const url of blocked) {
+    const result = await assertSafeIcsUrl(url);
+    assert.equal(result.ok, false, `${url} 가 통과했습니다.`);
+    assert.ok(['blocked_ics_url', 'invalid_ics_url'].includes(result.code), `${url} 코드 ${result.code}`);
+  }
+
+  // IP 판정 자체도 확인한다(IPv4 매핑 IPv6 포함).
+  assert.equal(isBlockedIp('127.0.0.1'), true);
+  assert.equal(isBlockedIp('169.254.169.254'), true);
+  assert.equal(isBlockedIp('::ffff:7f00:1'), true);
+  assert.equal(isBlockedIp('fe80::1%eth0'), true);
+  assert.equal(isBlockedIp('93.184.216.34'), false);
+  assert.equal(isBlockedIp('2606:4700::1111'), false);
+  assert.equal(isBlockedIp('calendar.example.com'), null);
+  assert.equal(isBlockedHostName('app.localhost'), true);
+  assert.equal(isBlockedHostName('calendar.example.com'), false);
+});
+
+test('타임트리 — SSRF: 이름은 실제 IP까지 확인하고, 하나라도 안쪽이면 요청하지 않는다', async () => {
+  const publicV4 = async () => [{ address: '93.184.216.34', family: 4 }];
+  const ok = await assertSafeIcsUrl('https://calendar.example.com/feed.ics', { lookup: publicV4 });
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+
+  const publicV6 = await assertSafeIcsUrl('https://calendar.example.com/feed.ics', {
+    lookup: async () => [{ address: '2606:4700::1111', family: 6 }],
+  });
+  assert.equal(publicV6.ok, true);
+
+  const mixed = await assertSafeIcsUrl('https://calendar.example.com/feed.ics', {
+    lookup: async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '192.168.0.5', family: 4 },
+    ],
+  });
+  assert.equal(mixed.ok, false);
+  assert.equal(mixed.code, 'blocked_ics_url');
+
+  const dnsFail = await assertSafeIcsUrl('https://nope.example.com/feed.ics', {
+    lookup: async () => {
+      throw new Error('ENOTFOUND');
+    },
+  });
+  assert.equal(dnsFail.ok, false);
+  assert.equal(dnsFail.code, 'ics_dns');
+
+  // 기본값(허용 목록 없음) — 프로덕션 기본은 '모두 차단'이다.
+  const loopback = await assertSafeIcsUrl('http://127.0.0.1:8787/x.ics');
+  assert.equal(loopback.ok, false);
+  assert.equal(loopback.code, 'blocked_ics_url');
+
+  // 테스트 전용 허용 목록을 넘겼을 때만 그 호스트가 열리고, 다른 사설 주소는 여전히 막힌다.
+  const allowed = await assertSafeIcsUrl('http://127.0.0.1:8787/x.ics', { allowHosts: ['127.0.0.1'] });
+  assert.equal(allowed.ok, true, JSON.stringify(allowed));
+  const other = await assertSafeIcsUrl('http://10.0.0.5/x.ics', { allowHosts: ['127.0.0.1'] });
+  assert.equal(other.ok, false);
+});
+
+/* ============================================ 12. SSRF 방어 — 실제 동작 */
+
+test('타임트리 — SSRF: 안쪽 주소는 설정 저장 때 400으로 거절하고 요청을 보내지 않는다', async (t) => {
+  const ics = await startIcsServer();
+  ics.state.body = buildIcs([{ uid: 'leak@test', title: '새면 안 되는 일정', start: `${compact}T100000` }]);
+  const s = await startTestServer({ allowLocalIcs: false });
+  t.after(async () => {
+    await s.close();
+    await ics.close();
+  });
+
+  // LAN에서 설정을 바꿀 수 있는 사람이 홈허브 자신에게 GET을 보내는 경우(검수에서 재현된 경로).
+  const loopback = await s.post('/api/timetree/config', { mode: 'ics', icsUrl: ics.url, syncNow: true });
+  assert.equal(loopback.status, 400, loopback.text);
+  assert.equal(loopback.body.code, 'blocked_ics_url');
+  assert.match(loopback.body.message, /안쪽|사설|로컬/);
+  assert.equal(ics.state.hits, 0, '막힌 주소로 실제 요청이 나갔습니다.');
+
+  // 클라우드 메타데이터 주소.
+  const metadata = await s.post('/api/timetree/config', { mode: 'ics', icsUrl: 'http://169.254.169.254/opc/v2/instance/' });
+  assert.equal(metadata.status, 400);
+  assert.equal(metadata.body.code, 'blocked_ics_url');
+
+  // 이름으로 우회하는 경우.
+  const name = await s.post('/api/timetree/config', { mode: 'ics', icsUrl: 'http://localhost:8787/index.html' });
+  assert.equal(name.status, 400);
+  assert.equal(name.body.code, 'blocked_ics_url');
+});
+
+test('타임트리 — SSRF: 공개 이름이 사설 IP로 풀리면 동기화를 막는다(DNS 리바인딩)', async (t) => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return new Response(buildIcs([{ uid: 'rebind@test', title: '사설로 풀린 일정', start: `${compact}T100000` }]), {
+      status: 200,
+      headers: { 'content-type': 'text/calendar' },
+    });
+  };
+  const s = await startTestServer({
+    fetchImpl,
+    lookupImpl: async () => [{ address: '10.0.0.7', family: 4 }],
+  });
+  t.after(() => s.close());
+
+  const config = await s.post('/api/timetree/config', { mode: 'ics', icsUrl: 'https://ics.example.com/feed.ics' });
+  assert.equal(config.status, 200, config.text);
+
+  const sync = await s.post('/api/schedule/sync');
+  assert.equal(sync.body.ok, false, JSON.stringify(sync.body));
+  assert.equal(sync.body.code, 'blocked_ics_url');
+  assert.match(sync.body.message, /안쪽|사설/);
+  assert.deepEqual(calls, [], '사설 IP로 풀리는 이름으로 요청을 보냈습니다.');
+  assert.deepEqual((await s.get('/api/schedule')).body.events, []);
+});
+
+test('타임트리 — SSRF: 리다이렉트는 매 홉을 검사하고 3홉을 넘으면 읽지 않는다', async (t) => {
+  // 실제 서버(undici fetch)에서 안쪽 주소로 넘기는 리다이렉트는 따라가지 않는다.
+  const ics = await startIcsServer();
+  ics.state.body = buildIcs([{ uid: 'hop@test', title: '따라오면 안 되는 일정', start: `${compact}T100000` }]);
+  ics.state.redirect = 'http://169.254.169.254/latest/meta-data/';
+  const s = await startTestServer();
+  t.after(async () => {
+    await s.close();
+    await ics.close();
+  });
+
+  await s.post('/api/timetree/config', { mode: 'ics', icsUrl: ics.url });
+  const sync = await s.post('/api/schedule/sync');
+  assert.equal(sync.body.ok, false, JSON.stringify(sync.body));
+  assert.equal(sync.body.code, 'blocked_ics_url');
+  assert.equal(ics.state.hits, 1, '첫 홉만 요청해야 합니다.');
+  assert.deepEqual((await s.get('/api/schedule')).body.events, []);
+
+  // 같은 호스트를 계속 도는 리다이렉트도 무한히 따라가지 않는다.
+  const loopCalls = [];
+  const loopFetch = async (url) => {
+    loopCalls.push(String(url));
+    return new Response('', { status: 302, headers: { location: '/again.ics' } });
+  };
+  const s2 = await startTestServer({ fetchImpl: loopFetch });
+  t.after(() => s2.close());
+  await s2.post('/api/timetree/config', { mode: 'ics', icsUrl: 'http://127.0.0.1:9/start.ics' });
+  const looped = await s2.post('/api/schedule/sync');
+  assert.equal(looped.body.ok, false, JSON.stringify(looped.body));
+  assert.equal(looped.body.code, 'blocked_ics_url');
+  assert.match(looped.body.message, /넘어가/);
+  assert.ok(loopCalls.length <= 4, `리다이렉트를 ${loopCalls.length}번 따라갔습니다.`);
+});
+
+test('타임트리 — SSRF: 검사를 통과한 리다이렉트는 그대로 따라가며 일정을 읽는다', async (t) => {
+  const ics = await startIcsServer();
+  ics.state.body = buildIcs([{ uid: 'redirect@test', title: '넘어온 일정', start: `${compact}T140000` }]);
+  ics.state.redirect = '/moved/calendar.ics';
+  const s = await startTestServer();
+  t.after(async () => {
+    await s.close();
+    await ics.close();
+  });
+
+  await s.post('/api/timetree/config', { mode: 'ics', icsUrl: ics.url });
+  const sync = await s.post('/api/schedule/sync');
+  assert.equal(sync.body.ok, true, JSON.stringify(sync.body));
+  assert.equal(sync.body.counts.added, 1);
+  assert.equal(ics.state.hits, 2, '리다이렉트를 따라 두 번 요청해야 합니다.');
+  assert.deepEqual((await s.get('/api/schedule')).body.events.map((event) => event.title), ['넘어온 일정']);
+});
+
+/* ============================================ 13. 선택 해제·끔·전환 정리 */
+
+test('타임트리 — 일정 정리 단위: 수동 일정은 지키고, 모르는 상태(keepRefs null)에서는 지우지 않는다', () => {
+  const state = {
+    events: [
+      { id: 'e1', title: '손으로 넣은 일정', date: TODAY, time: '08:00', source: 'manual' },
+      { id: 'e2', title: '111 일정', date: TODAY, time: '09:00', source: 'timetree', sourceRef: '111', externalId: 'a' },
+      { id: 'e3', title: '222 일정', date: TODAY, time: '10:00', source: 'timetree', sourceRef: '222', externalId: 'b' },
+      { id: 'e4', title: 'ics 일정', date: TODAY, time: '11:00', source: 'timetree', sourceRef: 'ics', externalId: 'c' },
+    ],
+  };
+  assert.deepEqual(pruneTimetreeEvents(state, { keepRefs: null }), { removed: 0, refs: [] });
+  assert.equal(state.events.length, 4);
+
+  const half = pruneTimetreeEvents(state, { keepRefs: ['111'] });
+  assert.deepEqual(half, { removed: 2, refs: ['222', 'ics'] });
+  assert.deepEqual(state.events.map((event) => event.title), ['손으로 넣은 일정', '111 일정']);
+
+  const all = pruneTimetreeEvents(state, { keepRefs: [] });
+  assert.deepEqual(all, { removed: 1, refs: ['111'] });
+  assert.deepEqual(state.events.map((event) => event.title), ['손으로 넣은 일정']);
+  assert.equal(state.events[0].source, 'manual');
+});
+
+test('타임트리 — 캘린더 선택을 끄면 그 캘린더 일정이 동기화 없이 바로 사라진다(수동 일정 유지)', async (t) => {
+  const fetchImpl = makeTimetreeFetch({
+    calendars: [
+      { id: 111, name: '우리 가족' },
+      { id: 222, name: '규리 공유' },
+    ],
+    eventsByCalendar: {
+      111: [ttEvent({ id: 'e1', title: '어린이집 하원', startAt: at('09:00') })],
+      222: [ttEvent({ id: 'e2', title: '규리 약속', startAt: at('11:00') })],
+    },
+  });
+  const s = await startTestServer({ fetchImpl });
+  t.after(() => s.close());
+
+  await s.post('/api/schedule', { title: '병원 예약', time: '10:30' });
+  await s.post('/api/timetree/config', { mode: 'session', sessionCookie: '_session_id=abcdef-123456' });
+  assert.equal((await s.post('/api/timetree/sync')).body.ok, true);
+
+  const before = await s.get('/api/schedule');
+  assert.deepEqual(before.body.events.map((event) => event.title), ['어린이집 하원', '병원 예약', '규리 약속']);
+  assert.equal((await s.get('/api/timetree/status')).body.count, 2);
+
+  // 222 선택 해제 — 저장만으로 즉시 정리된다(동기화를 부르지 않는다).
+  const config = await s.post('/api/timetree/config', { mode: 'session', calendars: ['111'] });
+  assert.equal(config.status, 200, config.text);
+  assert.equal(config.body.removedEvents, 1);
+  assert.deepEqual(config.body.events.map((event) => event.title), ['어린이집 하원', '병원 예약']);
+  assert.deepEqual(config.body.timetree.selectedCalendars, ['111']);
+  assert.equal(config.body.timetree.count, 1);
+
+  const after = await s.get('/api/schedule');
+  assert.deepEqual(after.body.events.map((event) => event.title), ['어린이집 하원', '병원 예약']);
+  assert.ok(after.body.events.some((event) => event.source === 'manual'), '수동 일정이 사라졌습니다.');
+
+  // 서버를 다시 띄워도 정리된 상태가 남아 있어야 한다(저장 확인).
+  await s.close({ cleanup: false });
+  const restarted = await startTestServer({ dataDir: s.dataDir, fetchImpl });
+  t.after(() => restarted.close());
+  assert.deepEqual((await restarted.get('/api/schedule')).body.events.map((event) => event.title), ['어린이집 하원', '병원 예약']);
+
+  // 빈 목록은 '전체'라는 뜻 — 지우지 않는다.
+  await restarted.post('/api/timetree/config', { calendars: [] });
+  assert.equal((await restarted.get('/api/timetree/status')).body.count, 1);
+
+  // 연동을 끄면 남은 타임트리 일정도 모두 정리되고, 수동 일정만 남는다.
+  const off = await restarted.post('/api/timetree/config', { mode: 'off' });
+  assert.equal(off.body.removedEvents, 1);
+  assert.deepEqual(off.body.events.map((event) => event.title), ['병원 예약']);
+  assert.deepEqual((await restarted.get('/api/schedule')).body.events.map((event) => event.title), ['병원 예약']);
+  assert.equal((await restarted.get('/api/timetree/status')).body.count, 0);
+});
+
+test('타임트리 — 방식(session→ics)을 바꾸면 이전 캘린더 일정은 남지 않는다', async (t) => {
+  const fetchImpl = makeTimetreeFetch({
+    calendars: [{ id: 111, name: '우리 가족' }],
+    eventsByCalendar: { 111: [ttEvent({ id: 'e1', title: '세션 일정', startAt: at('09:00') })] },
+  });
+  const s = await startTestServer({ fetchImpl });
+  t.after(() => s.close());
+
+  await s.post('/api/schedule', { title: '손으로 넣은 일정', time: '08:00' });
+  await s.post('/api/timetree/config', { mode: 'session', sessionCookie: '_session_id=abcdef-123456' });
+  assert.equal((await s.post('/api/timetree/sync')).body.ok, true);
+  assert.deepEqual((await s.get('/api/schedule')).body.events.map((event) => event.title), ['손으로 넣은 일정', '세션 일정']);
+
+  const ics = buildIcs([{ uid: 'ics@test', title: 'ICS 일정', start: `${compact}T130000` }]);
+  const switched = await s.post('/api/timetree/config', { mode: 'ics', icsText: ics });
+  assert.equal(switched.status, 200, switched.text);
+  assert.equal(switched.body.removedEvents, 1);
+  assert.deepEqual(switched.body.events.map((event) => event.title), ['손으로 넣은 일정']);
+  assert.equal(switched.body.timetree.count, 0);
+
+  const sync = await s.post('/api/schedule/sync');
+  assert.equal(sync.body.ok, true, JSON.stringify(sync.body));
+  assert.deepEqual((await s.get('/api/schedule')).body.events.map((event) => event.title), ['손으로 넣은 일정', 'ICS 일정']);
 });

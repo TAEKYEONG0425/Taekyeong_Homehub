@@ -15,7 +15,7 @@ export function tempDir() {
  * 테스트용 서버. 포트 0으로 띄워 병렬 테스트끼리 부딪히지 않는다.
  * dataDir을 넘기면 같은 상태 파일로 다시 띄울 수 있다(영속화 테스트).
  */
-export async function startTestServer({ env = {}, dataDir = null, fetchImpl = null } = {}) {
+export async function startTestServer({ env = {}, dataDir = null, fetchImpl = null, lookupImpl = null, allowLocalIcs = true } = {}) {
   const dir = dataDir || tempDir();
   const merged = {
     ...env,
@@ -23,7 +23,13 @@ export async function startTestServer({ env = {}, dataDir = null, fetchImpl = nu
     HOMEHUB_STATE_FILE: env.HOMEHUB_STATE_FILE || path.join(dir, 'state.json'),
   };
   const config = loadConfig(merged);
-  const app = createApp({ config, ...(fetchImpl ? { fetchImpl } : {}) });
+  const app = createApp({
+    config,
+    ...(fetchImpl ? { fetchImpl } : {}),
+    ...(lookupImpl ? { lookupImpl } : {}),
+    // 테스트에서만: 로컬 가짜 ICS 서버(127.0.0.1)를 쓰기 위한 구멍. 서버 코드는 이 값을 받지 않는다.
+    icsHostAllowlist: allowLocalIcs ? ['127.0.0.1'] : [],
+  });
   const server = http.createServer(app.handler);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
