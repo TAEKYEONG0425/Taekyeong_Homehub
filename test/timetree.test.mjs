@@ -484,6 +484,10 @@ test('타임트리 — .ics 업로드(icsText) 저장과 동기화', async (t) =
   assert.equal(saved.body.timetree.ics.kind, 'upload');
   assert.equal(saved.body.timetree.ics.configured, true);
   assert.ok(fs.existsSync(path.join(s.dataDir, 'timetree-upload.ics')), '올린 ICS 파일이 data/에 저장되지 않았습니다.');
+  // 가족 일정이 든 파일은 소유자만 읽는다(0600).
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(path.join(s.dataDir, 'timetree-upload.ics')).mode & 0o777, 0o600);
+  }
 
   const sync = await s.post('/api/schedule/sync');
   assert.equal(sync.body.ok, true, JSON.stringify(sync.body));

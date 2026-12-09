@@ -236,3 +236,97 @@ test('대기 화면 — index.html·app.js·style.css에 필요한 조각이 있
   assert.ok(css.includes('@keyframes monch-breathe'), '몬치치 숨쉬기 모션이 없습니다.');
   assert.ok(css.includes('prefers-reduced-motion'), '모션 줄이기 설정 대응이 없습니다.');
 });
+
+test('대기 화면 — 날씨 위젯은 기온·최저/최고·미세먼지를 보여 주고, 값이 없으면 숨는다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  const HH = sandbox.HomeHub;
+
+  HH.applyStandby({
+    dday: [],
+    schedule: { date: dayKey(0), events: [] },
+    photos: [],
+    weather: {
+      place: '대구',
+      temp: 7.4,
+      cond: '흐림',
+      icon: 'cloudy',
+      high: 9.6,
+      low: 1.2,
+      dust: '보통',
+      pm10Grade: '보통',
+      pm25Grade: '나쁨',
+      stale: false,
+    },
+  });
+
+  assert.equal(byId.get('standby-weather-temp').textContent, '7');
+  assert.equal(byId.get('standby-weather-place').textContent, '대구');
+  assert.equal(byId.get('standby-weather-cond').textContent, '흐림');
+  const extra = byId.get('standby-weather-extra').textContent;
+  assert.ok(extra.includes('최저 1°'), extra);
+  assert.ok(extra.includes('최고 10°'), extra);
+  assert.ok(extra.includes('미세먼지 보통'), extra);
+  assert.ok(extra.includes('초미세 나쁨'), extra);
+  assert.equal(byId.get('standby-weather').hidden, false);
+  assert.equal(byId.get('standby-weather').dataset.stale, 'false');
+
+  // 통신이 끊겨 마지막 값을 쓰는 중이면 조용히 표시만 바꾼다.
+  HH.applyStandby({
+    dday: [],
+    schedule: { date: dayKey(0), events: [] },
+    photos: [],
+    weather: { place: '대구', temp: 7.4, cond: '흐림', icon: 'cloudy', high: 9.6, low: 1.2, dust: '보통', stale: true },
+  });
+  assert.equal(byId.get('standby-weather').dataset.stale, 'true');
+  assert.equal(byId.get('standby-weather-temp').textContent, '7');
+
+  // 값이 아예 없으면 자리를 차지하지 않고 숨는다.
+  HH.state.weather.temp = null;
+  HH.renderStandbyWeather();
+  assert.equal(byId.get('standby-weather').hidden, true);
+});
+
+test('디지털 액자 — 넘기는 간격을 10~30초에서 고르고 서버에 저장한다', async () => {
+  const calls = [];
+  const fetchStub = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || 'GET', body: init.body || null });
+    if (String(url).includes('/api/frame/settings') && init.method === 'POST') {
+      const asked = Number(JSON.parse(init.body || '{}').intervalSec);
+      const sec = Math.min(30, Math.max(10, Math.round(asked)));
+      calls[calls.length - 1].savedSec = sec;
+      return { ok: true, status: 200, async json() { return { ok: true, slideshow: { intervalSec: sec, minSec: 10, maxSec: 30, count: 3 }, message: `사진을 ${sec}초마다 넘겨요.` }; } };
+    }
+    const payload = { ok: true };
+    return { ok: true, status: 200, async json() { return payload; } };
+  };
+  const { sandbox, byId } = createHarness(html, { fetch: fetchStub });
+  const HH = sandbox.HomeHub;
+  HH.state.backend = 'live';
+
+  HH.applyStandby({
+    dday: [],
+    schedule: { date: dayKey(0), events: [] },
+    photos: [],
+    slideshow: { intervalSec: 15, count: 3 },
+  });
+  assert.equal(HH.state.slideshowSec, 15);
+  assert.equal(byId.get('frame-interval').value, '15');
+
+  await HH.setFrameInterval(20);
+  const saved = calls.find((call) => call.method === 'POST' && call.url.includes('/api/frame/settings'));
+  assert.ok(saved, '간격 저장 요청이 없습니다.');
+  assert.deepEqual(JSON.parse(saved.body), { intervalSec: 20 });
+  assert.equal(HH.state.slideshowSec, 20);
+  assert.equal(byId.get('frame-interval').value, '20');
+
+  // 30초를 넘거나 10초보다 짧으면 범위 안으로 자른다.
+  await HH.setFrameInterval(90);
+  assert.equal(HH.state.slideshowSec, 30);
+  await HH.setFrameInterval(1);
+  assert.equal(HH.state.slideshowSec, 10);
+});
+
+test('디지털 액자 — 사진 고르기는 여러 장을 받는다', () => {
+  assert.match(html, /id="frame-file"[^>]*multiple/, '사진을 한 번에 여러 장 고를 수 있어야 합니다.');
+  assert.ok(css.includes('.frame-settings select'), '간격 선택상자 스타일이 없습니다.');
+});

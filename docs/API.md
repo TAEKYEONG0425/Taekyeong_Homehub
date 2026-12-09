@@ -103,9 +103,28 @@
 
 ## 3. `GET /api/weather`
 
+대구(신암동) 실시간 날씨입니다. 외부 키가 필요 없는 **Open-Meteo**(예보)와 **Open-Meteo Air Quality**(미세먼지)를
+서버가 대신 불러 15~30분(기본 20분) 캐시하고, `data/weather.json`(0600)에 남겨 재시작해도 화면이 비지 않습니다.
+
 ```json
-{ "place": "대구", "temp": 3, "cond": "맑음", "icon": "clear", "dust": "보통", "high": 8, "low": -2 }
+{
+  "ok": true,
+  "place": "대구",
+  "temp": 5.2, "cond": "이슬비", "icon": "rain",
+  "high": 7.7, "low": 4.8,
+  "dust": "좋음", "pm10": 4.4, "pm25": 3.1, "pm10Grade": "좋음", "pm25Grade": "좋음",
+  "updatedAt": "2026-12-09T17:52:55.545Z", "source": "live", "stale": false
+}
 ```
+
+- `icon`: `clear` · `partly` · `cloudy` · `rain` · `snow` (WMO 코드를 화면 아이콘으로 옮긴 값).
+- `dust`: 미세먼지·초미세먼지 중 **더 나쁜 쪽** 등급(`좋음`·`보통`·`나쁨`·`매우나쁨`). 각각의 등급은 `pm10Grade`·`pm25Grade`.
+- `source`: `live`(방금 받은 실시간) · `cache`(마지막 값) · `env`(직접 지정) · `default`(값 없음).
+- `stale: true`면 통신이 막혀 마지막 값을 보여 주는 중이라는 뜻입니다(화면은 그대로 유지).
+- `GET /api/weather?refresh=1`은 캐시를 건너뛰고 새로 받습니다.
+- 기본 좌표는 `35.887, 128.626`. `WEATHER_LAT`·`WEATHER_LON`으로 지역을 바꾸고, `WEATHER_PLACE`로 화면 이름을 바꿉니다.
+- `WEATHER_TEMP`·`WEATHER_COND`·`WEATHER_DUST` 등 값을 직접 주면 그 값을 쓰고 **통신하지 않습니다**(수동 지정).
+- 캐시 시간은 `WEATHER_CACHE_TTL_MINUTES`(기본 20, 5~60분으로 자름).
 
 ## 4. `GET /api/office`
 
@@ -374,7 +393,9 @@
     { "id": "p_4c5d6e", "name": "가족사진", "mime": "image/jpeg", "bytes": 25995, "width": 1200, "height": 800,
       "visible": true, "addedAt": "...", "src": "/api/photos/p_4c5d6e/file" }
   ],
-  "slideshow": { "intervalSec": 8, "count": 1 }
+  "slideshow": { "intervalSec": 12, "minSec": 10, "maxSec": 30, "count": 1 },
+  "weather": { "place": "대구", "temp": 5.2, "cond": "이슬비", "icon": "rain", "high": 7.7, "low": 4.8,
+               "dust": "좋음", "pm10Grade": "좋음", "pm25Grade": "좋음", "source": "live", "stale": false }
 }
 ```
 
@@ -412,13 +433,20 @@
 
 | 메서드·경로 | 본문 | 설명 |
 | --- | --- | --- |
-| `GET /api/photos` | – | `{ ok, photos, slideshow, limit, maxBytes }` |
-| `POST /api/photos?name=...` | **원본 바이트** (`Content-Type: image/jpeg\|image/png\|image/webp`) | 업로드. 201 |
-| `GET /api/photos/:id/file` | – | 사진 파일 그대로(올바른 `Content-Type`). 404면 없음 |
-| `POST /api/photos/:id` | `{ visible?: boolean, name?: string }` | 슬라이드쇼에 보일지/이름 |
-| `POST /api/photos/:id/delete` | – | 삭제(파일도 함께) |
+| `GET /api/frame/photos` | – | `{ ok, photos, slideshow, limit, maxBytes }` |
+| `POST /api/frame/photos?name=...` | **원본 바이트** (`Content-Type: image/jpeg\|image/png\|image/webp`) | 업로드. 201. 한 번에 한 장 |
+| `GET /api/frame/photos/:id/file` | – | 사진 파일 그대로(올바른 `Content-Type`). 404면 없음 |
+| `DELETE /api/frame/photos/:id` | – | 삭제(파일도 함께) |
+| `POST /api/frame/photos/:id` | `{ visible?: boolean, name?: string }` | 슬라이드쇼에 보일지/이름 |
+| `POST /api/frame/photos/:id/delete` | – | 삭제(예전 프런트 호환) |
+| `GET /api/frame/settings` | – | `{ ok, slideshow: { intervalSec, minSec, maxSec, count } }` |
+| `POST /api/frame/settings` | `{ intervalSec: 10~30 }` | 사진 넘기는 간격 저장. 범위를 벗어나면 10~30으로 자름 |
 
-- 사진 파일은 `data/frame/` 아래에만 저장하고(`data/`는 git에서 제외), 파일 이름은 서버가 만든 `<id>.<ext>`입니다. 사용자가 준 이름은 화면 표시용으로만 씁니다. 그래서 `../` 같은 경로가 파일 시스템에 닿지 않습니다.
+- 예전 이름 `GET·POST /api/photos`, `GET /api/photos/:id/file`, `POST /api/photos/:id/delete`도 같은 동작으로 남아 있습니다.
+- 사진 파일은 `data/frame-photos/` 아래에만 저장하고(`data/`는 git에서 제외), 파일 이름은 서버가 만든 `<id>.<ext>`입니다. 사용자가 준 이름은 화면 표시용으로만 씁니다. 그래서 `../` 같은 경로가 파일 시스템에 닿지 않습니다.
+- 사진 파일은 `0600`, 폴더는 `0700`으로 만듭니다(집 안 가족 사진을 다른 사용자에게 열지 않음).
+- 예전 `data/frame/`에 있던 사진은 서버가 뜰 때 `data/frame-photos/`로 옮겨 이어서 씁니다(원본은 지우지 않음).
+- 사진이 여러 장이면 `slideshow.intervalSec`(기본 12초, 10~30초) 간격으로 부드럽게 넘어갑니다. 사진이 없으면 기본 액자(`assets/monchhichi.png`) 그대로입니다.
 - 매직 바이트로 JPG·PNG·WebP인지 확인하고(아니면 `415`), 기본 5MB(`HOMEHUB_PHOTO_MAX_KB`)를 넘으면 `413`, 최대 60장(`HOMEHUB_PHOTO_LIMIT`)을 넘으면 `400`입니다.
 - `visible: false`인 사진은 `GET /api/standby`의 `slideshow.count`에서 빠지고 화면 슬라이드쇼에도 나오지 않습니다.
 - 프론트엔드는 올리기 전에 긴 변 1600px·JPEG 품질 0.82로 줄여서 보냅니다(큰 태블릿 사진 대비).

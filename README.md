@@ -25,8 +25,9 @@ node server.mjs
 
 | 영역 | 내용 |
 | --- | --- |
-| **대기 화면** (기본) | 아이패드·폴드7에서 켜 두는 액자 모드. 왼쪽에 큰 시계·대구 날씨·**D-day**·**오늘 일정**·돌아가는 육아 타이머 요약, `사진 액자` 탭에 가족 사진 슬라이드쇼(올리기·숨김·삭제). 오늘 일정은 **타임트리와 자동 동기화**할 수 있고, 타임트리에서 온 일정에는 작은 `TimeTree` 배지가 붙습니다. 왼쪽을 한 번 터치하면 제어판이 열리고, 60초 무조작이거나 `액자 모드`를 누르면 돌아옵니다 |
+| **대기 화면** (기본) | 아이패드·폴드7에서 켜 두는 액자 모드. 왼쪽에 큰 시계·**대구 실시간 날씨(기온·하늘·최저/최고·미세먼지 등급)**·**D-day**·**오늘 일정**·돌아가는 육아 타이머 요약, `사진 액자` 탭에 가족 사진 슬라이드쇼(올리기·숨김·삭제). 오늘 일정은 **타임트리와 자동 동기화**할 수 있고, 타임트리에서 온 일정에는 작은 `TimeTree` 배지가 붙습니다. 왼쪽을 한 번 터치하면 제어판이 열리고, 60초 무조작이거나 `액자 모드`를 누르면 돌아옵니다 |
 | 상단 바 | 실시간 시계(초 단위)·날짜, 대구 날씨(아이콘·기온·미세먼지), 연결 상태 배지, `액자 모드` 버튼 |
+| 날씨 | Open-Meteo(예보)·Open-Meteo Air Quality(미세먼지)를 서버가 15~30분 캐시로 받아 옵니다. 키가 필요 없고, 통신이 막히면 마지막 값을 조용히 유지합니다 |
 | 빠른 모드 | 거실 · 안방 · 현관 · 외출 · 차량 (한 번에 씬 실행) |
 | **육아 타이머** | 수유·분유 · 수면·낮잠 · 기저귀 · 목욕 · 이유식·유축. 다음 예정까지 남은 시간과 경과 시간을 크게 표시, 시작/멈춤·계속/기록/리셋, 임박·도착·초과 색상과 몬치치 알림 |
 | 직접 제어 | 거실 조명(밝기 슬라이더), LG webOS TV(전원/볼륨/음소거/입력), 거실 에어컨(전원/온도/모드), 세탁기(상태/진행률/시작·멈춤), 데스크톱 PC(WOL) |
@@ -77,7 +78,7 @@ const CONFIG = {
 - `POST /api/timers/:id/start|pause|reset|log` — 시작·일시정지·리셋·기록(분유 ml·메모)
 - `GET /api/timers/alerts` — 임박(15분 이내)·도착·초과 알림과 몬치치 대사
 - `POST /api/voice { text }` — 한국어 명령 파싱+실행. 응답의 `speech`를 TTS로 읽고, `results[].pending`이면 링콩 결과를 기다립니다
-- `GET /api/weather` — 대구 날씨 (없으면 `/api/status.weather`, 그것도 없으면 샘플 표시)
+- `GET /api/weather` — 대구 실시간 날씨·미세먼지 (`?refresh=1`로 캐시 건너뛰기)
 - `GET /api/office` — 태경비서방 최근 알림 (30초마다 갱신)
 - `GET /api/timetree/status` — 타임트리 연동 상태·캘린더 목록·마지막 동기화 (쿠키는 마스킹)
 - `POST /api/timetree/config` — 연동 방식·주기·캘린더·쿠키·ICS 저장
@@ -98,7 +99,7 @@ lib/timers.mjs             육아 타이머 계산·기록
 lib/dday.mjs               대기 화면 D-day 목록·날짜 계산
 lib/schedule.mjs           오늘 일정 저장·정렬·타임트리 병합
 lib/timetree.mjs           타임트리(TimeTree) 동기화 — 웹 세션·ICS 파싱·자동 주기
-lib/photos.mjs             디지털 액자 사진 저장·검증(data/frame/)
+lib/photos.mjs             디지털 액자 사진 저장·검증(data/frame-photos/, 0600)
 lib/voice-parser.mjs       한국어 음성·자연어 파서
 lib/relay.mjs              링콩 릴레이 큐 + NORR 방
 lib/office.mjs             NORR 방 읽기/쓰기 (없으면 홈허브 활동 기록)
@@ -114,7 +115,7 @@ docs/API.md                프론트 계약 + 확장 규격
 - **대기 화면(디지털 액자)** — 켜 두면 나오는 스탠드바이 화면. 왼쪽에 시계·대구 날씨·D-day·오늘 일정·육아 타이머 요약, `사진 액자` 탭에 사진 슬라이드쇼. 오른쪽은 몬치치의 미니 거실(낮/밤/알림 분위기, 숨쉬기·흔들림 모션)과 상황별 말풍선.
 - **터치 전환** — 대기 화면 왼쪽을 한 번 탭하면 **몬치치는 그대로 둔 채** 왼쪽만 기존 제어판(빠른 모드·육아 타이머 5종·가전 제어)으로 펼쳐지고, 60초 무조작 또는 상단 `액자 모드` 버튼으로 대기 화면에 돌아옵니다.
 - **D-day 위젯·오늘 일정** — 대기 화면에서 바로 추가·수정·삭제. 서버(`data/state.json`)에 저장되어 재시작해도 남고, D-day 라벨은 홈허브 시간대 기준으로 계산합니다.
-- **디지털 액자 사진** — 사진 올리기(긴 변 1600px로 줄여 업로드)·넘기기·숨김·삭제. 서버는 `data/frame/`에만 저장하고 파일 이름을 직접 만들어 경로 순회를 막습니다. 매직 바이트로 JPG·PNG·WebP만 받고(5MB·60장 제한), 413/415/403 규칙도 그대로입니다.
+- **디지털 액자 사진** — 여러 장 한 번에 올리기(긴 변 1600px로 줄여 업로드)·넘기기·숨김·삭제, 넘기는 간격 10~30초 선택. 서버는 `data/frame-photos/`에만 0600으로 저장하고 파일 이름을 직접 만들어 경로 순회를 막습니다. 매직 바이트로 JPG·PNG·WebP만 받고(5MB·60장 제한), 413/415/403 규칙도 그대로입니다. 예전 `data/frame/` 사진은 서버가 뜰 때 옮겨 이어 씁니다.
 - **사파리 백그라운드 대응** — 타이머는 `startedAt`·`lastRecordedAt`에서 매번 다시 계산하고, `visibilitychange`·`pageshow`·`focus`로 돌아올 때 `GET /api/status`·`/api/standby`와 즉시 맞춥니다. 슬라이드쇼·알림도 복귀 시 바로 다시 잡습니다.
 - **새 몬치치** — 받은 원본을 `assets/monchhichi.png`로 교체하고, 미니 거실에 자연스럽게 앉히려고 흰 배경만 투명하게 딴 `assets/monchhichi-cutout.png`를 함께 넣었습니다(원본은 그대로 보관).
 - **육아 타이머 UI** — 상단에 5개 타이머 타일. `/api/timers`를 30초마다 동기화하고 1초마다 남은 시간·경과를 다시 계산합니다. 시작/멈춤·계속, 기록(수유량 ml 칩+메모 시트), 리셋(오터치 방지 2단계). 임박·도착·초과는 색과 말풍선·TTS로 알립니다.
@@ -136,8 +137,10 @@ TIMETREE_SYNC_ON_START=1 TIMETREE_TIMEOUT_MS=12000 node server.mjs
 NORR_URL=https://... NORR_ROOM=... NORR_KEY=... HOMEHUB_RELAY_KEY=... node server.mjs
 # PC WOL
 WOL_MAC=AA:BB:CC:DD:EE:FF node server.mjs
-# 날씨
-WEATHER_PLACE=대구 WEATHER_TEMP=3 WEATHER_COND=맑음 WEATHER_ICON=clear WEATHER_DUST=보통 node server.mjs
+# 날씨 — 기본은 대구 신암동(35.887, 128.626) 실시간 조회
+WEATHER_LAT=35.887 WEATHER_LON=128.626 WEATHER_CACHE_TTL_MINUTES=20 node server.mjs
+# 통신 없이 값을 직접 지정하려면(수동 지정이면 외부 호출 안 함)
+WEATHER_TEMP=3 WEATHER_COND=맑음 WEATHER_ICON=clear WEATHER_DUST=보통 node server.mjs
 ```
 
 전체 목록은 [`docs/API.md`](docs/API.md) 10절 참고. 비밀값은 `.env`(커밋 금지)나 실행 환경에만 둡니다.
@@ -183,7 +186,8 @@ data/timetree-upload.ics    올린 ICS 파일(쓸 때만)
 | 대기 화면 구성·문구·전환 시간 | `index.html` 의 `#standby`, `app.js` 의 `CONFIG.idleReturnMs`(60초)·`setPanel()` |
 | D-day·오늘 일정 서버 규칙 | `lib/dday.mjs`, `lib/schedule.mjs`, `docs/API.md` 10절 |
 | 타임트리 연동(방식·주기·캘린더·ICS) | `lib/timetree.mjs`, `lib/config.mjs`(`timetree*`), `docs/API.md` 11절 |
-| 디지털 액자 사진 규칙(한도·종류) | `lib/photos.mjs`, `lib/config.mjs`(`frameDir`·`frameMaxBytes`), `docs/API.md` 10절 |
+| 디지털 액자 사진 규칙(한도·종류·0600) | `lib/photos.mjs`, `lib/config.mjs`(`frameDir`·`frameMaxBytes`·`frameSlideshowSec`), `docs/API.md` 10절 |
+| 날씨(실시간·캐시·등급) | `lib/weather.mjs`, `lib/config.mjs` 中 `weather`, `docs/API.md` 3절 |
 | 대기 화면 색·방 분위기·몬치치 모션 | `style.css` 의 `.standby-*`, `.room-*`, `@keyframes monch-*` |
 | 육아 타이머 항목·간격·분량 칩 | `app.js` 의 `TIMER_DEFS` (서버 `lib/timers.mjs` 와 같은 id·라벨) |
 | 타이머 타일 생김새·색·1열/2열/5열 | `style.css` 의 `.timer-*`, `.baby`, 반응형 `@media` |
