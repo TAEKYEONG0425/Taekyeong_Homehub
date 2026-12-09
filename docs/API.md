@@ -4,6 +4,14 @@
 
 공통: JSON, `Content-Type: application/json` 요청 시. 실패는 HTTP 4xx/5xx 또는 `{"ok": false, "message": "..."}`.
 
+### 요청 보안 규칙
+
+- 상태를 바꾸는 요청(POST 등)은 `Content-Type`에 `application/json`이 있어야 합니다. 아니면 `415 { "ok": false, "message": "..." }`.
+- 본문은 200KB까지입니다. 넘으면 연결을 끊지 않고 `413 { "ok": false, "message": "요청이 너무 커요. (최대 200KB)" }`를 돌려줍니다.
+- 교차 출처 POST는 막습니다. `Sec-Fetch-Site: cross-site`이거나 `Origin`이 허용 목록·같은 호스트가 아니면 `403`.
+- CORS에 `Access-Control-Allow-Origin: *`를 쓰지 않습니다. `ALLOWED_ORIGINS`에 적은 출처와, `Host` 헤더와 같은 호스트의 `Origin`만 그 값을 그대로 돌려줍니다.
+- `Origin`이 없는 curl·스크립트와 `Sec-Fetch-Site`가 `same-origin`/`same-site`/`none`인 요청은 허용합니다.
+
 ---
 
 ## 1. `GET /api/status`
@@ -355,7 +363,8 @@
 | `TIMER_INTERVALS` / `TIMER_<ID>_MINUTES` | – | 타이머 간격 재정의 |
 | `TIMER_SOON_MINUTES` | `15` | '곧' 알림 기준 |
 | `PC_BOOT_MS` | `8000` | PC 부팅 표시 시간 |
-| `HOMEHUB_CORS_ORIGIN` | `*` | CORS 허용 오리진 |
+| `ALLOWED_ORIGINS` | – | 추가로 허용할 출처(쉼표 구분, 예: `https://ipad.home.example`). 같은 호스트는 자동 허용. `*`는 무시 |
+| `HOMEHUB_CORS_ORIGIN` | – | 예전 이름. `ALLOWED_ORIGINS`와 같이 읽음(`*`는 무시) |
 
 ## 11. 테스트
 
