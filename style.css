@@ -2617,3 +2617,24 @@ body.night .thinq-step, body.night .thinq-input { background: #1b232b; border-co
 body.night .thinq-chip[aria-pressed="true"] { background: #1d2b28; border-color: #2c443d; color: #cbe6dd; }
 body.night .thinq-banner { background: linear-gradient(135deg, #235c4f 0%, #2f7d6a 100%); }
 
+
+/* 음성 안내 목소리 설정 */
+.tts-card {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--radius-sm);
+  background: #fff;
+  border: 1px solid #e8e2d8;
+  box-shadow: 0 10px 24px rgba(90, 74, 52, .05);
+}
+.tts-card .sheet-field { flex: 1 1 auto; margin-bottom: 0; }
+.tts-card #tts-voice { min-height: 40px; }
+.tts-actions { display: flex; gap: 10px; }
+.tts-actions .ghost-btn { min-height: 40px; }
+@media (max-width: 620px) {
+  .tts-card { flex-direction: column; align-items: stretch; padding: 14px; }
+  .tts-actions .ghost-btn { width: 100%; }
+}
+body.night .tts-card { background: #1b232b; border-color: #2c3742; }

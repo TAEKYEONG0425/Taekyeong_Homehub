@@ -279,6 +279,27 @@
           </div>
         </section>
 
+        <section class="section tts-settings" id="tts-settings" aria-labelledby="sec-tts-title">
+          <div class="section-head">
+            <h2 id="sec-tts-title">음성 안내 목소리</h2>
+            <p class="section-sub" id="tts-voice-state">몬치치가 읽어 주는 목소리를 고릅니다.</p>
+          </div>
+
+          <div class="tts-card">
+            <label class="sheet-field" for="tts-voice">
+              <span>목소리</span>
+              <select id="tts-voice">
+                <option value="ko-KR-SunHiNeural">선희 · 여성 (밝고 자연스러운 기본)</option>
+                <option value="ko-KR-InJoonNeural">인준 · 남성 (차분)</option>
+                <option value="browser">브라우저 기본 음성</option>
+              </select>
+            </label>
+            <div class="tts-actions">
+              <button class="ghost-btn" id="tts-test" type="button" data-act="tts:test">테스트</button>
+            </div>
+          </div>
+        </section>
+
         <main class="layout">
           <div class="main-col">
 

@@ -342,6 +342,38 @@
 
 - 일정은 `일정`·`스케줄`·`캘린더`·`달력` 같은 말과 `추가`·`등록`·`넣어`·`잡아` 같은 동사를 **둘 다** 말했을 때만 받습니다(`"오늘 일정 알려줘"`·`"일정 지워줘"`는 일정 추가가 아닙니다). 날짜는 `오늘·내일·모레·글피·N일 뒤·M월 D일·D일·(다음 주) X요일`을 알아듣고, `"오후 3시"` 같은 시각은 일정 이름에서 빼고 **종일**로 넣습니다.
 
+### `GET /api/tts?text=…&voice=…` · `POST /api/tts` — 읽어 주는 목소리(MP3)
+
+몬치치가 읽어 주는 문장을 **자연스러운 한국어 신경망 음성**으로 돌려줍니다(Edge Neural TTS). 본문은 MP3 원본이고, 실패하면 화면이 브라우저 음성으로 조용히 내려갑니다.
+
+```bash
+curl -s -o hello.mp3 "https://home.example/api/tts?text=%EB%B6%84%EC%9C%A0%20120ml%20%EB%A8%B9%EC%98%80%EC%96%B4&voice=ko-KR-SunHiNeural"
+curl -s -o hello.mp3 -H 'Content-Type: application/json' \
+  -d '{"text":"분유 120ml 먹였어","voice":"ko-KR-InJoonNeural"}' https://home.example/api/tts
+```
+
+| 항목 | 값 |
+| --- | --- |
+| 응답 | `200` · `audio/mpeg` (24kHz 48kbps mono MP3), `Cache-Control: private, max-age=300` |
+| 캐시 표시 | `X-TTS-Cache: hit \| miss` — 서버 LRU(기본 60문장 / 30분) |
+| 목소리 | `ko-KR-SunHiNeural`(선희 · 밝은 여성, 기본) · `ko-KR-InJoonNeural`(인준 · 차분한 남성) |
+| 글자 수 | 1~300자 (넘으면 `413`) |
+| 실패 | `503` + `{"ok":false,"code":"tts_failed"}` — 화면은 `speechSynthesis`로 폴백 |
+
+| 코드 | 뜻 |
+| --- | --- |
+| `400` | `text`가 비었거나( `tts_text_required` ) 모르는 목소리(`tts_voice_invalid`) |
+| `413` | 300자를 넘음 — `maxChars`를 함께 돌려줍니다 |
+| `415` | `POST`인데 `Content-Type`이 `application/json`이 아님 |
+| `429` | 한 클라이언트가 1분에 너무 많이 부탁함(`Retry-After: 60`) |
+| `503` | 합성 실패·시간 초과(6초) 또는 연속 실패로 잠시 쉬는 중(`tts_unavailable`) — 브라우저 음성으로 폴백하는 신호 |
+
+- 서버는 외부 패키지 없이 Edge TTS WebSocket에 직접 붙습니다(오라클 1GB VM에서도 가볍게). 바깥으로 나가는 주소는 `HOMEHUB_TTS_ENDPOINT` 하나뿐이고, 사용자 입력으로 바뀌지 않습니다.
+- 같은 문장이 겹치면 합성은 한 번만 돌고(in-flight dedupe), 짧은 문장은 캐시에서 바로 나갑니다.
+- 연속으로 세 번 실패하면 **1분 동안 바로 `503`**을 돌려줍니다(`tts_unavailable`) — Edge가 막힌 곳에서 안내마다 6초씩 기다리지 않고 브라우저 음성으로 바로 내려가게. 성공하면 원래대로 돌아옵니다.
+- 화면(제어판 **음성 안내 목소리**)에서 목소리를 고르면 `localStorage`(`homehub.ttsVoice`)에 기억하고, `테스트` 버튼으로 미리 들어 볼 수 있습니다. `browser`를 고르면 `/api/tts`를 부르지 않고 브라우저 음성만 씁니다.
+- `GET /api/config`의 `tts`에 목소리 목록·글자 수 상한이 함께 옵니다.
+
 ## 7. 몬치치
 
 `GET /api/mascot`
@@ -757,6 +789,14 @@ curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/temperature \
 | `TIMETREE_TIMEOUT_MS` | `12000` | 타임트리·ICS 요청 제한 시간 |
 | `TIMETREE_SYNC_ON_START` | `1` | 서버를 켤 때 한 번 동기화할지 |
 | `HOMEHUB_TIMETREE_CONFIG_FILE` / `HOMEHUB_TIMETREE_SESSION_FILE` / `HOMEHUB_TIMETREE_ICS_FILE` | `data/timetree-config.json` / `data/timetree-session.json` / `data/timetree-upload.ics` | 저장 위치 재정의 |
+| `HOMEHUB_TTS` | `1` | `0`이면 음성 합성 끔(`/api/tts` → 503, 화면은 브라우저 음성) |
+| `HOMEHUB_TTS_VOICE` | `ko-KR-SunHiNeural` | 기본 목소리 |
+| `HOMEHUB_TTS_MAX_CHARS` | `300` | 한 번에 읽을 글자 수(40~600) |
+| `HOMEHUB_TTS_TIMEOUT_MS` | `6000` | 합성 제한 시간(1~20초) |
+| `HOMEHUB_TTS_CACHE` / `HOMEHUB_TTS_CACHE_TTL_MINUTES` | `60` / `30` | 문장 캐시 개수·유지 시간 |
+| `HOMEHUB_TTS_RATE_PER_MINUTE` | `60` | 한 클라이언트 분당 요청 상한(0이면 제한 없음) |
+| `HOMEHUB_TTS_ENDPOINT` | Edge 읽기 API | 테스트·자체 프록시용 주소 재정의 |
+| `HOMEHUB_TTS_GEC_VERSION` | `1-143.0.3650.75` | Edge 클라이언트 버전 표시(서버가 거절하면 올린다) |
 
 ## 14. 테스트
 
@@ -764,4 +804,4 @@ curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/temperature \
 node --test test/*.test.mjs
 ```
 
-`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API는 가짜 서버(목업 fetch)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
+`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·TTS·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API·Edge TTS는 가짜 서버(목업 fetch·가짜 WebSocket 서버)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
