@@ -329,4 +329,8 @@ test('디지털 액자 — 넘기는 간격을 10~30초에서 고르고 서버�
 test('디지털 액자 — 사진 고르기는 여러 장을 받는다', () => {
   assert.match(html, /id="frame-file"[^>]*multiple/, '사진을 한 번에 여러 장 고를 수 있어야 합니다.');
   assert.ok(css.includes('.frame-settings select'), '간격 선택상자 스타일이 없습니다.');
+  // 기본값(12초)이 선택지에 없으면 화면에 빈 칸으로 보인다.
+  const options = [...html.matchAll(/<option value="(\d+)"/g)].map((m) => Number(m[1]));
+  assert.ok(options.includes(12), `간격 선택지에 기본값 12초가 없습니다: ${options.join(', ')}`);
+  assert.deepEqual(options, [10, 12, 15, 20, 30]);
 });
