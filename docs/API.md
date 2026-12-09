@@ -694,19 +694,31 @@ LG ThinQ Connect의 공식 REST API(`https://api-kic.lgthinq.com`)를 그대로 
 
 | 엔드포인트 | 하는 일 |
 | --- | --- |
-| `GET /api/thinq` (=`/api/thinq/devices`, `?refresh=1`) | 기기 목록 + 각 기기 상태 요약(서버 20초 캐시, `refresh=1`은 즉시) |
+| `GET /api/thinq` (=`/api/thinq/devices`, `?refresh=1`) | 기기 목록 + 각 기기 상태 요약(현재·목표 온도, 모드, 바람, 코스, 남은 시간, 문 열림) + 최근 완료 이벤트(서버 20초 캐시, `refresh=1`은 즉시) |
 | `GET /api/thinq/status` | 연동 여부·연결 대수만(상태 폴링용, `/api/status`의 `thinq`와 같음) |
+| `GET /api/thinq/events` | 운전 완료 알림 이벤트(최근 30분, 최신부터). 화면은 `id`로 중복을 걸러 한 번만 알립니다 |
+| `GET /api/thinq/energy` | 지원 기기의 어제·이번 달 전력 사용량(Wh·kWh). 미지원 모델은 `unsupported`에만 넣고 화면은 숨깁니다 |
 | `GET /api/thinq/devices/{deviceId}` | 그 기기의 원본 `state` + 요약 + 전원 지원 여부 |
+| `GET /api/thinq/devices/{deviceId}/energy` | 그 기기의 전력 사용량. 미지원 모델은 200 + `supported:false` |
 | `POST /api/thinq/devices/{deviceId}/power` | `{"on": true}` / `{"on": false}` — 기기가 지원하는 방향만 보냄 |
-| `POST /api/thinq/devices/{deviceId}/control` | `{"operation": {"airConOperationMode": "POWER_ON"}}` 같은 원본 제어(허용 그룹만) |
+| `POST /api/thinq/devices/{deviceId}/temperature` | `{"temperature": 24}` — 에어컨 목표 온도(18~30℃) |
+| `POST /api/thinq/devices/{deviceId}/mode` | `{"mode": "COOL"}` — 운전 모드 `COOL`(냉방)·`AIR_DRY`(제습)·`FAN`(송풍)·`AUTO`(자동) |
+| `POST /api/thinq/devices/{deviceId}/wind` | `{"wind": "LOW"}` — 바람 세기 `LOW`(약)·`MID`(중)·`HIGH`(강)·`AUTO`(자동) |
+| `POST /api/thinq/devices/{deviceId}/refrigeration` | `{"location": "냉장실", "temperature": 3}` — 냉장 1~7℃·냉동 -23~-15℃ |
+| `POST /api/thinq/devices/{deviceId}/control` | `{"operation": {"airConOperationMode": "POWER_ON"}}` 같은 원본 제어(허용 그룹만, 냉장고 `temperature`는 배열 허용) |
 
 ```bash
 curl -s http://127.0.0.1:8787/api/thinq | jq '.count, .onlineCount, .devices[] | {alias, typeLabel, stateText, power}'
-curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/power \
-  -H 'Content-Type: application/json' -d '{"on": false}'
+curl -s http://127.0.0.1:8787/api/thinq/energy | jq '.devices[] | {alias, yesterdayKwh, thisMonthKwh}'
+curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/temperature \
+  -H 'Content-Type: application/json' -d '{"temperature": 24}'
 ```
 
 - 기기 종류별 전원 지원(실계정 프로필로 확인): 에어컨·스타일러 켜기/끄기, 세탁기·건조기 끄기만, 식기세척기·냉장고 조회만. 켜기가 없는 기기는 앱에서 코스를 골라야 합니다.
+- **에어컨(5대)**: 현재 온도·목표 온도(`temperature.currentTemperature/targetTemperature`), 모드(`airConJobMode.currentJobMode`), 바람 세기(`airFlow.windStrength`)를 읽고 바꿉니다. 전원을 켜면서 모드·온도를 함께 보낼 수 있습니다(음성 "안방 에어컨 제습으로 틀어 줘").
+- **세탁기·건조기·식기세척기·스타일러**: `runState.currentState`, 코스(`jobMode.currentJobMode` 등), 남은 시간(`timer.remainHour/remainMinute`), 문 상태를 읽습니다. 이전 폴링에서 **작동 중**이었다가 **완료(`END`·`COMPLETE`·`POWER_OFF`)**로 바뀌면 완료 이벤트를 한 번 남기고, 홈허브가 배너·알림음·TTS로 알립니다. 연결이 끊긴 기기(416/1222)는 완료로 오인하지 않습니다.
+- **냉장고**: `temperature[]`의 칸별 현재·목표 온도와 `doorStatus`(문 열림)를 읽고, 냉장 1~7℃·냉동 -23~-15℃ 범위에서 칸별 목표 온도를 바꿉니다.
+- **전력 사용량**: `GET /devices/energy/{id}/profile`이 `energyUsage`를 광고하는 기기만 `/usage`(DAILY·MONTHLY)를 읽습니다. LG도 하루 한 번만 갱신하므로 서버가 6시간 캐시하고, 미지원 모델(`1221 NOT_SUPPORTED_PRODUCT`)은 오류 없이 숨깁니다.
 - 상태가 배열로 오는 기기(세탁기)는 첫 항목을 씁니다. 416 + `code 1222`("Not connected device")는 `offline`으로 표시하고 나머지 기기는 그대로 보여 줍니다.
 - 음성·`POST /api/command`도 `THINQ_TOKEN`이 있으면 같은 어댑터로 실기기에 보냅니다: `{"route":"thinq","target":"climate.living_aircon","action":"turn_off"}`, `target`에 `thinq.<deviceId>`나 기기 별칭(예: `건조기`)도 됩니다.
 - 캐시: 기기 목록 120초, 상태 스냅샷 20초(env로 조정). `/api/status`는 캐시만 돌려주고 뒤에서 새로 읽어 LG 쪽 요청이 몰리지 않게 합니다.
@@ -725,6 +737,8 @@ curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/power \
 | `THINQ_API_KEY` | LG 공개 키 | `x-api-key`(비밀값 아님) |
 | `THINQ_TIMEOUT_MS` | `8000` | ThinQ 요청 제한 시간 |
 | `THINQ_SNAPSHOT_TTL_MS` / `THINQ_DEVICE_TTL_MS` | `20000` / `120000` | 상태·기기 목록 캐시 |
+| `THINQ_ENERGY_TTL_MS` | `21600000`(6시간) | 전력 사용량 캐시 — LG가 하루 한 번 갱신 |
+| `THINQ_EVENT_TTL_MS` | `1800000`(30분) | 완료 알림을 화면이 가져갈 때까지 남기는 시간 |
 | `THINQ_PROXY_URL` | – | 예전 홈허브→홈허브 프록시를 쓸 때만 |
 | `WOL_MAC` / `WOL_BROADCAST` / `WOL_PORT` | – / `255.255.255.255` / `9` | 있으면 UDP 매직 패킷 실제 전송 |
 | `WEATHER_PLACE` / `WEATHER_TEMP` / `WEATHER_COND` / `WEATHER_ICON` / `WEATHER_DUST` / `WEATHER_HIGH` / `WEATHER_LOW` | 대구/3/맑음/clear/보통/8/-2 | 날씨 값 |

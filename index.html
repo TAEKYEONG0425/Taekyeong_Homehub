@@ -9,10 +9,18 @@
 <meta name="apple-mobile-web-app-title" content="태경 홈허브">
 <meta name="description" content="거실 홈허브 — 대기 화면(디지털 액자·D-day·오늘 일정)과 육아 타이머·조명·TV·가전·차량 제어를 한 화면에서. 폰이나 태블릿에서 말로 부탁하세요.">
 <title>태경 홈허브 · HomeHub</title>
-<link rel="stylesheet" href="style.css?v=2026-12-10c">
+<link rel="stylesheet" href="style.css?v=2026-12-10d">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f7d6a'/%3E%3Cpath d='M8 17l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 8 25z' fill='%23fff'/%3E%3C/svg%3E">
 </head>
 <body>
+<div class="thinq-banner" id="thinq-banner" role="alert" aria-live="assertive" hidden data-kind="etc">
+  <span class="thinq-banner-icon" id="thinq-banner-icon" aria-hidden="true">✅</span>
+  <div class="thinq-banner-body">
+    <strong id="thinq-banner-title">가전 운전이 끝났어요</strong>
+    <span id="thinq-banner-text"></span>
+  </div>
+  <button class="thinq-banner-close" type="button" id="thinq-banner-close" data-act="thinq:banner-close" aria-label="알림 닫기">닫기</button>
+</div>
 <div class="app" id="app" data-panel="standby">
 
   <header class="topbar" id="topbar">
@@ -523,6 +531,6 @@
 
 <div class="toast-stack" id="toasts" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=2026-12-10c"></script>
+<script src="app.js?v=2026-12-10d"></script>
 </body>
 </html>

@@ -2460,3 +2460,160 @@ body.night .app-card[data-on="true"] { border-color: #24303a; }
 body.night .thinq-card { background: #161d23; border-color: #24303a; }
 body.night .thinq-card[data-online="false"] { background: #131920; }
 body.night .thinq-refresh { background: #1d2b28; border-color: #2c443d; color: #cbe6dd; }
+
+/* ---------------------------------------------- ThinQ 세부 제어·남은 시간 */
+
+.thinq-card:not(.app-card) .thinq-body {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 9px;
+}
+.thinq-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.thinq-reading {
+  margin: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.thinq-reading strong { font-size: 15px; font-weight: 800; color: var(--accent-ink); }
+
+.thinq-temp { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.thinq-step {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.thinq-step:active { transform: scale(.95); }
+.thinq-temp-value {
+  min-width: 58px;
+  text-align: center;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.thinq-temp-set { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.thinq-input {
+  width: 62px;
+  height: 34px;
+  text-align: center;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+}
+
+.thinq-modes, .thinq-winds { gap: 5px; }
+.thinq-chip { min-height: 30px; padding: 3px 11px; font-size: 12px; }
+.thinq-chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+  font-weight: 800;
+}
+
+.thinq-laundry { gap: 8px; }
+.thinq-course { font-size: 12px; font-weight: 700; color: var(--ink-2); }
+.thinq-remain {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+.thinq-door-warn {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid #f6d2cf;
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.thinq-fridge { flex-direction: column; align-items: stretch; width: 100%; gap: 6px; }
+.thinq-fridge-part {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.thinq-fridge-label { font-weight: 800; color: var(--ink-2); }
+.thinq-fridge-now { font-size: 12px; color: var(--muted); }
+.thinq-fridge-temp { min-width: 42px; text-align: center; font-size: 15px; font-weight: 800; }
+.thinq-fridge-part .thinq-step { width: 30px; height: 30px; font-size: 15px; }
+
+.thinq-energy { margin: 0; font-size: 11.5px; color: var(--muted); }
+
+/* 가전 완료 알림 배너 — 화면 위쪽에 또렷하게, 소리가 막혀도 보이게 */
+.thinq-banner {
+  position: fixed;
+  z-index: 95;
+  top: max(14px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(560px, calc(100% - 24px));
+  padding: 14px 16px;
+  border-radius: 18px;
+  color: #fff;
+  background: linear-gradient(135deg, #2f7d6a 0%, #3f9a83 100%);
+  box-shadow: 0 18px 44px rgba(20, 60, 50, .3);
+  animation: thinq-banner-in .32s ease-out;
+}
+.thinq-banner[hidden] { display: none; }
+.thinq-banner-icon { font-size: 26px; line-height: 1; }
+.thinq-banner-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.thinq-banner-body strong {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.thinq-banner-body span { font-size: 12px; opacity: .88; }
+.thinq-banner-close {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fff;
+  background: rgba(255, 255, 255, .18);
+  border: 1px solid rgba(255, 255, 255, .35);
+  border-radius: 999px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.thinq-banner-close:active { transform: scale(.96); }
+@keyframes thinq-banner-in {
+  from { opacity: 0; transform: translate(-50%, -12px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+body.night .thinq-step, body.night .thinq-input { background: #1b232b; border-color: #2c3742; color: var(--ink); }
+body.night .thinq-chip[aria-pressed="true"] { background: #1d2b28; border-color: #2c443d; color: #cbe6dd; }
+body.night .thinq-banner { background: linear-gradient(135deg, #235c4f 0%, #2f7d6a 100%); }
+
