@@ -2,7 +2,9 @@
 
 /* ==========================================================================
    태경 홈허브 · app.js
-   - 백엔드(/api/status, /api/command, /api/weather, /api/office) 연동 훅
+   - 백엔드(/api/status, /api/command, /api/timers, /api/voice, /api/weather, /api/office) 연동 훅
+   - 육아 타이머: 실시간 경과·남은 시간, 시작/일시정지/기록/리셋, 임박 알림
+   - 한국어 음성 인식(ko-KR) + /api/voice + speechSynthesis TTS, 텍스트 입력 폴백
    - 백엔드가 없으면 데모 모드로 자연스럽게 동작 (로컬 상태 시뮬레이션)
    - 키·토큰은 이 파일에 넣지 않습니다.
    ========================================================================== */
@@ -10,14 +12,18 @@
 /* ------------------------------------------------------------------ 설정 */
 
 const CONFIG = {
-  // 같은 오리진에서 서빙하면 빈 문자열 그대로 두세요.
-  // 백엔드가 다른 주소라면 예: 'http://192.168.0.20:8080'
+  // 같은 오리진에서 섭빙하면 빈 문자열 그대로 두세요.
+  // 백엔드가 다른 주소라면 예: 'http://192.168.0.x:8080'
   apiBase: '',
   endpoints: {
     status: '/api/status',
     command: '/api/command',
     weather: '/api/weather',
     office: '/api/office',
+    timers: '/api/timers',
+    timerAlerts: '/api/timers/alerts',
+    voice: '/api/voice',
+    mascot: '/api/mascot',
   },
   targets: {
     light: 'light.living_room',
@@ -30,6 +36,11 @@ const CONFIG = {
   timeoutMs: 4500,
   statusPollMs: 60000,
   officePollMs: 30000,
+  timerPollMs: 30000,
+  timerTickMs: 1000,
+  relayPollMs: 5000,
+  relayTimeoutMs: 5 * 60000,
+  soonMinutes: 15,
 };
 
 const AGENTS = [
@@ -74,6 +85,39 @@ const SCENES = {
   } },
 };
 
+/* ------------------------------------------------------- 육아 타이머 정의 */
+
+// 서버(lib/timers.mjs)의 TIMER_DEFS와 같은 id·기본 간격을 씁니다.
+// amounts 가 있는 타이머만 기록 시트에 분량(ml) 칩을 보여 줍니다.
+const TIMER_DEFS = [
+  { id: 'feeding', label: '수유·분유', short: '수유', icon: '🍼', intervalMinutes: 180, amounts: [40, 60, 80, 100, 120, 160] },
+  { id: 'sleep', label: '수면·낮잠', short: '수면', icon: '😴', intervalMinutes: 150 },
+  { id: 'diaper', label: '기저귀', short: '기저귀', icon: '🧷', intervalMinutes: 120 },
+  { id: 'bath', label: '목욕', short: '목욕', icon: '🛁', intervalMinutes: 1440 },
+  { id: 'solid', label: '이유식·유축', short: '이유식', icon: '🥣', intervalMinutes: 240, amounts: [30, 50, 80, 100, 120] },
+];
+const MINUTE_MS = 60000;
+
+function emptyTimers() {
+  const out = {};
+  for (const def of TIMER_DEFS) {
+    out[def.id] = {
+      id: def.id,
+      label: def.label,
+      short: def.short,
+      icon: def.icon,
+      intervalMinutes: def.intervalMinutes,
+      running: false,
+      startedAt: null,
+      elapsedMs: 0,
+      lastRecordedAt: null,
+      nextDueAt: null,
+      history: [],
+    };
+  }
+  return out;
+}
+
 /* ---------------------------------------------------------------- 상태 */
 
 const state = {
@@ -96,6 +140,9 @@ const state = {
   washer: { status: 'idle', progress: 0 },
   pc: { status: 'off' }, // off | booting | online
   car: { engine: false, locked: true, climate: false, temp: 22 },
+  timers: emptyTimers(),
+  timerAlerts: [],
+  relayPendingCount: 0,
   agents: {
     homebrain: { online: true, last: null },
     imaju: { online: true, last: null },
@@ -200,7 +247,8 @@ async function detectBackend() {
     const res = await request('GET', CONFIG.endpoints.status);
     if (res.ok && res.data && typeof res.data === 'object') {
       setBackend('live');
-      applyRemoteStatus(res.data);
+      const ignore = new Set([...relayPending.values()].map((item) => item.key));
+      applyRemoteStatus(res.data, { ignore });
       return true;
     }
     throw new Error('status unavailable');
@@ -230,22 +278,31 @@ function setBackend(kind) {
   renderOffice();
 }
 
-function applyRemoteStatus(data) {
-  if (data.devices && typeof data.devices === 'object') applyRemoteDevices(data.devices);
+function applyRemoteStatus(data, opts = {}) {
+  const ignore = opts.ignore instanceof Set ? opts.ignore : new Set();
+  if (data.devices && typeof data.devices === 'object') applyRemoteDevices(data.devices, ignore);
   if (data.weather && typeof data.weather === 'object') applyWeather(data.weather);
   if (data.office) applyOffice(data.office);
-  if (data.agents && typeof data.agents === 'object') {
-    Object.keys(state.agents).forEach((id) => {
-      const remote = data.agents[id];
-      if (!remote) return;
-      if (typeof remote.online === 'boolean') state.agents[id].online = remote.online;
-      if (remote.last) state.agents[id].last = remote.last;
-    });
+  if (data.agents && typeof data.agents === 'object') applyAgents(data.agents, ignore);
+  if (Array.isArray(data.timers)) {
+    applyTimers({ timers: data.timers, alerts: data.timerAlerts || data.alerts });
   }
+  const relayCount = Number(data.relay && data.relay.pending);
+  if (Number.isFinite(relayCount)) state.relayPendingCount = relayCount;
   syncAll();
 }
 
-function applyRemoteDevices(devices) {
+function applyAgents(agents, ignore = new Set()) {
+  if (!agents || typeof agents !== 'object') return;
+  Object.keys(state.agents).forEach((id) => {
+    const remote = agents[id];
+    if (!remote || ignore.has(`agent-${id}`)) return;
+    if (typeof remote.online === 'boolean') state.agents[id].online = remote.online;
+    if (remote.last) state.agents[id].last = remote.last;
+  });
+}
+
+function applyRemoteDevices(devices, ignore = new Set()) {
   if (!devices || typeof devices !== 'object') return;
   if (devices.light) {
     if (typeof devices.light.on === 'boolean') state.light.on = devices.light.on;
@@ -268,7 +325,7 @@ function applyRemoteDevices(devices) {
     if (Number.isFinite(s.progress)) state.washer.progress = clamp(Math.round(s.progress), 0, 100);
   }
   if (devices.pc && typeof devices.pc.status === 'string') state.pc.status = devices.pc.status;
-  if (devices.car) {
+  if (devices.car && !ignore.has('car')) {
     const c = devices.car;
     if (typeof c.engine === 'boolean') state.car.engine = c.engine;
     if (typeof c.locked === 'boolean') state.car.locked = c.locked;
@@ -323,11 +380,31 @@ async function dispatch(command, label) {
         const res = await request('POST', CONFIG.endpoints.command, command);
         const body = res.data || {};
         if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`);
-        if (body.devices) applyRemoteDevices(body.devices);
-        if (body.state) applyRemoteDevices(body.state);
+
+        // 링콩 릴레이로 넘어간 명령은 결과가 올 때까지 카드를 대기 상태로 붙잡아 둡니다.
+        const pendingItems = [];
+        if (body.pending === true && body.commandId) {
+          pendingItems.push({ id: body.commandId, command });
+        } else if (Array.isArray(body.pending) && body.pending.length) {
+          const guessTarget = command.route === 'scene'
+            ? (command.scene === 'away' || command.scene === 'car' ? 'vehicle.primary' : '')
+            : (command.agent || command.target || '');
+          for (const id of body.pending) pendingItems.push({ id, command: { ...command, target: guessTarget } });
+        }
+        const ignore = new Set(pendingItems.map((p) => pendingKeyForCommand(p.command)).filter(Boolean));
+        if (pendingItems.length) markRelayPending(pendingItems);
+
+        if (body.devices) applyRemoteDevices(body.devices, ignore);
+        if (body.state) applyRemoteDevices(body.state, ignore);
+        if (body.agents) applyAgents(body.agents, ignore);
+        if (Array.isArray(body.timers)) applyTimers({ timers: body.timers, alerts: body.timerAlerts });
         syncAll();
-        setBubble('done', body.message ? String(body.message) : `${name} 완료!`);
-        toast(`${name} 완료`);
+
+        const pending = pendingItems.length > 0;
+        const bubbleText = (body.mascot && body.mascot.text) || body.message || `${name} 완료!`;
+        setBubble(pending ? 'running' : 'done', String(bubbleText), pending ? 9000 : 5200);
+        if (body.speech) TTS.speak(body.speech);
+        toast(pending ? `${name} · 링콩 처리 대기` : `${name} 완료`);
         return true;
       } catch (err) {
         setBackend('demo');
@@ -360,6 +437,7 @@ const BUBBLE_LABEL = {
   running: '실행 중',
   done: '완료',
   error: '오류',
+  alert: '알림',
 };
 
 let bubbleTimer = null;
@@ -413,6 +491,7 @@ function renderAll() {
   $('#grid-direct').innerHTML = direct.join('');
   $('#grid-agent').innerHTML = [carCard(), ...AGENTS.map(agentCard)].join('');
   renderModes();
+  renderTimers();
   syncAll();
 }
 
@@ -655,6 +734,7 @@ function syncAll() {
   syncCar();
   AGENTS.forEach(syncAgent);
   syncModes();
+  applyPendingUI();
 }
 
 function deviceEl(id) {
@@ -1089,11 +1169,612 @@ async function handleAction(act, el) {
     case 'agent:call': return callAgent(el.dataset.agent, 'call');
     case 'agent:status': return callAgent(el.dataset.agent, 'status');
     case 'scene': return applyScene(el.dataset.scene);
+    case 'timer:start': return timerAction(el.dataset.timer, 'start');
+    case 'timer:pause': return timerAction(el.dataset.timer, 'pause');
+    case 'timer:log': return logTimerNow(el.dataset.timer);
+    case 'timer:reset': return armTimerReset(el);
     default: return undefined;
   }
 }
 
+/* ---------------------------------------------------------------- 육아 타이머 */
+
+function timerList() {
+  return TIMER_DEFS.map((def) => state.timers[def.id]).filter(Boolean);
+}
+
+function timerElapsedMs(t, now = Date.now()) {
+  const base = Math.max(0, Number(t.elapsedMs) || 0);
+  if (!t.running || !t.startedAt) return base;
+  const started = Date.parse(t.startedAt);
+  if (Number.isNaN(started)) return base;
+  return base + Math.max(0, now - started);
+}
+
+function timerDueMs(t, now = Date.now()) {
+  if (!t || !t.nextDueAt) return null;
+  const due = Date.parse(t.nextDueAt);
+  return Number.isNaN(due) ? null : due - now;
+}
+
+function timerLevelOf(t, now = Date.now()) {
+  const due = timerDueMs(t, now);
+  if (due === null) return null;
+  if (due <= -5 * MINUTE_MS) return 'overdue';
+  if (due <= 0) return 'due';
+  if (due <= CONFIG.soonMinutes * MINUTE_MS) return 'soon';
+  return null;
+}
+
+/** '1시간 12분'처럼 읽기 쉬운 시간. ceil은 남은 시간, floor는 지난 시간에 씁니다. */
+function fmtSpan(ms, mode = 'floor') {
+  const raw = Math.max(0, Number(ms) || 0);
+  if (raw < MINUTE_MS) return mode === 'ceil' ? '1분' : '방금';
+  const total = mode === 'ceil' ? Math.ceil(raw / MINUTE_MS) : Math.floor(raw / MINUTE_MS);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h && m) return `${h}시간 ${m}분`;
+  if (h) return `${h}시간`;
+  return `${m}분`;
+}
+
+function fmtClock(iso) {
+  const at = Date.parse(iso || '');
+  if (Number.isNaN(at)) return '';
+  return clockText(new Date(at));
+}
+
+function intervalLabel(minutes) {
+  const n = Math.max(1, Number(minutes) || 0);
+  if (n % 1440 === 0) return n === 1440 ? '하루마다' : `${n / 1440}일마다`;
+  if (n % 60 === 0) return `${n / 60}시간마다`;
+  const h = Math.floor(n / 60);
+  const m = n % 60;
+  return h ? `${h}시간 ${m}분마다` : `${n}분마다`;
+}
+
+function lastEntryOf(t) {
+  const list = Array.isArray(t.history) ? t.history : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const item = list[i];
+    if (item && (item.kind === 'log' || item.kind === 'record')) return item;
+  }
+  return null;
+}
+
+function dueParts(due) {
+  if (due > 0) return { main: fmtSpan(due, 'ceil'), unit: '남음' };
+  if (due > -MINUTE_MS) return { main: '지금', unit: '' };
+  return { main: fmtSpan(-due, 'floor'), unit: '지남' };
+}
+
+function timerView(t, now = Date.now()) {
+  const running = Boolean(t.running);
+  const elapsed = timerElapsedMs(t, now);
+  const due = timerDueMs(t, now);
+  const level = timerLevelOf(t, now);
+  const last = lastEntryOf(t);
+  const lastText = last
+    ? `${fmtClock(last.at)}${last.amountMl != null ? ` · ${last.amountMl}ml` : last.note ? ` · ${String(last.note).slice(0, 24)}` : ''}`.trim()
+    : '';
+
+  let main = '—';
+  let unit = '';
+  let sub = '아직 기록이 없어요 · 시작을 눌러 주세요';
+  let chip = running ? '돌아가는 중' : elapsed > 0 ? '일시정지' : '대기';
+
+  if (level === 'overdue') chip = '늦었어요';
+  else if (level === 'due') chip = '지금!';
+  else if (level === 'soon') chip = '곧';
+
+  if (running) {
+    if (due !== null) {
+      const parts = dueParts(due);
+      main = parts.main;
+      unit = parts.unit;
+    } else {
+      main = fmtSpan(elapsed, 'floor');
+      unit = '경과';
+    }
+    sub = elapsed < MINUTE_MS
+      ? `방금 시작${t.nextDueAt ? ` · ${fmtClock(t.nextDueAt)} 예정` : ''}`
+      : `${fmtSpan(elapsed, 'floor')} 경과${t.nextDueAt ? ` · ${fmtClock(t.nextDueAt)} 예정` : ''}`;
+  } else if (elapsed > 0) {
+    main = fmtSpan(elapsed, 'floor');
+    unit = '경과';
+    sub = lastText ? `${lastText} · 일시정지` : '일시정지 · 계속을 눌러 이어서 재요';
+  } else if (lastText) {
+    if (due !== null) {
+      const parts = dueParts(due);
+      main = parts.main;
+      unit = parts.unit;
+    }
+    sub = `마지막 ${lastText}${t.nextDueAt ? ` · ${fmtClock(t.nextDueAt)} 예정` : ''}`;
+  }
+
+  const interval = Math.max(1, Number(t.intervalMinutes) || 0) * MINUTE_MS;
+  const pct = due !== null
+    ? ((interval - Math.max(0, due)) / interval) * 100
+    : (elapsed / interval) * 100;
+
+  const clampedPct = clamp(Number.isFinite(pct) ? pct : 0, 0, 100);
+
+  return {
+    main, unit, sub, chip, level,
+    status: running ? 'running' : elapsed > 0 ? 'paused' : 'idle',
+    pct: clampedPct,
+  };
+}
+
+let resetArmed = { id: null, until: 0 };
+
+function timerTile(def) {
+  const interval = state.timers[def.id] ? state.timers[def.id].intervalMinutes : def.intervalMinutes;
+  return `
+  <article class="timer-tile" data-timer="${def.id}" data-status="idle" data-level="">
+    <header class="timer-head">
+      <span class="timer-icon" aria-hidden="true">${def.icon}</span>
+      <div class="timer-titles">
+        <h3>${esc(def.label)}</h3>
+        <p>${intervalLabel(interval)}</p>
+      </div>
+      <span class="timer-chip" id="timer-${def.id}-chip" data-level="">대기</span>
+    </header>
+    <div class="timer-readout">
+      <span class="timer-main" id="timer-${def.id}-main">—</span>
+      <span class="timer-unit" id="timer-${def.id}-unit"></span>
+    </div>
+    <p class="timer-sub" id="timer-${def.id}-sub">불러오는 중…</p>
+    <div class="timer-track" aria-hidden="true"><span id="timer-${def.id}-bar"></span></div>
+    <div class="timer-actions">
+      <button class="timer-btn is-primary" type="button" id="timer-${def.id}-toggle"
+              data-act="timer:start" data-timer="${def.id}">시작</button>
+      <button class="timer-btn" type="button" id="timer-${def.id}-log"
+              data-act="timer:log" data-timer="${def.id}">기록</button>
+      <button class="timer-btn" type="button" id="timer-${def.id}-reset"
+              data-act="timer:reset" data-timer="${def.id}">리셋</button>
+    </div>
+  </article>`;
+}
+
+function renderTimers() {
+  const grid = $('#timer-grid');
+  if (!grid) return;
+  if (!grid.childElementCount || grid.children.length !== TIMER_DEFS.length) {
+    grid.innerHTML = TIMER_DEFS.map(timerTile).join('');
+  }
+  updateTimerTiles();
+  updateTimerSummary(Array.isArray(state.timerAlerts) ? state.timerAlerts : localAlerts());
+}
+
+function updateTimerTiles() {
+  const now = Date.now();
+  for (const def of TIMER_DEFS) {
+    const t = state.timers[def.id];
+    const tile = document.querySelector(`.timer-tile[data-timer="${def.id}"]`);
+    if (!t || !tile) continue;
+    const v = timerView(t, now);
+    tile.dataset.status = v.status;
+    tile.dataset.level = v.level || '';
+
+    const main = document.getElementById(`timer-${def.id}-main`);
+    if (main) main.textContent = v.main;
+    const unit = document.getElementById(`timer-${def.id}-unit`);
+    if (unit) unit.textContent = v.unit;
+    const sub = document.getElementById(`timer-${def.id}-sub`);
+    if (sub) sub.textContent = v.sub;
+
+    const chip = document.getElementById(`timer-${def.id}-chip`);
+    if (chip) {
+      chip.textContent = v.chip;
+      chip.dataset.on = String(Boolean(t.running));
+      chip.dataset.level = v.level || '';
+    }
+
+    const bar = document.getElementById(`timer-${def.id}-bar`);
+    if (bar) bar.style.width = `${v.pct.toFixed(1)}%`;
+
+    const toggle = document.getElementById(`timer-${def.id}-toggle`);
+    if (toggle) {
+      toggle.dataset.act = t.running ? 'timer:pause' : 'timer:start';
+      toggle.textContent = t.running ? '멈춤' : (Number(t.elapsedMs) > 0 ? '계속' : '시작');
+    }
+
+    const reset = document.getElementById(`timer-${def.id}-reset`);
+    if (reset) {
+      const armed = resetArmed.id === def.id && resetArmed.until > now;
+      reset.textContent = armed ? '리셋?' : '리셋';
+      reset.classList.toggle('is-armed', armed);
+      reset.setAttribute('aria-label', armed ? `${def.label} 타이머 리셋 확인` : `${def.label} 타이머 리셋`);
+    }
+  }
+}
+
+function updateTimerSummary(alerts = localAlerts()) {
+  const el = $('#timer-summary');
+  if (!el) return;
+  const now = Date.now();
+  const parts = [];
+  let level = '';
+
+  if (alerts.length) {
+    level = alerts[0].level || '';
+    parts.push(String(alerts[0].message || '').replace(/\.$/, ''));
+  } else {
+    const next = timerList()
+      .map((t) => ({ t, due: timerDueMs(t, now) }))
+      .filter((x) => x.due !== null && x.due > 0)
+      .sort((a, b) => a.due - b.due)[0];
+    if (next) parts.push(`다음 ${next.t.short} ${fmtSpan(next.due, 'ceil')} 뒤`);
+    else parts.push(state.backend === 'live' ? '다음 알림 없음' : state.backend === 'demo' ? '데모 타이머예요' : '다음 알림을 계산 중…');
+  }
+
+  const running = timerList().filter((t) => t.running);
+  if (running.length) {
+    parts.push(running.map((t) => `${t.short} ${fmtSpan(timerElapsedMs(t, now), 'floor')}째`).join(' · '));
+  }
+
+  el.textContent = parts.filter(Boolean).join(' · ');
+  el.dataset.level = level;
+}
+
+function localAlerts(now = Date.now()) {
+  const out = [];
+  for (const t of timerList()) {
+    const due = timerDueMs(t, now);
+    if (due === null) continue;
+    let level = null;
+    if (due <= -5 * MINUTE_MS) level = 'overdue';
+    else if (due <= 0) level = 'due';
+    else if (due <= CONFIG.soonMinutes * MINUTE_MS) level = 'soon';
+    if (!level) continue;
+
+    const minutes = level === 'overdue' ? Math.max(1, Math.floor(-due / MINUTE_MS)) : Math.max(1, Math.ceil(due / MINUTE_MS));
+    const short = t.short || t.label;
+    let copy;
+    if (level === 'soon') {
+      copy = {
+        message: `${t.label} 시간이 ${minutes}분 남았어요.`,
+        speech: `곧 ${short} 시간이에요. ${minutes}분 남았어요.`,
+        mascot: `${short} 시간이 곧 와요! ${minutes}분 남았어 ${t.icon}`,
+      };
+    } else if (level === 'due') {
+      copy = {
+        message: `${t.label} 시간이 됐어요.`,
+        speech: `${short} 시간이 됐어요!`,
+        mascot: `${short} 시간이야! 지금 챙겨 줄까? ${t.icon}`,
+      };
+    } else {
+      copy = {
+        message: `${t.label} 시간이 ${minutes}분 지났어요.`,
+        speech: `${short} 시간이 ${minutes}분 지났어요.`,
+        mascot: `${short} 시간이 ${minutes}분 지났어. 괜찮아? ${t.icon}`,
+      };
+    }
+    out.push({
+      id: t.id, label: t.label, icon: t.icon, level,
+      minutes: level === 'overdue' ? -minutes : minutes,
+      nextDueAt: t.nextDueAt,
+      ...copy,
+      mascotSituation: `timer_${level}`,
+    });
+  }
+  const order = { overdue: 0, due: 1, soon: 2 };
+  out.sort((a, b) => order[a.level] - order[b.level] || Math.abs(a.minutes) - Math.abs(b.minutes));
+  return out;
+}
+
+let announcedAlertKey = '';
+
+function syncAlertState(alerts) {
+  state.timerAlerts = Array.isArray(alerts) ? alerts : [];
+  const top = state.timerAlerts[0] || null;
+  updateTimerSummary(state.timerAlerts);
+
+  const key = top ? `${top.id}:${top.level}:${top.nextDueAt}` : '';
+  if (key && key !== announcedAlertKey) {
+    announcedAlertKey = key;
+    setBubble('alert', top.mascot || top.message, 9000);
+    TTS.speak(top.speech || top.message);
+  } else if (!key) {
+    const had = Boolean(announcedAlertKey);
+    announcedAlertKey = '';
+    if (had && $('#bubble') && $('#bubble').dataset.state === 'alert') setBubble('idle');
+  }
+}
+
+function applyTimers(payload) {
+  if (!payload || !Array.isArray(payload.timers)) return false;
+  for (const item of payload.timers) {
+    const def = TIMER_DEFS.find((d) => d.id === item.id);
+    if (!def || !item || typeof item !== 'object') continue;
+    const cur = state.timers[def.id];
+    state.timers[def.id] = {
+      id: def.id,
+      label: typeof item.label === 'string' && item.label ? item.label : cur.label,
+      short: typeof item.short === 'string' && item.short ? item.short : cur.short,
+      icon: typeof item.icon === 'string' && item.icon ? item.icon : cur.icon,
+      intervalMinutes: Number(item.intervalMinutes) > 0 ? Number(item.intervalMinutes) : cur.intervalMinutes,
+      running: Boolean(item.running),
+      startedAt: typeof item.startedAt === 'string' ? item.startedAt : null,
+      elapsedMs: Number.isFinite(Number(item.elapsedMs)) ? Math.max(0, Number(item.elapsedMs)) : cur.elapsedMs,
+      lastRecordedAt: typeof item.lastRecordedAt === 'string' ? item.lastRecordedAt : null,
+      nextDueAt: typeof item.nextDueAt === 'string' ? item.nextDueAt : null,
+      history: Array.isArray(item.history) ? item.history.slice(-10) : cur.history,
+    };
+  }
+
+  const grid = $('#timer-grid');
+  if (grid && (!grid.childElementCount || grid.children.length !== TIMER_DEFS.length)) {
+    grid.innerHTML = TIMER_DEFS.map(timerTile).join('');
+  }
+  updateTimerTiles();
+
+  const alerts = Array.isArray(payload.alerts)
+    ? payload.alerts
+    : Array.isArray(payload.timerAlerts)
+      ? payload.timerAlerts
+      : localAlerts();
+  syncAlertState(alerts);
+  return true;
+}
+
+function tickTimers() {
+  if (document.hidden) return;
+  updateTimerTiles();
+  syncAlertState(localAlerts());
+}
+
+async function refreshTimers() {
+  if (state.backend !== 'live') return false;
+  try {
+    const res = await request('GET', CONFIG.endpoints.timers);
+    if (!res.ok || !res.data || !Array.isArray(res.data.timers)) return false;
+    return applyTimers({ timers: res.data.timers, alerts: res.data.alerts });
+  } catch (_) {
+    return false;
+  }
+}
+
+async function timerAction(id, action, payload = {}) {
+  const t = state.timers[id];
+  if (!t) return null;
+  if (state.backend !== 'live') return demoTimerAction(id, action, payload);
+
+  const url = `${CONFIG.endpoints.timers}/${encodeURIComponent(id)}/${action}`;
+  try {
+    const res = await request('POST', url, payload || {});
+    const body = res.data || {};
+    if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`);
+
+    if (Array.isArray(body.timers)) applyTimers({ timers: body.timers, alerts: body.timerAlerts });
+    else if (body.timer) applyTimers({ timers: [body.timer], alerts: body.timerAlerts });
+    if (body.devices) applyRemoteDevices(body.devices);
+    syncAll();
+
+    const message = body.message || `${t.label} 완료`;
+    setBubble('done', (body.mascot && body.mascot.text) || message, 5200);
+    if (body.speech) TTS.speak(body.speech);
+    toast(message);
+    return body;
+  } catch (err) {
+    toast(`타이머 기록을 보내지 못했어요 (${err.message})`, 'warn');
+    setBubble('error', '타이머 서버 응답이 없어요. 화면 새로고침 후 다시 시도해 주세요.', 6000);
+    return null;
+  }
+}
+
+function demoTimerAction(id, action, payload = {}) {
+  const t = state.timers[id];
+  if (!t) return null;
+  const now = Date.now();
+  const at = new Date(now).toISOString();
+  const interval = Math.max(1, Number(t.intervalMinutes) || 0) * MINUTE_MS;
+  const elapsed = timerElapsedMs(t, now);
+  const history = Array.isArray(t.history) ? t.history.slice() : [];
+  let message = '';
+
+  if (action === 'start') {
+    if (t.running) {
+      toast(`${t.label} 타이머는 이미 돌고 있어요`);
+      return null;
+    }
+    t.running = true;
+    t.startedAt = at;
+    history.push({ kind: 'start', at, durationMs: null, note: null, amountMl: null });
+    const base = t.lastRecordedAt ? Date.parse(t.lastRecordedAt) : now;
+    t.nextDueAt = new Date(base + interval).toISOString();
+    message = `${t.label} 타이머를 시작했어요.`;
+  } else if (action === 'pause') {
+    t.elapsedMs = elapsed;
+    t.running = false;
+    t.startedAt = null;
+    history.push({ kind: 'pause', at, durationMs: elapsed, note: null, amountMl: null });
+    message = `${t.label} 타이머를 잠깐 멈췄어요.`;
+  } else if (action === 'log') {
+    const rawAmount = payload.amountMl;
+    const amount = rawAmount === null || rawAmount === undefined || rawAmount === '' ? null : Number(rawAmount);
+    t.running = false;
+    t.startedAt = null;
+    t.elapsedMs = 0;
+    t.lastRecordedAt = at;
+    t.nextDueAt = new Date(now + interval).toISOString();
+    history.push({ kind: 'log', at, durationMs: elapsed > 0 ? elapsed : null, note: payload.note || null, amountMl: Number.isFinite(amount) ? amount : null });
+    message = `${t.label}${Number.isFinite(amount) ? ` ${amount}ml` : ''} 기록을 남겼어요.`;
+  } else if (action === 'reset') {
+    t.running = false;
+    t.startedAt = null;
+    t.elapsedMs = 0;
+    if (payload.record) {
+      t.lastRecordedAt = at;
+      t.nextDueAt = new Date(now + interval).toISOString();
+    } else {
+      t.nextDueAt = t.lastRecordedAt ? new Date(Date.parse(t.lastRecordedAt) + interval).toISOString() : null;
+    }
+    message = `${t.label} 타이머를 리셋했어요.`;
+  } else {
+    return null;
+  }
+
+  t.history = history.slice(-10);
+  applyTimers({ timers: timerList() });
+  setBubble('done', message, 4600);
+  TTS.speak(message);
+  toast(`${message} · 데모`);
+  return { ok: true, message };
+}
+
+function armTimerReset(el) {
+  const id = el && el.dataset ? el.dataset.timer : null;
+  if (!id) return undefined;
+  const now = Date.now();
+  if (resetArmed.id === id && resetArmed.until > now) {
+    resetArmed = { id: null, until: 0 };
+    return timerAction(id, 'reset', { record: false });
+  }
+  resetArmed = { id, until: now + 3500 };
+  updateTimerTiles();
+  toast('한 번 더 누르면 타이머를 리셋해요');
+  setTimeout(() => {
+    if (resetArmed.until <= Date.now()) {
+      resetArmed = { id: null, until: 0 };
+      updateTimerTiles();
+    }
+  }, 3600);
+  return undefined;
+}
+
+let logTargetId = null;
+let logAmount = null;
+
+/** 수유·이유식은 분량을 고르는 시트를 열고, 나머지는 한 번에 기록합니다. */
+function logTimerNow(id) {
+  const def = TIMER_DEFS.find((d) => d.id === id);
+  if (!def) return undefined;
+  if (def.amounts) return openLogSheet(id);
+  return timerAction(id, 'log', {});
+}
+
+function openLogSheet(id) {
+  const t = state.timers[id];
+  const def = TIMER_DEFS.find((d) => d.id === id);
+  if (!t || !def) return undefined;
+  const sheet = $('#log-sheet');
+  if (!sheet) return undefined;
+
+  logTargetId = id;
+  logAmount = null;
+
+  const title = $('#log-sheet-title');
+  if (title) title.textContent = `${t.label} 기록`;
+  const hint = $('#log-sheet-hint');
+  if (hint) hint.textContent = def.amounts
+    ? '분량을 고르고 기록하면 다음 알림이 새로 잡혀요.'
+    : '메모를 남기고 기록하면 다음 알림이 새로 잡혀요.';
+
+  const amounts = $('#log-amounts');
+  if (amounts) {
+    amounts.hidden = !def.amounts;
+    amounts.innerHTML = def.amounts
+      ? def.amounts.map((n) => `<button class="amount-chip" type="button" data-amount="${n}" aria-pressed="${logAmount === n}">${n}ml</button>`).join('')
+      : '';
+  }
+  const amountField = $('#log-amount-field');
+  if (amountField) amountField.hidden = !def.amounts;
+  const amountInput = $('#log-amount');
+  if (amountInput) amountInput.value = logAmount == null ? '' : String(logAmount);
+  const noteInput = $('#log-note');
+  if (noteInput) noteInput.value = '';
+
+  sheet.hidden = false;
+  document.body.classList.add('sheet-open');
+  return undefined;
+}
+
+function closeLogSheet() {
+  const sheet = $('#log-sheet');
+  if (sheet) sheet.hidden = true;
+  document.body.classList.remove('sheet-open');
+  logTargetId = null;
+  logAmount = null;
+}
+
+function initLogSheet() {
+  const sheet = $('#log-sheet');
+  if (!sheet) return;
+  const amounts = $('#log-amounts');
+  if (amounts) {
+    amounts.addEventListener('click', (event) => {
+      const btn = event.target.closest('.amount-chip');
+      if (!btn) return;
+      logAmount = Number(btn.dataset.amount);
+      $$('.amount-chip', amounts).forEach((chip) => chip.setAttribute('aria-pressed', String(chip === btn)));
+      const amountInput = $('#log-amount');
+      if (amountInput) amountInput.value = String(logAmount);
+    });
+  }
+  $('#log-amount')?.addEventListener('input', (event) => {
+    const value = Number(event.target.value);
+    logAmount = Number.isFinite(value) ? value : null;
+    if (amounts) $$('.amount-chip', amounts).forEach((chip) => chip.setAttribute('aria-pressed', String(Number(chip.dataset.amount) === logAmount)));
+  });
+  $('#log-cancel')?.addEventListener('click', closeLogSheet);
+  $('#log-sheet-close')?.addEventListener('click', closeLogSheet);
+  sheet.addEventListener('click', (event) => {
+    if (event.target === sheet) closeLogSheet();
+  });
+  $('#log-save')?.addEventListener('click', () => {
+    const id = logTargetId;
+    if (!id) { closeLogSheet(); return; }
+    const def = TIMER_DEFS.find((d) => d.id === id);
+    const amountInput = $('#log-amount');
+    const noteInput = $('#log-note');
+    const amountText = amountInput && !$('#log-amount-field')?.hidden ? amountInput.value.trim() : '';
+    const payload = {
+      amountMl: amountText === '' ? null : Number(amountText),
+      note: noteInput && noteInput.value.trim() ? noteInput.value.trim() : null,
+    };
+    if (!def || !Number.isFinite(payload.amountMl)) payload.amountMl = null;
+    closeLogSheet();
+    timerAction(id, 'log', payload);
+  });
+}
+
 /* ---------------------------------------------------------------- 음성/명령 */
+
+function runTimerIntent(intent) {
+  const now = Date.now();
+  const t = intent.id ? state.timers[intent.id] : null;
+
+  if (intent.action === 'status' || !t) {
+    const parts = timerList().map((x) => {
+      const due = timerDueMs(x, now);
+      if (x.running) return `${x.short} ${fmtSpan(timerElapsedMs(x, now), 'floor')}째`;
+      if (due !== null && due > 0) return `${x.short} ${fmtSpan(due, 'ceil')} 뒤`;
+      if (due !== null) return `${x.short} ${fmtSpan(-due, 'floor')} 지남`;
+      return `${x.short} 기록 없음`;
+    });
+    const line = parts.join(' · ');
+    toast(line);
+    setBubble('done', line, 6500);
+    TTS.speak(parts.slice(0, 2).join('. '));
+    return undefined;
+  }
+
+  if (intent.action === 'log') return timerAction(intent.id, 'log', { amountMl: intent.amount ?? null, note: null });
+  if (intent.action === 'start' || intent.action === 'pause' || intent.action === 'reset') {
+    return timerAction(intent.id, intent.action, {});
+  }
+  return undefined;
+}
+
+const TIMER_WORDS = [
+  { id: 'feeding', re: /수유|분유|모유|젖병|우유/ },
+  { id: 'sleep', re: /낮잠|수면|잠들|잠잤|잤어|재웠|재워/ },
+  { id: 'diaper', re: /기저귀/ },
+  { id: 'bath', re: /목욕/ },
+  { id: 'solid', re: /이유식|유축/ },
+];
 
 function parseCommand(raw) {
   const text = String(raw || '').trim();
@@ -1103,6 +1784,20 @@ function parseCommand(raw) {
     const m = t.match(re);
     return m ? Number(m[1]) : null;
   };
+
+  // 육아 타이머 — 데모 모드에서도 말로 시작·기록·조회가 되게 합니다.
+  const timerWord = TIMER_WORDS.find((word) => word.re.test(t));
+  if (timerWord) {
+    if (/리셋|초기화|지워/.test(t)) return { type: 'timer', action: 'reset', id: timerWord.id };
+    if (/멈|정지|중지|일시/.test(t)) return { type: 'timer', action: 'pause', id: timerWord.id };
+    const amount = numAfter(/(\d{1,3})\s*(?:ml|미리|밀리리터)/i);
+    if (/먹였|먹어|먹음|갔|갈았|했어|기록|마쳤|마셨|잤|잔|잠들|잠잤/.test(t)) return { type: 'timer', action: 'log', id: timerWord.id, amount };
+    if (/시작|재워|재웠|돌려|켜/.test(t)) return { type: 'timer', action: 'start', id: timerWord.id };
+    if (/상태|알려|언제|남았|얼마/.test(t)) return { type: 'timer', action: 'status', id: timerWord.id };
+    return { type: 'timer', action: 'status', id: timerWord.id };
+  }
+  if (/타이머|육아/.test(t) && /상태|알려|요약/.test(t)) return { type: 'timer', action: 'status', id: null };
+
   const agent = AGENTS.find((a) => t.includes(a.match));
 
   if (agent) {
@@ -1179,12 +1874,14 @@ function parseCommand(raw) {
 async function runText(raw) {
   const intent = parseCommand(raw);
   if (!intent || intent.type === 'unknown') {
-    setBubble('error', '잘 못 알아들었어요. "거실 조명 켜줘"처럼 말해 주세요.');
-    toast('명령을 이해하지 못했어요. 예: "TV 볼륨 20"', 'warn');
+    setBubble('error', '잘 못 알아들었어요. "분유 타이머 시작해"나 "거실 조명 켜줘"처럼 말해 주세요.');
+    toast('명령을 이해하지 못했어요. 예: "기저귀 갈았어" · "TV 볼륨 20"', 'warn');
     return;
   }
 
   switch (intent.type) {
+    case 'timer':
+      return runTimerIntent(intent);
     case 'light':
       if (intent.action === 'off') return setBrightness(0);
       if (intent.action === 'on') {
@@ -1263,6 +1960,282 @@ async function setLightOnFixed(pct) {
 
 /* ---------------------------------------------------------------- 음성 인식 */
 
+/* 몬치치 TTS — 한국어 음성으로 짧은 안내를 읽어 준다. 음소거 토글은 localStorage에 기억. */
+const TTS = (() => {
+  const supported = typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+  let muted = false;
+  try { muted = localStorage.getItem('homehub.tts') === 'off'; } catch (_) { /* 저장소 없음 */ }
+  let voice = null;
+
+  function pickVoice() {
+    if (!supported) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    return voices.find((v) => /^ko([-_]KR)?$/i.test(v.lang || '') && /Yuna|Sora|Google|Samsung|Korean/i.test(v.name || ''))
+      || voices.find((v) => /^ko([-_]KR)?$/i.test(v.lang || ''))
+      || null;
+  }
+  function refresh() { voice = pickVoice(); }
+  if (supported) {
+    refresh();
+    try { window.speechSynthesis.addEventListener('voiceschanged', refresh); } catch (_) { /* noop */ }
+  }
+
+  function speak(text) {
+    const clean = String(text == null ? '' : text).trim();
+    if (!supported || muted || !clean) return false;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(clean.slice(0, 240));
+      utter.lang = 'ko-KR';
+      utter.rate = 1.02;
+      utter.pitch = 1.04;
+      if (!voice) refresh();
+      if (voice) utter.voice = voice;
+      const card = document.querySelector('.mascot-card');
+      const done = () => card && card.classList.remove('is-speaking');
+      utter.onstart = () => { if (card) card.classList.add('is-speaking'); };
+      utter.onend = done;
+      utter.onerror = done;
+      window.speechSynthesis.speak(utter);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function syncButton() {
+    const btn = $('#tts-btn');
+    if (!btn) return;
+    btn.disabled = !supported;
+    btn.dataset.muted = String(muted);
+    btn.setAttribute('aria-pressed', String(!muted));
+    btn.setAttribute('aria-label', muted ? '몬치치 음성 안내 꺼져 있음' : '몬치치 음성 안내 켜져 있음');
+    btn.title = muted ? '음성 안내 꺼짐 — 눌러서 켜기' : '음성 안내 켜짐 — 눌러서 끄기';
+  }
+
+  function setMuted(next) {
+    muted = Boolean(next);
+    try { localStorage.setItem('homehub.tts', muted ? 'off' : 'on'); } catch (_) { /* noop */ }
+    if (muted && supported) {
+      try { window.speechSynthesis.cancel(); } catch (_) { /* noop */ }
+      document.querySelector('.mascot-card')?.classList.remove('is-speaking');
+    }
+    syncButton();
+  }
+
+  function toggle() {
+    if (!supported) { toast('이 브라우저는 음성 읽기를 지원하지 않아요', 'warn'); return; }
+    setMuted(!muted);
+    toast(muted ? '음성 안내를 껐어요' : '음성 안내를 켰어요');
+  }
+
+  /** iOS·iPadOS는 사용자 제스처 뒤에야 음성을 열어 줍니다. 첫 터치에서 미리 깨워 둡니다. */
+  function unlock() {
+    if (!supported) return;
+    try {
+      const utter = new SpeechSynthesisUtterance(' ');
+      utter.volume = 0;
+      utter.lang = 'ko-KR';
+      window.speechSynthesis.speak(utter);
+    } catch (_) { /* noop */ }
+  }
+
+  return { supported, speak, toggle, syncButton, unlock, get muted() { return muted; } };
+})();
+
+/** 말·글로 온 명령. 실기기 모드에서는 서버(/api/voice)가 파싱과 실행을 한 번에 맡습니다. */
+async function handleText(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return undefined;
+  if (state.backend !== 'live') return runText(clean);
+  return sendVoice(clean);
+}
+
+async function sendVoice(text) {
+  const form = $('#voice-form');
+  if (form) form.classList.add('is-busy');
+  setBubble('running', '말씀하신 내용을 확인하고 있어요…');
+
+  try {
+    const res = await request('POST', CONFIG.endpoints.voice, { text });
+    const body = res.data || {};
+    if (!res.ok && !body.speech) throw new Error(body.message || `HTTP ${res.status}`);
+
+    const commands = Array.isArray(body.commands) ? body.commands : [];
+    const results = Array.isArray(body.results) ? body.results : [];
+
+    // 링콩 릴레이로 넘어간 명령은 결과가 올 때까지 그 카드를 대기 상태로 잡아 둡니다.
+    const pendingItems = [];
+    results.forEach((result, index) => {
+      if (result && result.pending) pendingItems.push({ id: result.commandId || null, command: commands[index] || null });
+    });
+    const ignore = new Set(pendingItems.map((p) => pendingKeyForCommand(p.command)).filter(Boolean));
+
+    if (body.devices && typeof body.devices === 'object') applyRemoteDevices(body.devices, ignore);
+    if (body.agents && typeof body.agents === 'object') applyAgents(body.agents, ignore);
+    if (Array.isArray(body.timers)) applyTimers({ timers: body.timers, alerts: body.timerAlerts });
+    syncAll();
+    if (pendingItems.length) markRelayPending(pendingItems);
+
+    const speech = body.speech || body.message || '';
+    if (body.handled === false) {
+      const line = speech || '무슨 말인지 못 알아들었어요. 다시 말씀해 주세요.';
+      setBubble('error', line, 7000);
+      toast(line, 'warn');
+    } else {
+      const bubbleText = (body.mascot && body.mascot.text) || speech || '완료했어요!';
+      const kind = body.ok === false ? 'error' : pendingItems.length ? 'running' : 'done';
+      setBubble(kind, bubbleText, pendingItems.length ? 9000 : 7000);
+      if (body.ok === false && body.message) toast(body.message, 'warn');
+    }
+    if (speech) TTS.speak(speech);
+    return body;
+  } catch (err) {
+    toast('음성 서버에 연결하지 못해 화면에서 처리했어요', 'warn');
+    return runText(text);
+  } finally {
+    if (form) form.classList.remove('is-busy');
+  }
+}
+
+/* ------------------------------------------------------- 링콩 릴레이 pending */
+
+const relayPending = new Map(); // commandId → { key, at }
+let relayTimer = null;
+
+function pendingKeyForCommand(command) {
+  if (!command) return null;
+  if (command.route && command.route !== 'agent' && command.route !== 'scene') return null;
+  const target = command.target || command.agent || '';
+  if (target === 'vehicle.primary' || target === 'car') return 'car';
+  if (target === 'homebrain' || target === 'imaju' || target === 'nocktown') return `agent-${target}`;
+  return null;
+}
+
+function pendingCardEl(key) {
+  if (key === 'car') return deviceEl('car');
+  if (key && key.startsWith('agent-')) return document.querySelector(`.device[data-device="${key}"]`);
+  return null;
+}
+
+function markRelayPending(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return;
+  const now = Date.now();
+  for (const item of list) {
+    const key = pendingKeyForCommand(item.command);
+    if (!key) continue;
+    const id = item.id || `local-${now}-${Math.random().toString(36).slice(2, 7)}`;
+    relayPending.set(id, { key, at: now });
+  }
+  if (!relayPending.size) return;
+  applyPendingUI();
+  toast('링콩이 처리 중이에요 · 결과가 오면 화면에 알려 드릴게요');
+  startRelayPolling();
+}
+
+function applyPendingUI() {
+  $$('.device[data-pending="true"]').forEach((el) => {
+    delete el.dataset.pending;
+    el.removeAttribute('aria-busy');
+    el.querySelector('.pending-note')?.remove();
+    const chip = el.querySelector('.state-chip');
+    if (chip) delete chip.dataset.tone;
+  });
+
+  const keys = new Set();
+  for (const item of relayPending.values()) keys.add(item.key);
+
+  for (const key of keys) {
+    const el = pendingCardEl(key);
+    if (!el) continue;
+    el.dataset.pending = 'true';
+    el.setAttribute('aria-busy', 'true');
+    const chip = el.querySelector('.state-chip');
+    if (chip) {
+      chip.dataset.tone = 'warn';
+      chip.textContent = '링콩 대기 중';
+    }
+    const body = el.querySelector('.device-body');
+    if (body && !body.querySelector('.pending-note')) {
+      const note = document.createElement('p');
+      note.className = 'note pending-note';
+      note.textContent = '링콩이 실행하고 있어요. 결과가 오면 이 카드가 바로 바뀌어요.';
+      body.appendChild(note);
+    }
+  }
+}
+
+function clearRelayPending() {
+  if (!relayPending.size) return false;
+  relayPending.clear();
+  if (relayTimer) {
+    clearInterval(relayTimer);
+    relayTimer = null;
+  }
+  applyPendingUI();
+  syncAll();
+  return true;
+}
+
+function startRelayPolling() {
+  if (relayTimer) return;
+  relayTimer = setInterval(checkRelayPending, CONFIG.relayPollMs);
+}
+
+function stopRelayPolling() {
+  if (relayTimer) {
+    clearInterval(relayTimer);
+    relayTimer = null;
+  }
+}
+
+async function checkRelayPending() {
+  if (!relayPending.size) { stopRelayPolling(); return; }
+  if (document.hidden) return;
+
+  const now = Date.now();
+  for (const [id, item] of relayPending) {
+    if (now - item.at > CONFIG.relayTimeoutMs) relayPending.delete(id);
+  }
+  if (!relayPending.size) {
+    stopRelayPolling();
+    applyPendingUI();
+    syncAll();
+    setBubble('error', '링콩 응답을 아직 못 받았어요. 잠시 뒤 상태를 다시 확인해 주세요.', 7000);
+    toast('링콩 응답을 아직 못 받았어요. 잠시 뒤 상태를 다시 확인해 주세요.', 'warn');
+    return;
+  }
+
+  try {
+    const res = await request('GET', CONFIG.endpoints.status);
+    const body = res.data || {};
+    if (!res.ok || !body || typeof body !== 'object') return;
+
+    const beforeOffice = (state.office.messages || []).map((m) => m.text);
+    const ignore = new Set([...relayPending.values()].map((p) => p.key));
+    applyRemoteStatus(body, { ignore });
+
+    const relayOfficeArrived = (state.office.messages || []).some((m) => /^\[링콩/.test(m.text) && !beforeOffice.includes(m.text));
+    const serverLeft = Number(body.relay && body.relay.pending);
+    const allDone = Number.isFinite(serverLeft) ? serverLeft === 0 : true;
+
+    if (relayOfficeArrived || allDone) {
+      clearRelayPending();
+      applyRemoteStatus(body); // 링콩 결과가 반영된 확정 상태로 다시 맞춥니다.
+      toast('링콩 결과가 도착했어요');
+      if (body.mascot && body.mascot.text) {
+        setBubble(body.mascot.state === 'error' || body.mascot.situation === 'error' ? 'error' : 'done', body.mascot.text, 8000);
+        TTS.speak(body.mascot.text);
+      }
+    }
+  } catch (_) {
+    /* 다음 주기에 다시 */
+  }
+}
+
+/* ------------------------------------------------------------ 음성 인식 초기화 */
+
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognition = null;
 let listening = false;
@@ -1273,12 +2246,24 @@ function initVoice() {
   const input = $('#voice-input');
   if (!mic || !form || !input) return;
 
-  if (!SpeechRecognition) {
+  TTS.syncButton();
+  $('#tts-btn')?.addEventListener('click', () => TTS.toggle());
+  document.addEventListener('pointerdown', () => TTS.unlock(), { once: true, passive: true });
+
+  if (SpeechRecognition) {
+    try {
+      recognition = new SpeechRecognition();
+    } catch (_) {
+      recognition = null;
+    }
+  }
+
+  if (!recognition) {
     mic.disabled = true;
-    mic.setAttribute('aria-label', '이 브라우저는 음성 인식을 지원하지 않습니다');
-    mic.title = '이 브라우저는 음성 인식을 지원하지 않아요';
+    mic.setAttribute('aria-label', '이 브라우저는 음성 인식을 지원하지 않습니다. 글로 입력해 주세요.');
+    mic.title = '이 브라우저는 음성 인식을 지원하지 않아요. 글로 입력해 주세요.';
+    input.placeholder = '음성 인식이 안 되는 환경이에요 · 예: 분유 타이머 시작해';
   } else {
-    recognition = new SpeechRecognition();
     recognition.lang = 'ko-KR';
     recognition.interimResults = true;
     recognition.continuous = false;
@@ -1302,7 +2287,7 @@ function initVoice() {
       if (finalText) {
         input.value = finalText.trim();
         stopListening();
-        runText(finalText).then(() => {
+        handleText(finalText).then(() => {
           setTimeout(() => { input.value = ''; }, 1200);
         });
       }
@@ -1317,7 +2302,11 @@ function initVoice() {
         setBubble('idle', '못 들었어요. 한 번 더 말씀해 주세요.');
       } else if (code === 'network') {
         setBubble('error', '음성 인식 네트워크가 불안해요. 글로 입력해 주세요.');
-      } else if (code !== 'aborted') {
+      } else if (code === 'aborted') {
+        /* 사용자가 멈춘 경우 */
+      } else if (code === 'not-supported') {
+        setBubble('error', '이 브라우저는 음성 인식을 지원하지 않아요. 글로 입력해 주세요.');
+      } else {
         setBubble('error', '음성 인식에 문제가 생겼어요. 글로 입력해 주세요.');
       }
     };
@@ -1325,10 +2314,11 @@ function initVoice() {
     recognition.onend = () => {
       listening = false;
       mic.setAttribute('aria-pressed', 'false');
-      if ($('#bubble').dataset.state === 'listening') setBubble('idle');
+      if ($('#bubble') && $('#bubble').dataset.state === 'listening') setBubble('idle');
     };
 
     mic.addEventListener('click', () => {
+      TTS.unlock();
       if (listening) {
         stopListening();
         return;
@@ -1351,7 +2341,7 @@ function initVoice() {
     }
     input.value = '';
     if (listening) stopListening();
-    runText(text);
+    handleText(text);
   });
 }
 
@@ -1468,7 +2458,6 @@ function bindEvents() {
     event.preventDefault();
     handleAction(act, el);
   });
-
   document.addEventListener('input', (event) => {
     const target = event.target;
     if (target && target.id === 'light-slider') {
@@ -1494,7 +2483,9 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && listening) stopListening();
+    if (event.key !== 'Escape') return;
+    if (listening) stopListening();
+    if ($('#log-sheet') && !$('#log-sheet').hidden) closeLogSheet();
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -1504,6 +2495,7 @@ function bindEvents() {
     }
     detectBackend();
     loadOffice();
+    refreshTimers();
   });
 }
 
@@ -1512,8 +2504,11 @@ async function boot() {
   startClock();
   initMascot();
   initVoice();
+  initLogSheet();
   bindEvents();
   setBubble('idle');
+
+  setInterval(tickTimers, CONFIG.timerTickMs);
 
   await detectBackend();
   renderWeather();
@@ -1528,14 +2523,27 @@ async function boot() {
     if (!document.hidden) loadOffice();
   }, CONFIG.officePollMs);
 
+  setInterval(() => {
+    if (!document.hidden && !relayPending.size) refreshTimers();
+  }, CONFIG.timerPollMs);
+
   setTimeout(() => {
     if (state.backend === 'demo') {
-      toast('데모 모드로 시작했어요. 말로 명령해 보세요!');
+      toast('데모 모드예요. 타이머를 눌러 보거나 말로 명령해 보세요!');
     }
   }, 1600);
 }
 
-window.HomeHub = { state, runText, parseCommand };
+window.HomeHub = {
+  state,
+  runText,
+  parseCommand,
+  handleText,
+  timerAction,
+  timerView,
+  localAlerts,
+  get pendingRelayCount() { return relayPending.size; },
+};
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', boot);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * taekyeong-homehub — 거실 아이패드 홈허브 백엔드.
+ * taekyeong-homehub — 거실 홈허브(폰·태블릿) 백엔드.
  * 외부 패키지 없이 Node 18+ 표준 모듈만 쓴다.
  *
  *   node server.mjs
