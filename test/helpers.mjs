@@ -15,7 +15,7 @@ export function tempDir() {
  * 테스트용 서버. 포트 0으로 띄워 병렬 테스트끼리 부딪히지 않는다.
  * dataDir을 넘기면 같은 상태 파일로 다시 띄울 수 있다(영속화 테스트).
  */
-export async function startTestServer({ env = {}, dataDir = null, fetchImpl = null, lookupImpl = null, allowLocalIcs = true } = {}) {
+export async function startTestServer({ env = {}, dataDir = null, fetchImpl = null, lookupImpl = null, allowLocalIcs = true, ttsSynthesize = null } = {}) {
   const dir = dataDir || tempDir();
   const merged = {
     ...env,
@@ -29,6 +29,8 @@ export async function startTestServer({ env = {}, dataDir = null, fetchImpl = nu
     config,
     ...(fetchImpl ? { fetchImpl } : {}),
     ...(lookupImpl ? { lookupImpl } : {}),
+    // TTS 테스트는 인터넷 없이 가짜 합성기를 넣는다.
+    ...(ttsSynthesize ? { ttsSynthesize } : {}),
     // 테스트에서만: 로컬 가짜 ICS 서버(127.0.0.1)를 쓰기 위한 구멍. 서버 코드는 이 값을 받지 않는다.
     icsHostAllowlist: allowLocalIcs ? ['127.0.0.1'] : [],
   });
@@ -235,6 +237,8 @@ export function createHarness(sourceHtml, options = {}) {
     Promise,
     navigator: { userAgent: 'node-test' },
   };
+  // 테스트가 넣고 싶은 전역(Audio·speechSynthesis 같은 브라우저 API)을 덮어쓸 수 있다.
+  if (options.globals) Object.assign(sandbox, options.globals);
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;

@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="태경 홈허브">
 <meta name="description" content="거실 홈허브 — 대기 화면(디지털 액자·D-day·오늘 일정)과 육아 타이머·조명·TV·가전·차량 제어를 한 화면에서. 폰이나 태블릿에서 말로 부탁하세요.">
 <title>태경 홈허브 · HomeHub</title>
-<link rel="stylesheet" href="style.css?v=2026-12-10d">
+<link rel="stylesheet" href="style.css?v=2026-12-10e">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f7d6a'/%3E%3Cpath d='M8 17l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 8 25z' fill='%23fff'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -142,8 +142,10 @@
               </div>
             </section>
 
-            <section class="standby-view" id="standby-photo" aria-label="디지털 액자" hidden>
+            <section class="standby-view standby-view-photo" id="standby-photo" aria-label="디지털 액자" hidden>
               <div class="frame" id="frame">
+                <button class="frame-open" id="frame-open" type="button" data-act="frame:open-control"
+                        aria-label="사진을 터치하면 홈허브 제어판이 열립니다"></button>
                 <img class="frame-photo" id="frame-photo" alt="디지털 액자 사진" decoding="async" hidden>
                 <div class="frame-empty" id="frame-empty">
                   <p>사진을 올리면 이 자리에 추억이 흘러요.</p>
@@ -152,29 +154,26 @@
                 <div class="frame-shade" aria-hidden="true"></div>
                 <p class="frame-caption" id="frame-caption"></p>
                 <div class="frame-dots" id="frame-dots" aria-hidden="true"></div>
+                <button class="frame-nav frame-nav-prev" id="frame-prev" type="button" data-act="frame:prev" aria-label="이전 사진">‹</button>
+                <button class="frame-nav frame-nav-next" id="frame-next" type="button" data-act="frame:next" aria-label="다음 사진">›</button>
               </div>
 
-              <div class="frame-actions">
-                <button class="ghost-btn frame-step" id="frame-prev" type="button" data-act="frame:prev" aria-label="이전 사진">‹</button>
-                <button class="primary-btn" id="frame-add" type="button" data-act="frame:add">사진 올리기</button>
-                <button class="ghost-btn frame-step" id="frame-next" type="button" data-act="frame:next" aria-label="다음 사진">›</button>
-                <button class="ghost-btn" id="frame-manage-toggle" type="button" data-act="frame:manage" aria-expanded="false">사진 관리</button>
-              </div>
-
-              <div class="frame-manage" id="frame-manage" hidden>
-                <div class="frame-settings">
-                  <label for="frame-interval">넘기는 간격</label>
-                  <select id="frame-interval" data-field="frame-interval">
-                    <option value="10">10초</option>
-                    <option value="12">12초</option>
-                    <option value="15">15초</option>
-                    <option value="20">20초</option>
-                    <option value="30">30초</option>
-                  </select>
-                  <span class="frame-settings-hint">사진이 여러 장이면 이 간격으로 넘어가요</span>
+              <div class="frame-footer" id="frame-footer">
+                <div class="frame-now">
+                  <strong class="frame-clock" id="frame-clock">--:--</strong>
+                  <span class="frame-date" id="frame-date">날짜를 불러오는 중…</span>
                 </div>
-                <ul class="frame-list" id="frame-list"></ul>
-                <p class="standby-empty" id="frame-list-empty">올린 사진이 없어요.</p>
+                <div class="frame-brief">
+                  <ul class="frame-agenda" id="frame-agenda"></ul>
+                  <div class="frame-alerts" id="frame-alerts" hidden></div>
+                </div>
+                <button class="frame-mode" id="frame-mode-switch" type="button" data-act="standby:tab" data-tab="clock" aria-label="일정 모드로 전환">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="8.4"></circle>
+                    <path d="M12 7.6V12l3 1.8"></path>
+                  </svg>
+                  <span>일정 모드</span>
+                </button>
               </div>
 
               <input class="sr-only" id="frame-file" type="file" accept="image/jpeg,image/png,image/webp" multiple aria-label="액자 사진 고르기(여러 장 가능)">
@@ -370,6 +369,27 @@
           </ul>
         </section>
 
+        <section class="section tts-settings" id="tts-settings" aria-labelledby="sec-tts-title">
+          <div class="section-head">
+            <h2 id="sec-tts-title">음성 안내 목소리</h2>
+            <p class="section-sub" id="tts-voice-state">몬치치가 읽어 주는 목소리를 고릅니다.</p>
+          </div>
+
+          <div class="tts-card">
+            <label class="sheet-field" for="tts-voice">
+              <span>목소리</span>
+              <select id="tts-voice">
+                <option value="ko-KR-SunHiNeural">선희 · 여성 (밝고 자연스러운 기본)</option>
+                <option value="ko-KR-InJoonNeural">인준 · 남성 (차분)</option>
+                <option value="browser">브라우저 기본 음성</option>
+              </select>
+            </label>
+            <div class="tts-actions">
+              <button class="ghost-btn" id="tts-test" type="button" data-act="tts:test">테스트</button>
+            </div>
+          </div>
+        </section>
+
         <main class="layout">
           <div class="main-col">
 
@@ -406,6 +426,33 @@
                 LG ThinQ Connect 공식 API로 집 안 가전의 실제 상태를 읽고, 지원되는 기기는 켜기·끄기를 보냅니다.
                 <button class="thinq-refresh" type="button" id="thinq-refresh" data-act="thinq:refresh">새로고침</button>
               </p>
+            </section>
+
+            <section class="section frame-control" id="frame-control" aria-labelledby="sec-frame-title">
+              <div class="section-head">
+                <h2 id="sec-frame-title">액자 사진</h2>
+                <p class="section-sub" id="frame-status">액자 모드에 보여 줄 사진을 올리고 골라요.</p>
+              </div>
+
+              <div class="frame-manage" id="frame-manage">
+                <div class="frame-actions">
+                  <button class="primary-btn" id="frame-add" type="button" data-act="frame:add">사진 올리기</button>
+                  <button class="ghost-btn" id="frame-view-btn" type="button" data-act="frame:view">액자로 보기</button>
+                </div>
+                <div class="frame-settings">
+                  <label for="frame-interval">넘기는 간격</label>
+                  <select id="frame-interval" data-field="frame-interval">
+                    <option value="10">10초</option>
+                    <option value="12">12초</option>
+                    <option value="15">15초</option>
+                    <option value="20">20초</option>
+                    <option value="30">30초</option>
+                  </select>
+                  <span class="frame-settings-hint">사진이 여러 장이면 이 간격으로 넘어가요</span>
+                </div>
+                <ul class="frame-list" id="frame-list"></ul>
+                <p class="standby-empty" id="frame-list-empty">올린 사진이 없어요.</p>
+              </div>
             </section>
 
             <section class="section" aria-labelledby="sec-agent-title">
@@ -445,7 +492,7 @@
         <div class="mascot-stage" id="mascot-stage">
           <div class="mascot-shadow" aria-hidden="true"></div>
           <img class="mascot-img" id="mascot-img" src="assets/monchhichi-cutout.png"
-               data-original="assets/monchhichi.png"
+               data-original="assets/monchhichi.png" data-pose="base"
                alt="몬치치 — 거실 마스코트" width="1023" height="1537" decoding="async">
           <div class="mascot-fallback" id="mascot-fallback" hidden aria-hidden="true">
             <svg viewBox="0 0 200 200" role="img" aria-label="몬치 마스코트 그림">
@@ -622,6 +669,6 @@
 
 <div class="toast-stack" id="toasts" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=2026-12-10d"></script>
+<script src="app.js?v=2026-12-10e"></script>
 </body>
 </html>
