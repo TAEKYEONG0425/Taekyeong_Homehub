@@ -181,8 +181,11 @@
   "nextDueAt": "2026-12-09T04:20:00.000Z",
   "dueInMs": 2940000,
   "status": "running",
+  "undoable": true,
+  "undoAction": "log",
+  "undoAt": "2026-12-09T01:20:00.000Z",
   "history": [
-    { "kind": "log", "at": "2026-12-09T01:20:00.000Z", "durationMs": null, "note": "분유", "amountMl": 80 },
+    { "kind": "log", "at": "2026-12-09T01:20:00.000Z", "durationMs": null, "note": "분유", "amountMl": 80, "mode": "formula", "side": null, "diaper": null },
     { "kind": "start", "at": "2026-12-09T02:10:00.000Z", "durationMs": null, "note": null, "amountMl": null }
   ]
 }
@@ -191,23 +194,65 @@
 - `elapsedMs`는 돌아가는 중이면 지금까지의 시간을 더해 계산해 줍니다.
 - `nextDueAt`은 `(lastRecordedAt ?? startedAt) + intervalMinutes`입니다.
 - `status`: `running` | `paused` | `idle`
-- `history[].kind`: `start` | `pause` | `log` | `record` (최근 10개를 응답, 내부로는 30개 보관)
+- `history[].kind`: `start` | `pause` | `log` | `record` | `backdate` (최근 10개를 응답, 내부로는 30개 보관)
+- `history[].mode`: `breast` | `formula` | `pumped` | `null`, `side`: `left` | `right` | `null`, `diaper`: `pee` | `poop` | `both` | `null`
+- `undoable`·`undoAction` — 방금 기록 한 번을 되돌릴 수 있는지. 서버를 다시 띄우면 `false`로 초기화됩니다.
 - 상태는 `data/state.json`에 저장되어 서버를 다시 띄워도 이어집니다.
+
+### 부모 요약 객체 (`baby`)
+
+`/api/timers`·`/api/status`·`/api/standby`·`/api/baby`·`/api/voice` 응답에 함께 실립니다. '오늘'은 홈허브 시간대 자정 기준입니다.
+
+```json
+{
+  "now": 1765430400000,
+  "date": "2026-12-10",
+  "awake": { "sleeping": false, "sinceAt": "2026-12-10T00:30:00.000Z", "awakeMs": 5400000, "text": "깬 지 1시간 30분" },
+  "lastFeeding": { "at": "2026-12-09T23:50:00.000Z", "agoMs": 7800000, "amountMl": 120, "mode": "formula", "side": null, "text": "분유 120ml · 2시간 10분 전" },
+  "lastSleep": { "at": "2026-12-10T00:30:00.000Z", "agoMs": 5400000, "durationMs": 5400000, "text": "09:30에 끝남 · 1시간 30분 전" },
+  "lastDiaper": { "at": "2026-12-10T01:10:00.000Z", "agoMs": 1800000, "kind": "poop", "text": "대변 · 30분 전" },
+  "sinceLast": { "feeding": { "at": "...", "agoMs": 7800000, "text": "2시간 10분 전" }, "sleep": { "...": "..." } },
+  "today": {
+    "date": "2026-12-10",
+    "feeding": { "count": 4, "totalMl": 480, "formulaMl": 360, "pumpedMl": 120, "breastCount": 2, "leftCount": 1, "rightCount": 1 },
+    "sleep": { "count": 3, "totalMs": 12600000, "longestMs": 7200000, "text": "모두 3시간 30분 · 3번" },
+    "diaper": { "pee": 4, "poop": 2, "both": 1, "total": 7 },
+    "solid": { "count": 1, "totalMl": 80 }
+  },
+  "summary": "깬 지 1시간 30분 · 마지막 수유 2시간 10분 전 · 오늘 분유·유축 480ml · 기저귀 7번"
+}
+```
+
+- `awake` — 수면 타이머가 돌면 `sleeping: true`와 `awakeMs: 0`, 아니면 마지막 수면 기록(깬 시각) 이후 경과.
+- `totalMl`은 분유·모유(ml로 남긴 경우)·유축 분량의 합계입니다.
+- `sleep.totalMs`는 기록된 수면 길이(`durationMs`)의 합계입니다 — 타이머 없이 "낮잠 한 시간 반 잤어"로 남긴 길이도 들어갑니다.
 
 ### `GET /api/timers`
 
 ```json
-{ "ok": true, "timers": [ ... ], "timersById": { "feeding": { ... } }, "alerts": [ ... ] }
+{ "ok": true, "timers": [ ... ], "timersById": { "feeding": { ... } }, "alerts": [ ... ], "baby": { ... } }
 ```
 
-### `POST /api/timers/:id/start` · `pause` · `reset` · `log`
+### `POST /api/timers/:id/start` · `pause` · `reset` · `log` · `backdate` · `undo` · `query`
 
-- `start` — 시작 또는 재개. 이미 돌고 있으면 `already: true`.
+- `start` — 시작 또는 재개. 이미 돌고 있으면 `already: true`. 본문 `{ "backdateMinutes": 5 }`이면 5분 전부터 시작한 것으로 잡습니다.
 - `pause` — 일시정지. 흐른 시간은 `elapsedMs`에 남습니다.
 - `reset` — 리셋. 본문 `{ "record": true, "note": "...", "amountMl": 80 }`이면 지금까지의 시간을 기록으로 남기고 다음 예정 시각을 다시 잡습니다.
-- `log` — 즉시 1회 기록(기저귀 교체, 분유량 등). 본문 `{ "note": "...", "amountMl": 80 }` 선택. 돌고 있던 타이머는 그 시점에 마감합니다.
+- `log` — 즉시 1회 기록. 본문은 모두 선택:
+  - `note` (200자), `amountMl` (0 이상)
+  - `mode`: `breast` | `formula` | `pumped`, `side`: `left` | `right`
+  - `diaper`: `pee` | `poop` | `both`
+  - `durationMinutes`: 수면·목욕처럼 "얼마나 했는지"를 남길 때
+  - `backdateMinutes`: 그만큼 전 시각의 기록으로 남깁니다(0~720분). 돌고 있던 타이머는 그 시점에 마감합니다.
+- `backdate` — 돌고 있는 타이머의 시작을 `{ "minutes": 5 }`만큼 앞당깁니다(0~720분).
+- `undo` — 방금 한 기록 한 번을 취소합니다. `:id`가 `all`이면 가장 최근 것. 되돌릴 것이 없으면 **409** + `{ "ok": false, "code": "nothing_to_undo" }`.
+- `query` — 본문 `{ "metric": "last_feeding" | "today_feeding" | "last_sleep" | "sleep_total" | "awake" | "diaper_today" | "summary" }`로 실제 기록에 근거한 자연스러운 한국어 문장을 `speech`로 돌려줍니다.
 
-응답: `{ "ok": true, "message": "수유·분유 타이머를 시작했어요.", "speech": "...", "timer": { ... }, "timers": [ ... ], "timerAlerts": [ ... ], "mascot": { ... }, "devices": { ... } }`
+응답: `{ "ok": true, "message": "수유·분유 타이머를 시작했어요.", "speech": "...", "timer": { ... }, "timers": [ ... ], "timerAlerts": [ ... ], "baby": { ... }, "mascot": { ... }, "devices": { ... } }`
+
+### `GET /api/baby`
+
+지난 시간·깨시·오늘 합계만 따로 받습니다(부모 요약 객체).
 
 ### `GET /api/timers/alerts`
 
@@ -262,7 +307,10 @@
 }
 ```
 
-- 못 알아들으면 HTTP 200 + `{ "ok": false, "handled": false, "speech": "무슨 말인지 못 알아들었어요..." }` — 프론트는 `speech`를 읽어 주고 데모 모드로 내려가지 않습니다.
+- 못 알아들으면 HTTP 200 + `{ "ok": false, "handled": false, "heard": "들은 그대로", "hint": "예: …", "speech": "무슨 말인지 못 알아들었어요. 다시 말씀해 주세요. (들은 말: …)" }` — 프론트는 `speech`를 읽어 주고 데모 모드로 내려가지 않습니다.
+- 파서는 한국어 숫자(`백이십`·`한 시간 반`·`이십오 분`·`팔십 미리`)를 숫자로 바꾸고, 흔한 STT 오인식(`부뉴`·`기저기`·`응아`·`수연`·`모욕`·`유측`·`좌측/우측`)을 바로잡습니다.
+- 상대 시각과 취소를 받습니다: `"10분 전부터 잤어"`(`backdateMinutes`), `"지금 깼어"`, `"방금 거 취소해 줘"`(`timer.undo`).
+- 조회 질문은 실제 기록으로 답합니다: `"마지막 수유 언제야?"`, `"오늘 분유 몇 미리 먹었어?"`, `"아기 얼마나 잤어?"`, `"기저귀 몇 번 갈았어?"` → `timer.query` + `speech`.
 - `speech`는 몬치치 TTS용 짧은 한국어 문장입니다.
 - 여러 명령은 `,`·`그리고`·`~하고`로 나눠 순서대로 실행합니다. (`"거실 불 켜고 티비도 켜"` → 2개)
 
@@ -362,9 +410,9 @@
 
 - `POST /api/command`에 `route: "timer"`도 받습니다. (`{ "route":"timer", "target":"feeding", "action":"log", "params":{ "amountMl":80 } }`)
 - `GET /api/health` — `{ ok, version, uptimeMs, time }`
-- `GET /api/config` — 연동 상태(비밀값 제외)와 타이머 항목·음성 예시
+- `GET /api/config` — 연동 상태(비밀값 제외)와 타이머 항목·음성 예시·빠른 명령 칩(`voice.chips`)·야간 모드 시간대(`nightMode`)
 - `GET /api/devices` — 예전 초안 호환용 기기 목록
-- `GET /api/status` 확장 필드: `timers`, `timersById`, `timerAlerts`, `mascot`, `relay.pending`, `standby`, `integrations`
+- `GET /api/status` 확장 필드: `timers`, `timersById`, `timerAlerts`, `baby`, `mascot`, `relay.pending`, `standby`, `integrations`
 - 정적 파일은 서버 루트에서 `index.html`, `style.css`, `app.js`, `assets/*`만 내보냅니다. `server.mjs`·`lib/`·`data/`·`docs/`는 노출되지 않습니다.
 
 ## 10. 대기 화면 — D-day · 오늘 일정 · 디지털 액자
