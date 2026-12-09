@@ -142,8 +142,10 @@
               </div>
             </section>
 
-            <section class="standby-view" id="standby-photo" aria-label="디지털 액자" hidden>
+            <section class="standby-view standby-view-photo" id="standby-photo" aria-label="디지털 액자" hidden>
               <div class="frame" id="frame">
+                <button class="frame-open" id="frame-open" type="button" data-act="frame:open-control"
+                        aria-label="사진을 터치하면 홈허브 제어판이 열립니다"></button>
                 <img class="frame-photo" id="frame-photo" alt="디지털 액자 사진" decoding="async" hidden>
                 <div class="frame-empty" id="frame-empty">
                   <p>사진을 올리면 이 자리에 추억이 흘러요.</p>
@@ -152,29 +154,26 @@
                 <div class="frame-shade" aria-hidden="true"></div>
                 <p class="frame-caption" id="frame-caption"></p>
                 <div class="frame-dots" id="frame-dots" aria-hidden="true"></div>
+                <button class="frame-nav frame-nav-prev" id="frame-prev" type="button" data-act="frame:prev" aria-label="이전 사진">‹</button>
+                <button class="frame-nav frame-nav-next" id="frame-next" type="button" data-act="frame:next" aria-label="다음 사진">›</button>
               </div>
 
-              <div class="frame-actions">
-                <button class="ghost-btn frame-step" id="frame-prev" type="button" data-act="frame:prev" aria-label="이전 사진">‹</button>
-                <button class="primary-btn" id="frame-add" type="button" data-act="frame:add">사진 올리기</button>
-                <button class="ghost-btn frame-step" id="frame-next" type="button" data-act="frame:next" aria-label="다음 사진">›</button>
-                <button class="ghost-btn" id="frame-manage-toggle" type="button" data-act="frame:manage" aria-expanded="false">사진 관리</button>
-              </div>
-
-              <div class="frame-manage" id="frame-manage" hidden>
-                <div class="frame-settings">
-                  <label for="frame-interval">넘기는 간격</label>
-                  <select id="frame-interval" data-field="frame-interval">
-                    <option value="10">10초</option>
-                    <option value="12">12초</option>
-                    <option value="15">15초</option>
-                    <option value="20">20초</option>
-                    <option value="30">30초</option>
-                  </select>
-                  <span class="frame-settings-hint">사진이 여러 장이면 이 간격으로 넘어가요</span>
+              <div class="frame-footer" id="frame-footer">
+                <div class="frame-now">
+                  <strong class="frame-clock" id="frame-clock">--:--</strong>
+                  <span class="frame-date" id="frame-date">날짜를 불러오는 중…</span>
                 </div>
-                <ul class="frame-list" id="frame-list"></ul>
-                <p class="standby-empty" id="frame-list-empty">올린 사진이 없어요.</p>
+                <div class="frame-brief">
+                  <ul class="frame-agenda" id="frame-agenda"></ul>
+                  <div class="frame-alerts" id="frame-alerts" hidden></div>
+                </div>
+                <button class="frame-mode" id="frame-mode-switch" type="button" data-act="standby:tab" data-tab="clock" aria-label="일정 모드로 전환">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="8.4"></circle>
+                    <path d="M12 7.6V12l3 1.8"></path>
+                  </svg>
+                  <span>일정 모드</span>
+                </button>
               </div>
 
               <input class="sr-only" id="frame-file" type="file" accept="image/jpeg,image/png,image/webp" multiple aria-label="액자 사진 고르기(여러 장 가능)">
@@ -317,6 +316,33 @@
               </p>
             </section>
 
+            <section class="section frame-control" id="frame-control" aria-labelledby="sec-frame-title">
+              <div class="section-head">
+                <h2 id="sec-frame-title">액자 사진</h2>
+                <p class="section-sub" id="frame-status">액자 모드에 보여 줄 사진을 올리고 골라요.</p>
+              </div>
+
+              <div class="frame-manage" id="frame-manage">
+                <div class="frame-actions">
+                  <button class="primary-btn" id="frame-add" type="button" data-act="frame:add">사진 올리기</button>
+                  <button class="ghost-btn" id="frame-view-btn" type="button" data-act="frame:view">액자로 보기</button>
+                </div>
+                <div class="frame-settings">
+                  <label for="frame-interval">넘기는 간격</label>
+                  <select id="frame-interval" data-field="frame-interval">
+                    <option value="10">10초</option>
+                    <option value="12">12초</option>
+                    <option value="15">15초</option>
+                    <option value="20">20초</option>
+                    <option value="30">30초</option>
+                  </select>
+                  <span class="frame-settings-hint">사진이 여러 장이면 이 간격으로 넘어가요</span>
+                </div>
+                <ul class="frame-list" id="frame-list"></ul>
+                <p class="standby-empty" id="frame-list-empty">올린 사진이 없어요.</p>
+              </div>
+            </section>
+
             <section class="section" aria-labelledby="sec-agent-title">
               <div class="section-head">
                 <h2 id="sec-agent-title">링콩 대리 제어</h2>
@@ -354,7 +380,7 @@
         <div class="mascot-stage" id="mascot-stage">
           <div class="mascot-shadow" aria-hidden="true"></div>
           <img class="mascot-img" id="mascot-img" src="assets/monchhichi-cutout.png"
-               data-original="assets/monchhichi.png"
+               data-original="assets/monchhichi.png" data-pose="base"
                alt="몬치치 — 거실 마스코트" width="1023" height="1537" decoding="async">
           <div class="mascot-fallback" id="mascot-fallback" hidden aria-hidden="true">
             <svg viewBox="0 0 200 200" role="img" aria-label="몬치 마스코트 그림">

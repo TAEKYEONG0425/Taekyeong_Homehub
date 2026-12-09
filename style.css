@@ -1736,7 +1736,22 @@ body.panel-standby .voicebar { display: none; }
   display: grid;
   place-items: center;
 }
+/* 사진 위를 덮는 '제어판 열기' 버튼 — 사진을 터치하면 제어판으로 들어간다 */
+.frame-open {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.frame-open:focus-visible { outline: 3px solid rgba(255, 255, 255, .8); outline-offset: -6px; }
+
 .frame-photo {
+  position: relative;
+  z-index: 0;
   width: 100%;
   height: 100%;
   max-height: none;
@@ -1745,7 +1760,7 @@ body.panel-standby .voicebar { display: none; }
   animation: frame-fade .8s ease;
 }
 @keyframes frame-fade { from { opacity: .35; transform: scale(1.02); } to { opacity: 1; transform: scale(1); } }
-.frame-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px; text-align: center; color: #8b7760; }
+.frame-empty { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px; text-align: center; color: #8b7760; }
 .frame-empty p { margin: 0; font-size: clamp(12.5px, 1.1vw, 15px); font-weight: 600; }
 .frame-shade {
   position: absolute;
@@ -1756,6 +1771,8 @@ body.panel-standby .voicebar { display: none; }
 }
 .frame-caption {
   position: absolute;
+  z-index: 2;
+  pointer-events: none;
   left: 16px; right: 16px; bottom: 14px;
   margin: 0;
   font-size: 12.5px;
@@ -1766,18 +1783,156 @@ body.panel-standby .voicebar { display: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.frame-dots { position: absolute; top: 12px; right: 14px; display: flex; gap: 5px; }
+.frame-dots { position: absolute; z-index: 2; pointer-events: none; top: 12px; right: 14px; display: flex; gap: 5px; }
 .frame-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, .55); }
 .frame-dot.is-active { background: #fff; width: 16px; border-radius: 999px; }
 
-.frame-actions { display: flex; align-items: center; gap: 8px; }
-.frame-actions .primary-btn { flex: 1; min-height: 44px; }
-.frame-step { width: 44px; height: 44px; padding: 0; font-size: 20px; line-height: 1; border-radius: 50%; }
-.frame-actions .ghost-btn[aria-expanded="true"] { background: #fff; border-color: #d8c8b2; }
+/* 사진 위에 뜨는 이전/다음 — 하단 바에 버튼을 늘어놓지 않고 사진 좌우에만 둔다 */
+.frame-nav {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 46px; height: 46px;
+  display: grid;
+  place-items: center;
+  appearance: none;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(28, 20, 12, .32);
+  color: #fff;
+  font-family: inherit;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  transition: background .18s ease;
+}
+.frame-nav[hidden] { display: none !important; }
+.frame-nav:hover { background: rgba(28, 20, 12, .55); }
+.frame-nav-prev { left: 14px; }
+.frame-nav-next { right: 14px; }
 
-/* 목록은 왼쪽 패널 스크롤에 맡긴다 — 안쪽에 또 스크롤이 생기면 끝까지 내려가지 않는다 */
-.frame-manage { border-radius: var(--radius-sm); background: rgba(255, 255, 255, .9); border: 1px solid rgba(228, 214, 194, .85); padding: 8px 12px; }
-.frame-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 2px 0 8px; border-bottom: 1px solid rgba(236, 226, 212, .8); }
+/* ------------------------------------------------- 사진 액자 모드(전체 화면) */
+
+/* 사진 액자를 고르면 사진이 화면의 주인공이 된다 — 왼쪽 패널 폭과 몬치치 자리를 내주고,
+   사진 아래에 시계·오늘 일정·알림·모드 전환만 한 줄로 남긴다. */
+body.frame-photo { overflow: hidden; background: #1b140e; }
+body.frame-photo .app[data-panel="standby"] .shell {
+  grid-template-columns: minmax(0, 1fr);
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+body.frame-photo .app[data-panel="standby"] .pane { height: 100dvh; min-height: 0; }
+body.frame-photo .app[data-panel="standby"] .side { display: none; }
+body.frame-photo .standby { height: 100%; padding: 0; overflow: hidden; }
+body.frame-photo .standby-left { max-width: none; gap: 0; padding: 0; overflow: hidden; }
+body.frame-photo .standby-tabs { display: none; }
+body.frame-photo .standby-open { display: none; }
+body.frame-photo .standby-views { flex: 1 1 auto; min-height: 0; gap: 0; }
+body.frame-photo .standby-view-photo { flex: 1 1 auto; min-height: 0; gap: 0; }
+body.frame-photo .frame {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: #221a12;
+  cursor: pointer;
+}
+body.frame-photo .frame-empty { color: #e7d8c2; }
+body.frame-photo .frame-empty p { color: #cbb79a; }
+body.frame-photo .frame-caption { bottom: 16px; font-size: clamp(12px, 1.1vw, 15px); }
+body.frame-photo .frame-nav { opacity: .92; }
+
+/* 하단 바 — 시계 · 오늘 일정 1~2줄 · 활성 알림 · 일정 모드 전환 */
+.frame-footer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(12px, 2.4vw, 34px);
+  padding: clamp(10px, 1.7vh, 18px) clamp(16px, 2.4vw, 34px);
+  background: linear-gradient(180deg, rgba(251, 246, 236, .97), rgba(246, 235, 218, .99));
+  border-top: 1px solid rgba(226, 211, 190, .95);
+  box-shadow: 0 -8px 26px rgba(60, 40, 20, .12);
+}
+.frame-now { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.frame-clock {
+  font-size: clamp(26px, 3.2vw, 44px);
+  font-weight: 800;
+  letter-spacing: -.035em;
+  line-height: 1;
+  color: #3b3025;
+  font-variant-numeric: tabular-nums;
+}
+.frame-date { font-size: clamp(11px, 1vw, 13.5px); font-weight: 600; color: #8b7760; }
+.frame-brief { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.frame-agenda { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.frame-agenda-item { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: clamp(12px, 1.05vw, 15px); color: #4c4034; }
+.frame-agenda-time { flex: 0 0 auto; min-width: 3.4em; font-weight: 800; font-size: .92em; color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+.frame-agenda-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.frame-agenda-empty { color: #a3917a; font-weight: 600; }
+.frame-agenda-more { margin-left: 2px; color: #a3917a; font-size: .88em; font-weight: 700; white-space: nowrap; }
+.frame-alerts { display: flex; flex-wrap: wrap; gap: 6px; }
+.frame-alerts[hidden] { display: none; }
+.frame-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  appearance: none;
+  border: 1px solid #ecdcc4;
+  background: #fff;
+  border-radius: 999px;
+  padding: 4px 11px;
+  min-height: 30px;
+  font-family: inherit;
+  font-size: clamp(11px, .95vw, 13px);
+  font-weight: 700;
+  color: #5b4b3a;
+  cursor: pointer;
+}
+.frame-alert[data-level="soon"] { color: #8a5a20; border-color: #f0dcc0; background: #fdf7ec; }
+.frame-alert[data-level="due"], .frame-alert[data-level="overdue"] { color: #b0342e; border-color: #f3cdca; background: #fff6f5; }
+.frame-alert-when { font-variant-numeric: tabular-nums; }
+.frame-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  appearance: none;
+  border: 1px solid rgba(216, 200, 178, .95);
+  background: #fff;
+  color: #4c4034;
+  font-family: inherit;
+  font-size: clamp(12px, 1.05vw, 14px);
+  font-weight: 700;
+  letter-spacing: -.01em;
+  border-radius: 999px;
+  padding: 10px 18px;
+  min-height: 44px;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(120, 86, 40, .1);
+  transition: background .18s ease, color .18s ease, border-color .18s ease;
+}
+.frame-mode svg { width: 17px; height: 17px; color: #8b7760; }
+.frame-mode:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
+.frame-mode:hover svg { color: var(--accent-ink); }
+
+/* 제어판 안의 ‘액자 사진’ — 사진 올리기·간격·목록은 액자 화면이 아니라 여기서 관리한다 */
+.frame-control { scroll-margin-top: 20px; }
+.frame-control .frame-manage {
+  border-radius: var(--radius-sm);
+  background: #fff;
+  border: 1px solid var(--line);
+  padding: 14px 16px;
+}
+.frame-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.frame-actions .primary-btn { flex: 0 1 auto; min-height: 44px; padding: 0 18px; }
+.frame-actions .ghost-btn { min-height: 44px; }
+.frame-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 2px 0 10px; margin-bottom: 2px; border-bottom: 1px solid rgba(236, 226, 212, .8); }
 .frame-settings label { font-size: 12px; font-weight: 700; color: #4c4034; }
 .frame-settings select {
   appearance: none; min-height: 30px; padding: 0 26px 0 10px; border-radius: 999px;
@@ -1792,6 +1947,49 @@ body.panel-standby .voicebar { display: none; }
 .frame-thumb { width: 44px; height: 34px; object-fit: cover; border-radius: 8px; background: #efe4d3; }
 .frame-item-name { font-size: 12px; color: #4c4034; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frame-delete { padding: 0 10px; min-height: 30px; font-size: 11.5px; }
+
+/* 좁은 화면 — 시계와 모드 버튼을 한 줄, 일정·알림을 그 아래 한 줄로 */
+@media (max-width: 700px) {
+  .frame-footer {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 8px;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  .frame-now { grid-column: 1; grid-row: 1; }
+  .frame-mode { grid-column: 2; grid-row: 1; padding: 8px 14px; min-height: 40px; font-size: 12px; }
+  .frame-brief { grid-column: 1 / -1; grid-row: 2; }
+  .frame-agenda-item { font-size: 12.5px; }
+  .frame-nav { width: 40px; height: 40px; font-size: 21px; }
+  body.frame-photo .frame-caption { font-size: 12px; }
+}
+
+/* 야간 모드 — 사진 아래 바도 저자극으로 */
+body.night .frame-footer {
+  background: linear-gradient(180deg, #141b20, #101619);
+  border-top-color: var(--line);
+  box-shadow: none;
+}
+body.night .frame-clock { color: var(--ink); }
+body.night .frame-date,
+body.night .frame-agenda-empty,
+body.night .frame-agenda-more { color: var(--ink-2); }
+body.night .frame-agenda-item { color: var(--ink); }
+body.night .frame-agenda-time { color: var(--accent-ink); }
+body.night .frame-alert,
+body.night .frame-mode { background: #1a232a; border-color: var(--line-strong); color: var(--ink-2); }
+body.night .frame-mode svg { color: var(--ink-2); }
+body.night .frame-alert[data-level="due"],
+body.night .frame-alert[data-level="overdue"] { color: #f09a95; border-color: #4a2b2a; background: #241a1a; }
+body.night .frame-nav { background: rgba(255, 255, 255, .16); }
+body.night .frame-control .frame-manage { background: var(--card); border-color: var(--line); }
+body.night .frame-item + .frame-item { border-top-color: var(--line); }
+body.night .frame-item-name { color: var(--ink-2); }
+body.night .frame-thumb { background: #1a232a; }
+body.night .frame-settings { border-bottom-color: var(--line); }
+body.night .frame-settings label { color: var(--ink); }
+body.night .frame-settings-hint { color: var(--muted); }
+body.night .frame-settings select { background-color: #1a232a; border-color: var(--line-strong); color: var(--ink-2); }
+
 
 /* 안내 바 */
 
@@ -2131,7 +2329,6 @@ body.panel-standby .voicebar { display: none; }
   .frame-item { grid-template-columns: 40px minmax(0, 1fr) auto auto; }
   .frame-thumb { width: 40px; height: 30px; }
   .frame-actions { flex-wrap: wrap; }
-  .frame-actions #frame-manage-toggle { flex: 1 1 100%; }
   .app[data-panel="standby"] .mascot-card { height: 30vh; min-height: 240px; }
   .app[data-panel="standby"] .mascot-img { height: min(28vh, 92%); }
   .app[data-panel="standby"] .bubble { top: 12px; left: 12px; right: 12px; padding: 11px 14px; }
