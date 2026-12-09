@@ -177,7 +177,7 @@ test('thinq — 상태 요약: 에어컨·세탁기·식기세척기·냉장고'
   const fridge = summarizeState('DEVICE_REFRIGERATOR', STATES[FRIDGE_ID]);
   assert.equal(fridge.fridgeTemp, 3);
   assert.equal(fridge.freezerTemp, -18);
-  assert.equal(describeState('DEVICE_REFRIGERATOR', fridge), '냉장 3°C · 냉동 -18°C');
+  assert.equal(describeState('DEVICE_REFRIGERATOR', fridge), '냉장 3° · 냉동 -18°');
 });
 
 test('thinq — 전원 지원 범위는 실계정 프로필 기준', () => {
