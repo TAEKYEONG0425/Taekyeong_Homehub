@@ -278,6 +278,97 @@
           </div>
         </section>
 
+        <section class="section routines" id="routines" aria-labelledby="sec-routines-title">
+          <div class="section-head">
+            <h2 id="sec-routines-title">⏰ 시간 예약(루틴)</h2>
+            <p class="section-sub" id="routines-status" role="status" aria-live="polite">예약을 불러오는 중…</p>
+            <span class="routines-badge" id="routines-badge" data-state="off">0개</span>
+          </div>
+
+          <div class="routine-form" id="routine-form">
+            <div class="routine-row">
+              <label class="sheet-field" for="routine-device">
+                <span>기기</span>
+                <select id="routine-device"></select>
+              </label>
+              <label class="sheet-field" for="routine-action">
+                <span>동작</span>
+                <select id="routine-action"></select>
+              </label>
+            </div>
+
+            <div class="routine-row">
+              <label class="sheet-field" for="routine-time">
+                <span>시각</span>
+                <input id="routine-time" type="time" value="07:00">
+              </label>
+              <label class="sheet-field" for="routine-repeat">
+                <span>반복</span>
+                <select id="routine-repeat">
+                  <option value="daily">매일</option>
+                  <option value="weekdays">요일별</option>
+                  <option value="once">한 번만</option>
+                </select>
+              </label>
+              <label class="sheet-field" for="routine-date" id="routine-date-field" hidden>
+                <span>날짜</span>
+                <input id="routine-date" type="date">
+              </label>
+            </div>
+
+            <div class="routine-days" id="routine-days" hidden>
+              <span class="routine-days-label">요일</span>
+              <button class="routine-day" type="button" data-act="routine:day" data-day="1" aria-pressed="true">월</button>
+              <button class="routine-day" type="button" data-act="routine:day" data-day="2" aria-pressed="true">화</button>
+              <button class="routine-day" type="button" data-act="routine:day" data-day="3" aria-pressed="true">수</button>
+              <button class="routine-day" type="button" data-act="routine:day" data-day="4" aria-pressed="true">목</button>
+              <button class="routine-day" type="button" data-act="routine:day" data-day="5" aria-pressed="true">금</button>
+              <button class="routine-day" type="button" data-act="routine:day" data-day="6" aria-pressed="false">토</button>
+              <button class="routine-day" type="button" data-act="routine:day" data-day="0" aria-pressed="false">일</button>
+            </div>
+
+            <div class="routine-row" id="routine-params" hidden>
+              <label class="sheet-field" for="routine-temp" id="routine-temp-field" hidden>
+                <span>온도(℃)</span>
+                <input id="routine-temp" type="number" min="16" max="30" step="1" value="24" inputmode="numeric">
+              </label>
+              <label class="sheet-field" for="routine-mode" id="routine-mode-field" hidden>
+                <span>모드</span>
+                <select id="routine-mode">
+                  <option value="냉방">냉방</option>
+                  <option value="제습">제습</option>
+                  <option value="송풍">송풍</option>
+                  <option value="자동">자동</option>
+                  <option value="난방">난방</option>
+                </select>
+              </label>
+              <label class="sheet-field" for="routine-wind" id="routine-wind-field" hidden>
+                <span>바람</span>
+                <select id="routine-wind">
+                  <option value="약">약</option>
+                  <option value="중">중</option>
+                  <option value="강">강</option>
+                  <option value="자동">자동</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="sheet-field routine-name-field" for="routine-name">
+              <span>이름 (비우면 자동)</span>
+              <input id="routine-name" type="text" maxlength="40" placeholder="예: 아침에 티비 켜기">
+            </label>
+
+            <div class="routine-form-actions">
+              <button class="primary-btn" id="routine-save" type="button" data-act="routine:add">＋ 예약 추가</button>
+              <span class="routine-hint" id="routine-hint">말로도 “매일 아침 7시 40분에 티비 켜줘 예약”처럼 등록할 수 있어요.</span>
+            </div>
+          </div>
+
+          <ul class="routine-list" id="routine-list" aria-live="polite">
+            <li class="routine-empty">아직 예약이 없어요.</li>
+          </ul>
+        </section>
+
         <section class="section tts-settings" id="tts-settings" aria-labelledby="sec-tts-title">
           <div class="section-head">
             <h2 id="sec-tts-title">음성 안내 목소리</h2>

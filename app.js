@@ -38,6 +38,7 @@ const CONFIG = {
     thinq: '/api/thinq',
     thinqEnergy: '/api/thinq/energy',
     thinqEvents: '/api/thinq/events',
+    routines: '/api/routines',
   },
   targets: {
     light: 'light.living_room',
@@ -67,6 +68,8 @@ const CONFIG = {
   frameMaxBytes: 5 * 1024 * 1024,
   frameShrinkEdge: 1600,
   standbyPollMs: 120000,
+  /** 시간 예약(루틴) — 마지막 실행 결과를 가끔 다시 읽는다. */
+  routinePollMs: 60000,
   /** 야간 저자극 모드 — 이 시간(로컬)에는 자동으로 어두운 톤. */
   night: { startHour: 22, endHour: 6 },
   /** 음성 인식 신뢰도가 이보다 낮으면 바로 실행하지 않고 한 번 더 묻습니다. */
@@ -217,6 +220,11 @@ const state = {
    * 링콩(폰)이 LG ThinQ 앱을 눌러 조작한다. 서버가 설명+상태를 함께 보낸다.
    */
   appDevices: [],
+  /** 시간 예약(루틴) — 서버가 들고 있는 예약 목록과 예약할 수 있는 기기 목록. */
+  routines: [],
+  routineTargets: [],
+  /** 새 예약 폼에서 고른 요일(0=일 … 6=토). 기본은 평일. */
+  routineDraftDays: [1, 2, 3, 4, 5],
   /** Home Assistant 연결 여부 — 모르면 true로 두어 "이미 됐다"고 단정하지 않는다. */
   haConfigured: true,
   slideshowSec: 12,
@@ -371,6 +379,7 @@ function applyRemoteStatus(data, opts = {}) {
     if (ha && typeof ha.configured === 'boolean') state.haConfigured = ha.configured;
   }
   if (Array.isArray(data.appDevices)) applyAppDevices(data.appDevices, ignore);
+  if (Array.isArray(data.routines)) applyRoutines({ routines: data.routines });
   if (data.devices && typeof data.devices === 'object') applyRemoteDevices(data.devices, ignore);
   if (data.weather && typeof data.weather === 'object') applyWeather(data.weather);
   if (data.office) applyOffice(data.office);
@@ -617,6 +626,8 @@ function renderAll() {
   renderModes();
   renderTimers();
   renderAppDevices();
+  renderRoutineDevices();
+  renderRoutines();
   syncAll();
 }
 
@@ -1303,6 +1314,10 @@ async function handleAction(act, el) {
     case 'agent:call': return callAgent(el.dataset.agent, 'call');
     case 'agent:status': return callAgent(el.dataset.agent, 'status');
     case 'app:power': return appPower(el.dataset.id, el.dataset.on === 'true');
+    case 'routine:add': return routineAdd();
+    case 'routine:toggle': return routineToggle(el.dataset.id);
+    case 'routine:delete': return routineDelete(el.dataset.id);
+    case 'routine:day': return routineDayToggle(el.dataset.day);
     case 'scene': return applyScene(el.dataset.scene);
     case 'timer:start': return timerAction(el.dataset.timer, 'start');
     case 'timer:pause': return timerAction(el.dataset.timer, 'pause');
@@ -3788,6 +3803,317 @@ async function appPower(id, on) {
   );
 }
 
+/* ---------------------------------------------------------------- 시간 예약(루틴) */
+
+function routineTargetList() {
+  return Array.isArray(state.routineTargets) ? state.routineTargets : [];
+}
+
+function routineDateStamp(date = new Date()) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+/** 고른 기기(route|target) — 예약할 수 있는 기기 목록에서 찾는다. */
+function selectedRoutineTarget() {
+  const select = $('#routine-device');
+  if (!select) return null;
+  const list = routineTargetList();
+  const value = String(select.value || '') || (list[0] ? `${list[0].route}|${list[0].target}` : '');
+  return list.find((item) => `${item.route}|${item.target}` === value) || list[0] || null;
+}
+
+function selectedRoutineAction() {
+  const target = selectedRoutineTarget();
+  const select = $('#routine-action');
+  if (!target) return null;
+  const actions = Array.isArray(target.actions) ? target.actions : [];
+  const value = select ? String(select.value || '') : '';
+  return actions.find((item) => item.action === value) || actions[0] || null;
+}
+
+/** 기기 선택 목록 — 공식 ThinQ와 ThinQ 앱(링콩) 기기를 묶어 보여 준다. */
+function renderRoutineDevices() {
+  const select = $('#routine-device');
+  if (!select) return;
+  const list = routineTargetList();
+  if (!list.length) {
+    select.innerHTML = '<option value="">기기를 불러오는 중…</option>';
+    return;
+  }
+  const before = select.value;
+  const groups = new Map();
+  for (const item of list) {
+    const key = item.route === 'thinq' ? '공식 ThinQ 기기' : 'ThinQ 앱 기기 (링콩)';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  let html = '';
+  for (const [name, items] of groups) {
+    html += `<optgroup label="${esc(name)}">`;
+    html += items.map((item) => `<option value="${esc(item.route)}|${esc(item.target)}">${esc(item.icon || '🔌')} ${esc(item.label)}</option>`).join('');
+    html += '</optgroup>';
+  }
+  select.innerHTML = html;
+  if (before && list.some((item) => `${item.route}|${item.target}` === before)) select.value = before;
+  else if (list[0]) select.value = `${list[0].route}|${list[0].target}`;
+  renderRoutineActions();
+}
+
+/** 고른 기기가 할 수 있는 동작만 보여 준다(가스밸브는 '잠그기'뿐). */
+function renderRoutineActions() {
+  const select = $('#routine-action');
+  const target = selectedRoutineTarget();
+  if (!select) return;
+  const actions = target && Array.isArray(target.actions) ? target.actions : [];
+  const before = select.value;
+  select.innerHTML = actions.map((item) => `<option value="${esc(item.action)}">${esc(item.label)}</option>`).join('');
+  if (before && actions.some((item) => item.action === before)) select.value = before;
+  else if (actions[0]) select.value = actions[0].action;
+  syncRoutineForm();
+}
+
+/** 반복(날짜·요일)과 동작별 값(온도·모드·바람) 칸을 보이거나 숨긴다. */
+function syncRoutineForm() {
+  const repeat = $('#routine-repeat');
+  const type = repeat ? repeat.value : 'daily';
+  const dateField = $('#routine-date-field');
+  if (dateField) dateField.hidden = type !== 'once';
+  const daysBox = $('#routine-days');
+  if (daysBox) daysBox.hidden = type !== 'weekdays';
+  const dateInput = $('#routine-date');
+  if (dateInput && !dateInput.value) dateInput.value = routineDateStamp();
+
+  const action = selectedRoutineAction();
+  const options = action && Array.isArray(action.options) ? action.options : [];
+  const showTemp = options.includes('temperature');
+  const showMode = options.includes('mode');
+  const showWind = options.includes('wind');
+  const paramsBox = $('#routine-params');
+  if (paramsBox) paramsBox.hidden = !(showTemp || showMode || showWind);
+  const tempField = $('#routine-temp-field');
+  if (tempField) tempField.hidden = !showTemp;
+  const modeField = $('#routine-mode-field');
+  if (modeField) modeField.hidden = !showMode;
+  const windField = $('#routine-wind-field');
+  if (windField) windField.hidden = !showWind;
+
+  routineSyncDays();
+}
+
+function routineSyncDays() {
+  const box = $('#routine-days');
+  if (!box) return;
+  for (const button of Array.from(box.querySelectorAll('[data-day]'))) {
+    button.setAttribute('aria-pressed', String(state.routineDraftDays.includes(Number(button.dataset.day))));
+  }
+}
+
+function routineDayToggle(day) {
+  const n = Number(day);
+  if (!Number.isInteger(n) || n < 0 || n > 6) return;
+  const set = new Set(state.routineDraftDays);
+  if (set.has(n)) set.delete(n);
+  else set.add(n);
+  state.routineDraftDays = [...set].sort((a, b) => a - b);
+  routineSyncDays();
+}
+
+function routineFormPayload() {
+  const target = selectedRoutineTarget();
+  const action = selectedRoutineAction();
+  if (!target || !action) return null;
+  const repeatSelect = $('#routine-repeat');
+  const type = (repeatSelect && repeatSelect.value) || 'daily';
+  const payload = {
+    route: target.route,
+    target: target.target,
+    action: action.action,
+    type,
+    time: String(($('#routine-time') || {}).value || ''),
+  };
+  const options = Array.isArray(action.options) ? action.options : [];
+  const params = {};
+  if (options.includes('temperature')) {
+    const raw = String(($('#routine-temp') || {}).value ?? '').trim();
+    const temp = Number(raw);
+    if (raw !== '' && Number.isFinite(temp)) params.temperature = temp;
+  }
+  if (options.includes('mode')) {
+    const mode = ($('#routine-mode') || {}).value;
+    if (mode) params.mode = String(mode);
+  }
+  if (options.includes('wind')) {
+    const wind = ($('#routine-wind') || {}).value;
+    if (wind) params.wind = String(wind);
+  }
+  if (Object.keys(params).length) payload.params = params;
+  if (type === 'once') payload.date = String(($('#routine-date') || {}).value || '');
+  if (type === 'weekdays') payload.days = state.routineDraftDays.slice();
+  const name = String(($('#routine-name') || {}).value || '').trim();
+  if (name) payload.name = name;
+  return payload;
+}
+
+function routineWhenText(value) {
+  const at = Date.parse(value || '');
+  if (Number.isNaN(at)) return '—';
+  const d = new Date(at);
+  return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${clockText(d)}`;
+}
+
+function routineItemHtml(item) {
+  const enabled = item.enabled !== false;
+  const params = item.params && typeof item.params === 'object' ? item.params : {};
+  const detail = [
+    params.temperature !== undefined ? `${params.temperature}도` : '',
+    params.mode || '',
+    params.wind ? `바람 ${params.wind}` : '',
+  ].filter(Boolean).join(' · ');
+  const last = item.lastResult
+    ? `마지막 실행 ${routineWhenText(item.lastRunAt)} · ${item.lastResult.ok ? '성공' : '실패'}${item.lastResult.message ? ` (${esc(item.lastResult.message)})` : ''}`
+    : '아직 실행한 적 없어요';
+  return `
+  <li class="routine-item" data-id="${esc(item.id)}" data-enabled="${enabled}">
+    <div class="routine-main">
+      <strong class="routine-when">${esc(item.repeatText || item.time || '')}</strong>
+      <span class="routine-what">${esc(item.targetLabel || item.target)} · ${esc(item.actionLabel || item.action)}${detail ? ` (${esc(detail)})` : ''}</span>
+      <small class="routine-last">${last}</small>
+    </div>
+    <div class="routine-item-actions">
+      <button class="mini-btn" type="button" data-act="routine:toggle" data-id="${esc(item.id)}" aria-pressed="${enabled}">${enabled ? '일시정지' : '다시 켜기'}</button>
+      <button class="mini-btn routine-del" type="button" data-act="routine:delete" data-id="${esc(item.id)}">삭제</button>
+    </div>
+  </li>`;
+}
+
+function nextRoutineText(items) {
+  let best = null;
+  for (const item of items) {
+    if (item.enabled === false) continue;
+    const at = Date.parse(item.nextRunAt || '');
+    if (Number.isNaN(at)) continue;
+    if (best === null || at < best) best = at;
+  }
+  return best === null ? '없음' : routineWhenText(new Date(best).toISOString());
+}
+
+function renderRoutines() {
+  const items = Array.isArray(state.routines) ? state.routines : [];
+  const badge = $('#routines-badge');
+  if (badge) {
+    const active = items.filter((item) => item.enabled !== false).length;
+    badge.textContent = items.length ? `${active}/${items.length}개 켜짐` : '0개';
+    badge.dataset.state = !items.length ? 'off' : active ? 'ok' : 'warn';
+  }
+  const status = $('#routines-status');
+  if (status) {
+    if (state.backend === 'demo') status.textContent = '백엔드에 연결되면 예약이 실제로 실행돼요.';
+    else if (!items.length) status.textContent = '아직 예약이 없어요. 아래에서 첫 예약을 만들어 보세요.';
+    else status.textContent = `예약 ${items.length}개 · 다음 실행 ${nextRoutineText(items)}`;
+  }
+  const list = $('#routine-list');
+  if (!list) return;
+  if (!items.length) {
+    list.innerHTML = '<li class="routine-empty">아직 예약이 없어요.</li>';
+    return;
+  }
+  list.innerHTML = items.map(routineItemHtml).join('');
+}
+
+function applyRoutines(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (Array.isArray(payload.routines)) state.routines = payload.routines;
+  if (Array.isArray(payload.targets)) state.routineTargets = payload.targets;
+  renderRoutineDevices();
+  renderRoutines();
+}
+
+async function loadRoutines() {
+  if (state.backend !== 'live') {
+    renderRoutines();
+    return false;
+  }
+  try {
+    const res = await request('GET', CONFIG.endpoints.routines);
+    if (res.ok && res.data && res.data.ok) {
+      applyRoutines(res.data);
+      return true;
+    }
+  } catch (_) {
+    /* 서버가 아직 없으면 조용히 둔다. */
+  }
+  renderRoutines();
+  return false;
+}
+
+async function routineAdd() {
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 예약을 만들 수 있어요.', 'warn');
+    return;
+  }
+  const payload = routineFormPayload();
+  if (!payload) {
+    toast('예약할 기기와 동작을 먼저 골라 주세요.', 'warn');
+    return;
+  }
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(payload.time)) {
+    toast('시각을 골라 주세요.', 'warn');
+    return;
+  }
+  if (payload.params && payload.params.temperature !== undefined
+    && (payload.params.temperature < 16 || payload.params.temperature > 30)) {
+    toast('온도는 16~30도 사이로 정해 주세요.', 'warn');
+    return;
+  }
+  if (payload.type === 'weekdays' && (!Array.isArray(payload.days) || !payload.days.length)) {
+    toast('요일을 하나 이상 골라 주세요.', 'warn');
+    return;
+  }
+  if (payload.type === 'once' && !payload.date) {
+    toast('날짜를 골라 주세요.', 'warn');
+    return;
+  }
+  const res = await request('POST', CONFIG.endpoints.routines, payload);  if (!res.ok || !res.data || !res.data.ok) {
+    toast((res.data && res.data.message) || '예약을 만들지 못했어요.', 'warn');
+    return;
+  }
+  applyRoutines(res.data);
+  const nameInput = $('#routine-name');
+  if (nameInput) nameInput.value = '';
+  toast(res.data.message || '예약을 만들었어요.');
+}
+
+async function routineToggle(id) {
+  const item = (state.routines || []).find((routine) => routine.id === id);
+  if (!item) return;
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 예약을 바꿀 수 있어요.', 'warn');
+    return;
+  }
+  const res = await request('PATCH', `${CONFIG.endpoints.routines}/${encodeURIComponent(id)}`, { enabled: item.enabled === false });
+  if (!res.ok || !res.data || !res.data.ok) {
+    toast((res.data && res.data.message) || '예약을 바꾸지 못했어요.', 'warn');
+    return;
+  }
+  applyRoutines(res.data);
+  toast(res.data.message || '예약을 바꿨어요.');
+}
+
+async function routineDelete(id) {
+  const item = (state.routines || []).find((routine) => routine.id === id);
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 예약을 지울 수 있어요.', 'warn');
+    return;
+  }
+  const res = await request('DELETE', `${CONFIG.endpoints.routines}/${encodeURIComponent(id)}`);
+  if (!res.ok || !res.data || !res.data.ok) {
+    toast((res.data && res.data.message) || '예약을 지우지 못했어요.', 'warn');
+    return;
+  }
+  applyRoutines(res.data);
+  toast(item ? `'${item.name}' 예약을 지웠어요.` : '예약을 지웠어요.');
+}
+
 function loadTimetreeStatus() {
   if (state.backend !== 'live') {
     renderTimetree();
@@ -4766,6 +5092,7 @@ async function sendVoice(text) {
     if (body.devices && typeof body.devices === 'object') applyRemoteDevices(body.devices, ignore);
     if (body.agents && typeof body.agents === 'object') applyAgents(body.agents, ignore);
     if (Array.isArray(body.timers)) applyTimers({ timers: body.timers, alerts: body.timerAlerts });
+    if (Array.isArray(body.routines)) applyRoutines({ routines: body.routines });
     syncAll();
     if (pendingItems.length) markRelayPending(pendingItems);
 
@@ -5481,6 +5808,10 @@ function bindEvents() {
     syncTimetreePanes();
   });
 
+  $('#routine-device')?.addEventListener('change', () => renderRoutineActions());
+  $('#routine-action')?.addEventListener('change', () => syncRoutineForm());
+  $('#routine-repeat')?.addEventListener('change', () => syncRoutineForm());
+
   document.addEventListener('input', (event) => {
     const target = event && event.target ? event.target : null;
     if (target && ['timetree-cookie', 'timetree-ics-url', 'timetree-interval'].includes(target.id)) timetreeDirty = true;
@@ -5547,6 +5878,7 @@ async function boot() {
   await loadTimetreeStatus();
   await loadThinq();
   await loadThinqEnergy({ quiet: true });
+  await loadRoutines();
   await loadStandby();
   setStandbyBubble();
 
@@ -5577,6 +5909,10 @@ async function boot() {
   setInterval(() => {
     if (!document.hidden) loadThinqEnergy({ quiet: true });
   }, CONFIG.thinqEnergyPollMs);
+
+  setInterval(() => {
+    if (!document.hidden) loadRoutines();
+  }, CONFIG.routinePollMs);
 
   setTimeout(() => {
     if (state.backend === 'demo') {
@@ -5663,6 +5999,17 @@ window.HomeHub = {
   pendingKeyForCommand,
   applyAppDevices,
   appPower,
+  applyRoutines,
+  loadRoutines,
+  renderRoutines,
+  renderRoutineDevices,
+  renderRoutineActions,
+  syncRoutineForm,
+  routineFormPayload,
+  routineDayToggle,
+  routineAdd,
+  routineToggle,
+  routineDelete,
   get panel() { return state.panel; },
   get pendingRelayCount() { return relayPending.size; },
 };

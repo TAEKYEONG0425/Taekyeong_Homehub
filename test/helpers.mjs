@@ -65,6 +65,20 @@ export async function startTestServer({ env = {}, dataDir = null, fetchImpl = nu
       const body = await res.json().catch(() => null);
       return { status: res.status, body, headers: res.headers };
     },
+    async patch(pathname, payload, headers = {}) {
+      const res = await fetch(base + pathname, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(payload ?? {}),
+      });
+      const body = await res.json().catch(() => null);
+      return { status: res.status, body, headers: res.headers };
+    },
+    async delete(pathname, headers = {}) {
+      const res = await fetch(base + pathname, { method: 'DELETE', headers });
+      const body = await res.json().catch(() => null);
+      return { status: res.status, body, headers: res.headers };
+    },
   };
 }
 
