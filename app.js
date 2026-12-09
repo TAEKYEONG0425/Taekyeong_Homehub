@@ -2678,6 +2678,12 @@ function setStandbyTab(tab) {
   }
   const clockView = $('#standby-clock');
   const photoView = $('#standby-photo');
+  // 왼쪽 패널이 스크롤되므로, 탭을 바꾸면 그 보기의 처음부터 보여 준다.
+  const leftPanel = $('#standby-left');
+  if (leftPanel) {
+    if (typeof leftPanel.scrollTo === 'function') leftPanel.scrollTo({ top: 0, behavior: 'auto' });
+    else leftPanel.scrollTop = 0;
+  }
   if (clockView) {
     clockView.hidden = next !== 'clock';
     clockView.classList.toggle('is-active', next === 'clock');

@@ -237,6 +237,54 @@ test('대기 화면 — index.html·app.js·style.css에 필요한 조각이 있
   assert.ok(css.includes('prefers-reduced-motion'), '모션 줄이기 설정 대응이 없습니다.');
 });
 
+test('액자 모드 — 왼쪽 패널이 화면 높이 안에서 스크롤되고, 사진 틀이 화면을 다 먹지 않는다', () => {
+  const block = (selector) => {
+    const start = css.indexOf(`${selector} {`);
+    assert.ok(start >= 0, `style.css에 ${selector} 규칙이 없습니다.`);
+    return css.slice(start, css.indexOf('}', start));
+  };
+
+  // 패널이 화면 높이에 묶여야 그 안에서 스크롤이 생긴다(예전에는 내용만큼 늘어나 잘렸다).
+  const pane = block('.app[data-panel="standby"] .pane');
+  assert.match(pane, /height:\s*100dvh/);
+  assert.match(pane, /overflow:\s*hidden/);
+
+  const left = block('.standby-left');
+  assert.match(left, /overflow-y:\s*auto/);
+  assert.match(left, /-webkit-overflow-scrolling:\s*touch/);
+  assert.match(left, /min-height:\s*0/);
+
+  // 사진 틀은 뷰포트에 맞춰 높이를 묶는다 — 작은 화면에서 사진 혼자 화면을 다 먹지 않게.
+  const frame = block('.frame');
+  assert.match(frame, /height:\s*clamp\(/);
+  assert.match(frame, /max-height:\s*46/);
+
+  // 사진 관리 목록에 안쪽 스크롤이 다시 생기면 아래쪽 버튼까지 내려갈 수 없다.
+  const manage = block('.frame-manage');
+  assert.ok(!manage.includes('max-height'), '사진 관리 목록이 다시 안쪽에서 잘립니다.');
+  assert.ok(!manage.includes('overflow-y'), '사진 관리 목록에 안쪽 스크롤이 다시 생겼습니다.');
+});
+
+// 탭을 바꾸면 그 보기의 처음부터 보여 준다 — 패널이 스크롤되면서 스크롤 위치가 남을 수 있다.
+test('액자 모드 — 탭을 바꾸면 왼쪽 패널이 맨 위로 돌아간다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  const HH = sandbox.HomeHub;
+  const left = byId.get('standby-left');
+  let scrolled = 0;
+  left.scrollTo = (options) => { scrolled = options && typeof options.top === 'number' ? options.top : 0; };
+  left.scrollTop = 240;
+
+  HH.setStandbyTab('photo');
+  assert.equal(scrolled, 0);
+  assert.equal(HH.state.standbyTab, 'photo');
+
+  // scrollTo가 없는 브라우저에서는 scrollTop을 직접 되돌린다.
+  delete left.scrollTo;
+  left.scrollTop = 240;
+  HH.setStandbyTab('clock');
+  assert.equal(left.scrollTop, 0);
+});
+
 test('대기 화면 — 날씨 위젯은 기온·최저/최고·미세먼지를 보여 주고, 값이 없으면 숨는다', async () => {
   const { sandbox, byId } = createHarness(html);
   const HH = sandbox.HomeHub;
