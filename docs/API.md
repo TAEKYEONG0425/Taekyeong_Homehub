@@ -329,6 +329,9 @@
 | 타이머 상태 알려줘 / 수유 언제 했어 | `timer` status |
 | 오늘 날씨 어때 | `system` weather |
 | 노르에 다녀왔어 알려줘 | `norr` post |
+| 내일 병원 일정 추가해줘 / 모레 회의 일정 등록 / 12월 25일 성탄절 일정 넣어줘 | `schedule` add (타임트리에 종일 일정) |
+
+- 일정은 `일정`·`스케줄`·`캘린더`·`달력` 같은 말과 `추가`·`등록`·`넣어`·`잡아` 같은 동사를 **둘 다** 말했을 때만 받습니다(`"오늘 일정 알려줘"`·`"일정 지워줘"`는 일정 추가가 아닙니다). 날짜는 `오늘·내일·모레·글피·N일 뒤·M월 D일·D일·(다음 주) X요일`을 알아듣고, `"오후 3시"` 같은 시각은 일정 이름에서 빼고 **종일**로 넣습니다.
 
 ## 7. 몬치치
 
@@ -468,13 +471,14 @@
 | 메서드·경로 | 본문 | 설명 |
 | --- | --- | --- |
 | `GET /api/schedule?date=YYYY-MM-DD` | – | 그 날 일정(없으면 오늘) `{ ok, date, events }` |
-| `POST /api/schedule` | `{ title, date?, time?: "HH:MM", note?, icon? }` | 추가. `date`를 비우면 오늘 |
+| `POST /api/schedule` | `{ title, date?, time?: "HH:MM", note?, icon? }` | 추가. `date`를 비우면 오늘. 타임트리 세션 연동 중이면 **타임트리에 종일 일정으로도 올림** |
 | `POST /api/schedule/:id` | `{ title?, date?, time?, note?, icon? }` | 수정 |
 | `POST /api/schedule/:id/delete` | – | 삭제 |
 
 - 시각이 있는 일정이 먼저, `HH:MM` 오름차순. 시각이 없으면 '종일'로 표시합니다.
 - 여러 날 일정(`endDate`)은 그 기간의 어느 날 조회에도 들어갑니다.
 - 저장할 때 `source`가 붙습니다. 손으로 넣으면 `manual`, 타임트리에서 동기화하면 `timetree`(+`externalId`·`sourceRef`·`allDay`·`endDate`·`endTime`)입니다. 타임트리 일정은 홈허브에서 수정·삭제하면 `409 timetree_readonly`로 안내합니다(타임트리 앱에서 고칩니다).
+- **타임트리로도 씁니다(11절).** 타임트리 로그인 쿠키 연동(`mode: "session"`)이 켜져 있으면 `POST /api/schedule`과 음성 일정이 타임트리에도 **종일 일정**으로 올라갑니다. 올라간 일정은 `source: "timetree"`로 바뀌므로 화면에 `TimeTree` 배지가 붙고, 홈허브에서는 고치거나 지울 수 없습니다(타임트리 앱에서 고칩니다 — 다음 동기화가 그대로 반영). 올리지 못하면 손일정(`manual`) 그대로 두고 `warning`으로 사유만 알립니다.
 - 180일이 지난 일정은 저장할 때 정리하고, 최대 200개를 유지합니다.
 
 ### 디지털 액자 사진
@@ -505,7 +509,7 @@
 
 | 방식 | 무엇을 읽나 | 세션이 만료되면 |
 | --- | --- | --- |
-| `session` | 타임트리 웹 로그인 쿠키(`_session_id`)로 `GET /api/v1/calendars`, `GET /api/v1/calendar/{id}/events/sync` 호출 | 화면에 `재연결 필요`만 표시(캐시 유지) |
+| `session` | 타임트리 웹 로그인 쿠키(`_session_id`)로 `GET /api/v1/calendars`, `GET /api/v1/calendar/{id}/events/sync` 호출 · 홈허브 일정을 `POST /api/v1/calendar/{id}/event`로 **종일 일정 생성** | 화면에 `재연결 필요`만 표시(캐시 유지) |
 | `ics` | ICS(.ics) 구독 주소 또는 올린 `.ics` 파일 | 없음(주소가 바뀌면 새로 넣기) |
 | `off` | 사용 안 함(기본) | – |
 
@@ -521,6 +525,18 @@
 - 범위는 오늘 -7일 ~ +120일이고, 종일·여러 날(`endDate`)·반복(ICS `RRULE`의 DAILY/WEEKLY/MONTHLY/YEARLY, `COUNT`·`UNTIL`·`BYDAY`·`EXDATE`)을 읽습니다. 타임트리 웹 API가 주는 반복 일정 인스턴스는 그대로 받습니다.
 - 자동 동기화는 기본 **15분** 간격(`setInterval().unref()`)이며, 서버를 켤 때 한 번 시도합니다(`TIMETREE_SYNC_ON_START=0`으로 끌 수 있음).
 
+### 홈허브 → 타임트리 쓰기 (종일 일정)
+
+홈허브에서 **말로** 일정을 등록하거나 `+ 추가`로 적으면(`POST /api/schedule`, `/api/voice`의 `schedule`) 타임트리에도 그 일정을 올립니다. 시간대는 넣지 않고 **항상 종일(all-day)** 입니다.
+
+- 쓰기 요청: `POST /api/v1/calendar/{calendarId}/event` (단수 `event`). 타임트리 웹이 쓰는 그대로입니다.
+- 본문: `all_day: true`, `start_at = end_at = 그 날 UTC 자정(ms)`(예: 2026-12-10 → `1796860800000`), `start_timezone`·`end_timezone: "UTC"`, `category: 1`, `type: 0`, `label_id`(대상 달력의 첫 라벨), `attendees: [내 사용자 id]`, `recurrences: []`, `alerts: []`, `attachment: { virtual_user_attendees: [] }`, `note`.
+- `attendees`는 `GET /api/v1/user`의 내 id이고, `x-csrf-token`은 `GET /calendars/{id}/events/new`의 `<meta name="csrf-token">` 값입니다(10분 캐시, `422`면 새로 받아 한 번 더).
+- **대상 달력**: 설정 `writeCalendar`(제어판 「일정을 올릴 달력」) → 없으면 읽기로 고른 달력 중 **첫 번째**. 태경 님 설정에서는 1번 규리 님과 공유하는 달력(`98714789`, `purpose: lover`)입니다.
+- 따로 `syncNow`를 돌리지 않고도 올린 일정을 받은 응답으로 **그 캘린더의 한 건만** 바로 반영합니다(`upsertTimetreeEvent`). 전체 동기화가 원본을 다시 받아 와도 같은 `externalId`라 중복이 생기지 않습니다.
+- 실패했을 때: 홈허브 손일정은 그대로 남기고 응답에 `warning`을 싣습니다(`401/403`이면 `needsReconnect: true`). 연동이 꺼져 있으면 타임트리는 부르지 않습니다.
+- 올린 일정은 `source: "timetree"`가 되므로 홈허브에서 고치거나 지울 수 없습니다(`409 timetree_readonly`). 타임트리 앱에서 고치면 다음 동기화(15분)가 반영합니다.
+
 ### `GET /api/timetree/status`
 
 ```json
@@ -535,6 +551,7 @@
   "ics": { "kind": "url", "configured": false, "urlMasked": null, "savedAt": null },
   "calendars": [{ "id": "123456789", "name": "우리 가족", "selected": true }],
   "selectedCalendars": ["123456789"],
+  "write": { "ready": true, "auto": true, "calendarId": "123456789", "calendarName": "우리 가족" },
   "lastSyncAt": "2026-12-10T00:30:00.000Z",
   "lastSyncText": "12월 10일 09:30",
   "lastAttemptAt": "2026-12-10T00:30:00.000Z",
@@ -546,6 +563,7 @@
 ```
 
 - `label`: `연동됨` / `재연결 필요`(세션 401·403) / `연결 문제`(최근 오류) / `동기화 전` / `연동 안 함`.
+- `write`: 홈허브에서 만든 일정을 올릴 수 있는지(`ready`), 자동 선택인지(`auto`), 올릴 달력(`calendarId`·`calendarName`)입니다.
 - `count`는 캐시해 둔 타임트리 일정 수, `next`는 다가오는 일정 3개(D-day 후보)입니다.
 - `GET /api/status`와 `GET /api/standby`에도 같은 요약(`timetree`)이 실립니다.
 
@@ -567,13 +585,14 @@
 | `mode` | `session` · `ics` · `off` |
 | `intervalMinutes` | 5~720, 기본 15 |
 | `calendars` | 읽을 캘린더 id 배열(최대 20). 비우면 전체 |
+| `writeCalendar` | 홈허브에서 만든 일정을 올릴 달력 id. 빈 문자열이면 고른 달력 중 첫 번째(1번 공유 달력) |
 | `sessionCookie` (또는 `session`, `sessionId`) | `_session_id=...` 형태 그대로. 저장만 하고 응답에는 싣지 않음. `clearSession: true`로 지움 |
 | `icsUrl` | http(s) ICS 주소. 안쪽 주소(루프백·사설·링크로컬)는 400. 응답에는 `ics.urlMasked`로만 표시 |
 | `icsText` | `.ics` 파일 내용(200KB까지). 보내면 `data/timetree-upload.ics`에 저장하고 `icsSource: "upload"`로 바꿈 |
 | `syncNow` | `true`면 저장 직후 한 번 동기화 |
 
 - 응답: `{ ok, message, warning, timetree, calendars, sync, removedEvents, date, events }`. `events`는 오늘 일정입니다.
-- 잘못된 값은 `400 { ok:false, code, message }` (`invalid_mode` · `invalid_interval` · `invalid_ics_url` · `blocked_ics_url` · `ics_missing` · `invalid_calendars` · `invalid_session` · `invalid_ics`).
+- 잘못된 값은 `400 { ok:false, code, message }` (`invalid_mode` · `invalid_interval` · `invalid_ics_url` · `blocked_ics_url` · `ics_missing` · `invalid_calendars` · `invalid_session` · `invalid_ics` · `invalid_write_calendar` · `unknown_write_calendar`).
 - 세션을 저장하면 캘린더 목록을 바로 읽어 `calendars`에 채웁니다(읽기 실패 시 `warning`).
 
 ### `POST /api/timetree/sync` — 별칭 `POST /api/schedule/sync`
