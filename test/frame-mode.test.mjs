@@ -1,0 +1,312 @@
+/**
+ * 사진 액자 모드 개편 · 몬치치 시간대/날씨 포즈 검사.
+ * - 사진 액자를 고르면 사진이 화면을 다 쓰고, 관리 버튼은 제어판 안에만 있는지
+ * - 사진 올리기·모드 전환·파일 input 터치가 제어판으로 튀지 않도록 한 가드가 있는지
+ * - 사진 자체를 터치하면 제어판으로 들어가는지
+ * - 하단 바의 시계·오늘 일정 1~2줄·활성 알림
+ * - 시간대(서울) + 날씨(비/눈·추위) + 일정에 따른 몬치치 포즈와 추천 멘트
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHarness, startTestServer } from './helpers.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
+const html = read('index.html');
+const appjs = read('app.js');
+const css = read('style.css');
+
+const MIN = 60 * 1000;
+
+/** 기기 시간대와 무관하게 '서울 hh:mm'을 만든다. */
+function seoulAt(hour, minute = 0, dayOffset = 0) {
+  const d = new Date(Date.now() + dayOffset * 86400000);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), hour - 9, minute);
+}
+
+function dayKey(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+const POSES = ['water', 'read', 'lunch', 'workout', 'dinner', 'relax', 'sleep', 'cold', 'rain'];
+
+/* ------------------------------------------------------------ 화면 구조 */
+
+test('사진 액자 모드 — 사진이 화면을 다 쓰고 관리 버튼은 제어판 안에 있다', () => {
+  const photoView = html.slice(html.indexOf('id="standby-photo"'), html.indexOf('<!-- ------------------------------------------------------------ 제어판 -->'));
+  assert.ok(photoView.length > 0, '사진 액자 보기가 없습니다.');
+  // 액자 화면에는 사진·하단 바만 — 사진 올리기/관리 행은 없다.
+  assert.ok(!photoView.includes('id="frame-add"'), '액자 화면에 사진 올리기 버튼이 남아 있습니다.');
+  assert.ok(!photoView.includes('id="frame-manage"'), '액자 화면에 사진 관리 목록이 남아 있습니다.');
+  assert.ok(!photoView.includes('frame-actions'), '액자 화면에 관리 버튼 줄이 남아 있습니다.');
+  // 하단 바: 시계·일정·알림·모드 전환
+  for (const id of ['frame-footer', 'frame-clock', 'frame-date', 'frame-agenda', 'frame-alerts', 'frame-mode-switch']) {
+    assert.ok(photoView.includes(`id="${id}"`), `액자 하단 바에 #${id}가 없습니다.`);
+  }
+  assert.ok(/id="frame-mode-switch"[^>]*data-act="standby:tab"[^>]*data-tab="clock"/.test(photoView), '모드 전환 버튼이 일정 모드로 연결되지 않았습니다.');
+
+  // 사진 자체를 터치하면 제어판으로 (하단 바·화살표는 각자 data-act를 가진다)
+  assert.ok(/id="frame-open"[^>]*data-act="frame:open-control"/.test(photoView), '사진 터치가 제어판으로 연결되지 않았습니다.');
+  assert.ok(css.includes('.frame-open'), '사진 위 제어판 열기 버튼 스타일이 없습니다.');
+  assert.ok(/id="frame-prev"[^>]*data-act="frame:prev"/.test(photoView), '이전 사진 버튼이 없습니다.');
+  assert.ok(/id="frame-next"[^>]*data-act="frame:next"/.test(photoView), '다음 사진 버튼이 없습니다.');
+
+  // 관리 도구는 제어판의 '액자 사진' 섹션 안에 있다.
+  const control = html.slice(html.indexOf('id="frame-control"'), html.indexOf('id="sec-agent-title"'));
+  for (const id of ['frame-add', 'frame-interval', 'frame-list', 'frame-list-empty', 'frame-view-btn']) {
+    assert.ok(control.includes(`id="${id}"`), `제어판 액자 사진 섹션에 #${id}가 없습니다.`);
+  }
+});
+
+test('사진 액자 모드 — 터치 전파 가드가 살아 있다(제어판으로 튀지 않게)', () => {
+  // 파일 input의 click()이 #standby-left까지 올라가 제어판을 열던 문제
+  assert.ok(appjs.includes("$('#frame-file')?.addEventListener('click'"), '파일 input click 전파 차단이 없습니다.');
+  const guard = appjs.slice(appjs.indexOf("$('#standby-left')?.addEventListener('click'"));
+  const guardBody = guard.slice(0, guard.indexOf('});'));
+  assert.match(guardBody, /closest\('\[data-act\], \[data-no-control\], button, a, input, label, select, textarea, option'\)/, '조작 요소 가드가 없습니다.');
+  assert.match(guardBody, /closest\('\.frame-footer'\)/, '하단 바 가드가 없습니다.');
+  assert.match(guardBody, /state\.standbyTab === 'photo'/, '사진 모드 빈 곳 가드가 없습니다.');
+  // 모드 전환·이전/다음은 data-act로 처리되어 handleAction에서 끝난다(제어판으로 가지 않는다).
+  for (const act of ['standby:tab', 'frame:prev', 'frame:next', 'frame:add']) {
+    assert.ok(appjs.includes(`case '${act}':`), `handleAction에 '${act}' 분기가 없습니다.`);
+  }
+});
+
+test('사진 액자 모드 — 전체 화면 규칙과 하단 바 스타일이 있다', () => {
+  for (const needle of ['body.frame-photo .app[data-panel="standby"] .shell', 'body.frame-photo .standby-tabs', '.frame-footer', '.frame-clock', '.frame-agenda', '.frame-alert', '.frame-mode']) {
+    assert.ok(css.includes(needle), `style.css에 ${needle} 규칙이 없습니다.`);
+  }
+  const photoShell = css.slice(css.indexOf('body.frame-photo .app[data-panel="standby"] .shell'), css.indexOf('}', css.indexOf('body.frame-photo .app[data-panel="standby"] .shell')));
+  assert.match(photoShell, /grid-template-columns:\s*minmax\(0, 1fr\)/, '사진 모드에서 몬치치 자리를 내주지 않습니다.');
+});
+
+/* -------------------------------------------------------------- 동작 */
+
+test('사진 액자 모드 — 탭을 고르면 전체 화면 표시가 켜지고 돌아오면 꺼진다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const HH = sandbox.HomeHub;
+  const body = sandbox.document.body;
+
+  HH.setStandbyTab('photo');
+  assert.equal(HH.state.standbyTab, 'photo');
+  assert.equal(byId.get('app').dataset.standbyTab, 'photo');
+  assert.equal(body.classList.contains('frame-photo'), true, 'body.frame-photo가 켜지지 않았습니다.');
+
+  HH.setStandbyTab('clock');
+  assert.equal(byId.get('app').dataset.standbyTab, 'clock');
+  assert.equal(body.classList.contains('frame-photo'), false, '일정 모드로 돌아왔는데 frame-photo가 남아 있습니다.');
+
+  // 제어판으로 가면 사진 모드 표시는 꺼진다(대기 화면이 아니므로).
+  HH.setStandbyTab('photo');
+  HH.setPanel('control');
+  assert.equal(body.classList.contains('frame-photo'), false);
+  HH.setPanel('standby');
+  assert.equal(body.classList.contains('frame-photo'), true);
+});
+
+test('사진 액자 모드 — 하단 바에 오늘 일정 1~2줄과 활성 알림만 보여 준다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const HH = sandbox.HomeHub;
+
+  HH.applyStandby({
+    date: dayKey(0),
+    dday: [],
+    schedule: {
+      date: dayKey(0),
+      events: [
+        { id: 'e1', title: '디지털 리뷰 미팅', date: dayKey(0), time: '09:00' },
+        { id: 'e2', title: '저녁 약속', date: dayKey(0), time: '19:00' },
+        { id: 'e3', title: '병원', date: dayKey(0), time: '15:00' },
+      ],
+    },
+    photos: [],
+  });
+
+  const agenda = byId.get('frame-agenda').innerHTML;
+  assert.ok(agenda.includes('09:00') && agenda.includes('디지털 리뷰 미팅'), agenda);
+  assert.ok(agenda.includes('15:00') && agenda.includes('병원'), agenda);
+  assert.ok(!agenda.includes('저녁 약속'), '일정은 두 줄까지만 보여야 합니다.');
+  assert.ok(agenda.includes('외 1개'), '남은 일정 수를 알려 주지 않습니다.');
+
+  // 일정이 없으면 조용한 안내 한 줄
+  HH.applyStandby({ date: dayKey(0), dday: [], schedule: { date: dayKey(0), events: [] }, photos: [] });
+  assert.match(byId.get('frame-agenda').innerHTML, /일정이 없어요/);
+
+  // 활성 알림 — 챙길 타이머가 있으면 알약으로
+  const now = Date.now();
+  HH.state.timers.feeding.lastRecordedAt = new Date(now - 185 * MIN).toISOString();
+  HH.state.timers.feeding.nextDueAt = new Date(now - 5 * MIN).toISOString();
+  HH.state.timerAlerts = HH.localAlerts(now);
+  HH.renderStandby(now);
+  const alerts = byId.get('frame-alerts').innerHTML;
+  assert.ok(alerts.includes('수유'), alerts);
+  assert.ok(alerts.includes('지남'), alerts);
+  assert.equal(byId.get('frame-alerts').hidden, false);
+  assert.ok(alerts.includes('data-act="panel:control"'), '알림을 누르면 제어판으로 가야 합니다.');
+
+  // 알림이 없으면 자리를 차지하지 않는다.
+  HH.state.timers.feeding.nextDueAt = new Date(now + 120 * MIN).toISOString();
+  HH.state.timerAlerts = [];
+  HH.renderStandby(now);
+  assert.equal(byId.get('frame-alerts').hidden, true);
+});
+
+test('사진 액자 모드 — 하단 시계는 서울 기준으로 흐른다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  const HH = sandbox.HomeHub;
+  HH.renderStandby(seoulAt(7, 5));
+  assert.equal(byId.get('frame-clock').textContent, '07:05');
+  assert.match(byId.get('frame-date').textContent, /월 .*일 .*요일/);
+});
+
+test('사진 액자 모드 — 제어판의 액자 사진 섹션에서 액자로 돌아온다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const HH = sandbox.HomeHub;
+
+  HH.setPanel('control');
+  HH.openFrameView();
+  assert.equal(HH.panel, 'standby');
+  assert.equal(HH.state.standbyTab, 'photo');
+  assert.equal(byId.get('standby-photo').hidden, false);
+  assert.equal(sandbox.document.body.classList.contains('frame-photo'), true);
+});
+
+/* ------------------------------------------------ 몬치치 시간대·날씨 포즈 */
+
+test('몬치치 포즈 — 시간대별로 9장이 제자리에 있다', async () => {
+  const { sandbox } = createHarness(html);
+  const HH = sandbox.HomeHub;
+
+  const cases = [
+    [6, 'water'], [9, 'water'],
+    [10, 'read'], [11, 'read'], [14, 'read'], [15, 'read'],
+    [12, 'lunch'], [13, 'lunch'],
+    [16, 'workout'], [17, 'workout'],
+    [18, 'dinner'], [19, 'dinner'],
+    [20, 'relax'], [22, 'relax'],
+    [23, 'sleep'], [2, 'sleep'], [5, 'sleep'],
+  ];
+  for (const [hour, pose] of cases) {
+    assert.equal(HH.poseIdForHour(hour), pose, `${hour}시 포즈`);
+  }
+
+  // 날씨를 모르면 시간대 포즈만 본다.
+  HH.state.weather = { temp: null, cond: '맑음', icon: 'clear' };
+  assert.equal(HH.monchPoseFor(seoulAt(7)).id, 'water');
+  assert.equal(HH.monchPoseFor(seoulAt(20)).id, 'relax');
+});
+
+test('몬치치 포즈 — 비·눈이면 우산, 추우면 잠바(아침·외출), 그 밖에는 시간대', async () => {
+  const { sandbox } = createHarness(html);
+  const HH = sandbox.HomeHub;
+
+  HH.state.weather = { temp: 20, cond: '비', icon: 'rain' };
+  assert.equal(HH.monchPoseFor(seoulAt(13)).id, 'rain');
+  assert.match(HH.monchPoseFor(seoulAt(13)).advice, /우산 챙겨서 나가세요/);
+
+  HH.state.weather = { temp: 20, cond: '많은 눈', icon: 'snow' };
+  assert.equal(HH.monchPoseFor(seoulAt(13)).id, 'rain');
+
+  HH.state.weather = { temp: 4, cond: '맑음', icon: 'clear' };
+  // 아침 06~11시는 추위 포즈
+  assert.equal(HH.monchPoseFor(seoulAt(7)).id, 'cold');
+  assert.match(HH.monchPoseFor(seoulAt(7)).advice, /따뜻한 잠바/);
+  // 한낮에는 시간대 포즈
+  assert.equal(HH.monchPoseFor(seoulAt(13)).id, 'lunch');
+  // 영하 권이면 언제든
+  HH.state.weather = { temp: 2, cond: '맑음', icon: 'clear' };
+  assert.equal(HH.monchPoseFor(seoulAt(13)).id, 'cold');
+
+  // 10도 이하 + 두 시간 안 외출 일정 = 잠바
+  HH.state.weather = { temp: 8, cond: '맑음', icon: 'clear' };
+  HH.applyStandby({
+    date: dayKey(0),
+    dday: [],
+    schedule: { date: dayKey(0), events: [{ id: 'e1', title: '유치원', date: dayKey(0), time: '15:00' }] },
+    photos: [],
+  });
+  const outing = HH.monchPoseFor(seoulAt(14, 10));
+  assert.equal(outing.id, 'cold', '외출 일정이 있는 추운 날은 잠바 포즈여야 합니다.');
+  assert.equal(outing.src, 'assets/poses/monchhichi-cold.png');
+
+  // 먼 일정은 잠바를 앞당기지 않는다.
+  HH.applyStandby({
+    date: dayKey(0),
+    dday: [],
+    schedule: { date: dayKey(0), events: [{ id: 'e2', title: '저녁 약속', date: dayKey(0), time: '19:00' }] },
+    photos: [],
+  });
+  assert.equal(HH.monchPoseFor(seoulAt(14, 10)).id, 'read');
+
+  // 11도 이상이면 잠바가 아니다.
+  HH.state.weather = { temp: 12, cond: '맑음', icon: 'clear' };
+  assert.equal(HH.monchPoseFor(seoulAt(7)).id, 'water');
+});
+
+test('몬치치 포즈 — 화면 이미지와 추천 멘트가 바뀐다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const HH = sandbox.HomeHub;
+
+  HH.state.weather = { temp: 20, cond: '맑음', icon: 'clear' };
+  HH.applyStandby({ date: dayKey(0), dday: [], schedule: { date: dayKey(0), events: [] }, photos: [] });
+  const pose = HH.applyMascotPose(seoulAt(12, 30));
+  assert.equal(pose.id, 'lunch');
+  assert.equal(byId.get('mascot-img').getAttribute('src'), 'assets/poses/monchhichi-lunch.png');
+  assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'lunch');
+  assert.match(byId.get('mascot-img').alt || '', /점심/);
+
+  // 잠바 포즈는 말풍선에서도 옷을 챙기라고 한다.
+  HH.state.weather = { temp: 3, cond: '맑음', icon: 'clear' };
+  HH.setPanel('standby');
+  HH.renderStandby(seoulAt(7, 30));
+  assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'cold');
+  assert.match(byId.get('bubble-text').textContent, /잠바/);
+
+  // 세탁이 끝났으면 빨래를 먼저 알려 준다.
+  HH.state.washer.status = 'done';
+  HH.setStandbyBubble();
+  assert.match(byId.get('bubble-text').textContent, /빨래/);
+  HH.state.washer.status = 'idle';
+});
+
+test('몬치치 포즈 — 톡 치면 기본 포즈로 반응한다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const HH = sandbox.HomeHub;
+  HH.state.weather = { temp: 20, cond: '맑음', icon: 'clear' };
+  HH.applyMascotPose(seoulAt(12));
+  assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'lunch');
+
+  HH.mascotBoop();
+  assert.equal(byId.get('mascot-img').getAttribute('src'), 'assets/monchhichi-cutout.png');
+  assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'base');
+});
+
+test('몬치치 포즈 — 9장이 assets/poses에 있고 서버가 내보낸다', async (t) => {
+  for (const pose of POSES) {
+    const file = path.join(root, 'assets', 'poses', `monchhichi-${pose}.png`);
+    assert.ok(fs.existsSync(file), `assets/poses/monchhichi-${pose}.png가 없습니다.`);
+    assert.ok(fs.statSync(file).size > 10 * 1024, `${pose} 이미지가 비어 있습니다.`);
+  }
+  // 원본 폴백은 그대로 둔다.
+  assert.ok(fs.existsSync(path.join(root, 'assets', 'monchhichi.png')), '기본 폴백 이미지가 사라졌습니다.');
+
+  const server = await startTestServer();
+  t.after(() => server.close());
+  for (const pose of ['water', 'cold', 'rain']) {
+    const res = await fetch(`${server.base}/assets/poses/monchhichi-${pose}.png`);
+    assert.equal(res.status, 200, `/assets/poses/monchhichi-${pose}.png가 200이 아닙니다.`);
+    assert.equal(res.headers.get('content-type'), 'image/png');
+  }
+  // assets 밖으로 나가는 요청은 막힌다.
+  const escape = await fetch(`${server.base}/assets/../lib/app.mjs`);
+  assert.notEqual(escape.status, 200);
+});

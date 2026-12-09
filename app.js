@@ -220,7 +220,8 @@ const state = {
   haConfigured: true,
   slideshowSec: 12,
   frameIndex: 0,
-  frameManageOpen: false,
+  /** 지금 보여 주는 몬치치 포즈 id(base·water·read·…). */
+  mascotPose: 'base',
   standbyLoadedAt: 0,
   agents: {
     homebrain: { online: true, last: null },
@@ -1320,7 +1321,8 @@ async function handleAction(act, el) {
     case 'frame:add': return pickFrameFile();
     case 'frame:prev': return stepFrame(-1);
     case 'frame:next': return stepFrame(1);
-    case 'frame:manage': return toggleFrameManage();
+    case 'frame:open-control': return setPanel('control');
+    case 'frame:view': return openFrameView();
     case 'photo:visible': return setPhotoVisible(el.dataset.id, el.dataset.visible !== 'true');
     case 'photo:delete': return removePhoto(el.dataset.id);
     case 'timetree:save': return saveTimetreeSettings();
@@ -2369,8 +2371,14 @@ function updateStandbyClock(now = new Date()) {
   if (hm) hm.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
   const sec = $('#standby-clock-sec');
   if (sec) sec.textContent = pad2(now.getSeconds());
+  const dateText = `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEKDAY_FULL[now.getDay()]}`;
   const date = $('#standby-date');
-  if (date) date.textContent = `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEKDAY_FULL[now.getDay()]}`;
+  if (date) date.textContent = dateText;
+  // 사진 액자 하단 바의 시계 — 사진 아래에서 작게 지금 시각만 보여 준다.
+  const frameClock = $('#frame-clock');
+  if (frameClock) frameClock.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  const frameDate = $('#frame-date');
+  if (frameDate) frameDate.textContent = dateText;
 }
 
 /**
@@ -2406,6 +2414,8 @@ function renderStandbyWeather() {
     extra.textContent = parts.join(' · ') || '날씨를 불러오는 중';
   }
   if (icon) icon.innerHTML = weatherIconFor(w.cond, w.icon);
+  // 날씨가 바뀌면 몬치치도 우산·잠바로 갈아입는다.
+  applyMascotPose();
 }
 
 function renderDday(now = Date.now()) {
@@ -2613,13 +2623,75 @@ function renderFrame() {
       ? photos.map((item, index) => `<span class="frame-dot${item === photo ? ' is-active' : ''}"></span>`).join('')
       : '';
   }
+  // 사진이 한 장뿐이면 좌우 화살표는 자리를 비워 준다.
+  const prev = $('#frame-prev');
+  const next = $('#frame-next');
+  if (prev) prev.hidden = photos.length < 2;
+  if (next) next.hidden = photos.length < 2;
+}
+
+/**
+ * 사진 아래 한 줄 바에 올릴 활성 알림 — 챙길 때가 된 타이머가 먼저, 그다음 돌아가는 타이머.
+ * 알림이 없으면 빈 배열이라 바가 자리를 차지하지 않는다.
+ */
+function frameAlerts(now = Date.now()) {
+  const alerts = Array.isArray(state.timerAlerts) ? state.timerAlerts : [];
+  const chips = alerts.slice(0, 2).map((alert) => {
+    const level = alert.level || '';
+    const minutes = Math.abs(Number(alert.minutes) || 0);
+    const when = level === 'overdue' ? `${Math.max(1, minutes)}분 지남` : level === 'due' ? '지금' : `${Math.max(1, minutes)}분 뒤`;
+    return { icon: alert.icon || '', label: alert.short || alert.label || '', when, level };
+  });
+  const alerted = new Set(alerts.map((alert) => alert.id));
+  for (const badge of standbyTimerBadges(now)) {
+    if (chips.length >= 3) break;
+    if (!badge.running || alerted.has(badge.id)) continue;
+    const main = String(badge.main || '').replace(/^방금째$/, '방금 시작');
+    chips.push({ icon: badge.icon || '', label: badge.short || '', when: main, level: badge.level || '' });
+  }
+  return chips;
+}
+
+/**
+ * 사진 액자 하단 바 — 시계 옆에 오늘 일정 1~2줄과 활성 알림만 짧게.
+ * 1초마다 불려도 내용이 같으면 DOM을 다시 그리지 않는다(사진 위에서 깜박임 방지).
+ */
+function renderFrameBrief(now = Date.now()) {
+  const agenda = $('#frame-agenda');
+  if (agenda) {
+    const events = todayEvents(now);
+    const shown = events.slice(0, 2);
+    const rest = events.length - shown.length;
+    const rows = shown.length
+      ? shown.map((event) => `<li class="frame-agenda-item"><span class="frame-agenda-time">${event.time ? esc(event.time) : '종일'}</span><span class="frame-agenda-title">${esc(event.title)}</span></li>`).join('')
+      : '<li class="frame-agenda-item frame-agenda-empty">오늘은 일정이 없어요</li>';
+    // 남은 일정은 세 번째 줄을 만들지 않고 마지막 줄 끝에 '외 N개'로 붙인다(최대 1~2줄 유지).
+    const withMore = rest > 0
+      ? rows.replace(/<\/li>$/, `<span class="frame-agenda-more">외 ${rest}개</span></li>`)
+      : rows;
+    const signature = withMore;
+    if (agenda.dataset.signature !== signature) {
+      agenda.dataset.signature = signature;
+      agenda.innerHTML = withMore;
+    }
+  }
+
+  const wrap = $('#frame-alerts');
+  if (wrap) {
+    const chips = frameAlerts(now);
+    const signature = chips.map((chip) => `${chip.icon}${chip.label}${chip.when}${chip.level}`).join('|');
+    if (wrap.dataset.signature !== signature) {
+      wrap.dataset.signature = signature;
+      wrap.innerHTML = chips.map((chip) => `<button class="frame-alert" type="button" data-act="panel:control" data-level="${esc(chip.level)}">`
+        + `<span class="frame-alert-icon" aria-hidden="true">${esc(chip.icon)}</span>`
+        + `<span class="frame-alert-label">${esc(chip.label)}</span>`
+        + `<strong class="frame-alert-when">${esc(chip.when)}</strong></button>`).join('');
+      wrap.hidden = chips.length === 0;
+    }
+  }
 }
 
 function renderFrameManage() {
-  const wrap = $('#frame-manage');
-  if (wrap) wrap.hidden = !state.frameManageOpen;
-  const toggle = $('#frame-manage-toggle');
-  if (toggle) toggle.setAttribute('aria-expanded', String(Boolean(state.frameManageOpen)));
   const list = $('#frame-list');
   if (!list) return;
   const photos = Array.isArray(state.photos) ? state.photos : [];
@@ -2703,14 +2775,31 @@ function stepFrame(direction) {
   return undefined;
 }
 
-function toggleFrameManage() {
-  state.frameManageOpen = !state.frameManageOpen;
-  renderFrameManage();
+
+/** 액자 사진을 바로 띄운다(제어판의 ‘액자로 보기’). */
+function openFrameView() {
+  state.standbyTab = 'photo';
+  setPanel('standby');
+  setStandbyTab('photo');
+  return undefined;
+}
+
+/**
+ * 사진 액자 모드는 화면 전체를 사진에 내준다 — 왼쪽 패널 폭 제한과 몬치치 자리를
+ * 풀어야 사진이 액자답게 커진다. 지금 보기 상태를 #app·body에 표시해 CSS가 따라간다.
+ */
+function syncFrameMode() {
+  const app = $('#app');
+  if (app && app.dataset) app.dataset.standbyTab = state.standbyTab;
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle('frame-photo', state.panel === 'standby' && state.standbyTab === 'photo');
+  }
 }
 
 function setStandbyTab(tab) {
   const next = tab === 'photo' ? 'photo' : 'clock';
   state.standbyTab = next;
+  syncFrameMode();
   const clockTab = $('#standby-tab-clock');
   const photoTab = $('#standby-tab-photo');
   if (clockTab) {
@@ -2739,7 +2828,7 @@ function setStandbyTab(tab) {
   }
   if (next === 'photo') {
     renderFrame();
-    renderFrameManage();
+    renderFrameBrief();
     startFrameRotation();
   } else {
     stopFrameRotation();
@@ -2776,10 +2865,13 @@ function setPanel(mode) {
   const control = $('#control');
   if (standby) standby.hidden = next !== 'standby';
   if (control) control.hidden = next !== 'control';
+  syncFrameMode();
 
   if (next === 'control') {
     stopFrameRotation();
     updateTimerTiles();
+    // 제어판 안의 ‘액자 사진’ 목록도 지금 사진과 맞춘다.
+    renderFrameManage();
     syncAll();
     scheduleIdleReturn();
     return undefined;
@@ -2804,6 +2896,17 @@ function standbyLine(now = new Date()) {
     const timer = running[0];
     return `${timer.short} ${fmtSpan(timerElapsedMs(timer), 'floor')}째 돌아가는 중이야 ${timer.icon}`;
   }
+  // 세탁이 막 끝났으면 빨래부터 알려 준다.
+  if (state.washer && state.washer.status === 'done') return '세탁이 끝났어요. 빨래 널어 볼까요? 🧺';
+  // 두 시간 안에 시작하는 일정이 있으면 시각과 함께 챙기라고 말한다.
+  const soon = nextEventWithin(now.getTime(), 120);
+  if (soon) {
+    const left = soon.diff <= 5 ? '곧' : `${soon.diff}분 뒤`;
+    return `${left} ${soon.event.time} ${soon.event.title}, 잊지 마세요! ⏰`;
+  }
+  // 그다음은 지금 몬치치 포즈에 맞춘 추천 멘트.
+  const pose = monchPoseFor(now.getTime());
+  if (pose.advice) return pose.advice;
   const hour = now.getHours();
   const weather = state.weather || {};
   const temp = Number.isFinite(Number(weather.temp)) ? `${Math.round(Number(weather.temp))}°` : '';
@@ -2840,7 +2943,9 @@ function renderStandby(now = Date.now()) {
   renderTimetree();
   renderStandbyTimers(now, { rebuild: true });
   renderFrame();
+  renderFrameBrief(now);
   renderFrameManage();
+  applyMascotPose(now);
   syncMascotMood(new Date(now));
 }
 
@@ -4885,7 +4990,10 @@ function startClock() {
     if (sec) sec.textContent = pad2(now.getSeconds());
     if (date) date.textContent = `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEKDAYS[now.getDay()]}요일`;
     updateStandbyClock(now);
-    if (state.panel === 'standby') renderStandbyTimers(now.getTime());
+    if (state.panel === 'standby') {
+      renderStandbyTimers(now.getTime());
+      if (state.standbyTab === 'photo') renderFrameBrief(now.getTime());
+    }
     renderThinqCountdowns();
   };
   tick();
@@ -4965,12 +5073,161 @@ function initMascot() {
   const fallback = $('#mascot-fallback');
   if (!img || !fallback) return;
   const showFallback = () => {
+    // 포즈 그림을 못 받으면 기본 컷아웃으로, 그것도 안 되면 그림(SVG)으로 내려간다.
+    const base = MONCH_POSES.base.src;
+    if (img.getAttribute('src') && img.getAttribute('src') !== base) {
+      img.setAttribute('src', base);
+      img.setAttribute('data-pose', 'base');
+      return;
+    }
     img.hidden = true;
-    img.style.display = 'none';
+    if (img.style) img.style.display = 'none';
     fallback.hidden = false;
   };
   img.addEventListener('error', showFallback);
   if (img.complete && img.naturalWidth === 0) showFallback();
+}
+
+/* ------------------------------------------- 몬치치 시간대·날씨 포즈 */
+
+/**
+ * 금콩이 맞춰 준 몬치치 포즈 9장 — 하루 시간대와 날씨에 따라 자리를 바꾼다.
+ * 기본(base)은 assets/monchhichi-cutout.png이고, assets/monchhichi.png는 원본 폴백으로 남긴다.
+ */
+const MONCH_POSES = {
+  base: { src: 'assets/monchhichi-cutout.png', label: '기본' },
+  water: { src: 'assets/poses/monchhichi-water.png', label: '물 마시기' },
+  read: { src: 'assets/poses/monchhichi-read.png', label: '책 읽기' },
+  lunch: { src: 'assets/poses/monchhichi-lunch.png', label: '점심 식사' },
+  workout: { src: 'assets/poses/monchhichi-workout.png', label: '가벼운 운동' },
+  dinner: { src: 'assets/poses/monchhichi-dinner.png', label: '저녁 식사' },
+  relax: { src: 'assets/poses/monchhichi-relax.png', label: '누워서 쉬기' },
+  sleep: { src: 'assets/poses/monchhichi-sleep.png', label: '이불 덮고 자기' },
+  cold: { src: 'assets/poses/monchhichi-cold.png', label: '따뜻한 잠바' },
+  rain: { src: 'assets/poses/monchhichi-rain.png', label: '우산' },
+};
+
+/** 포즈에 맞춘 추천 멘트 — 말풍선이 한가할 때 이 말을 건넨다. */
+const POSE_ADVICE = {
+  water: '물 한 잔 챙겨 마셔요 💧',
+  read: '조용히 책 한 장 넘겨 볼까요 📖',
+  lunch: '점심 맛있게 챙겨 드세요 🍚',
+  workout: '가볍게 몸 좀 풀어 볼까요 🏃',
+  dinner: '저녁 맛있게 챙겨 드세요 🍲',
+  relax: '오늘도 수고했어요, 잠깐 쉬어 가요 🛋️',
+  sleep: '잘 자요, 오늘도 수고했어요 🌙',
+  cold: '오늘 꽤 추워요! 따뜻한 잠바 꼭 챙겨 입고 나가세요 🧥',
+  rain: '밖에 비 오네요, 우산 챙겨서 나가세요 ☔',
+};
+
+/** 한국은 서머타임이 없어 고정 +9시간으로 정확하다(기기 시간대와 무관하게 서울 기준). */
+const SEOUL_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+function seoulClock(now = Date.now()) {
+  const d = new Date(Number(now) + SEOUL_OFFSET_MS);
+  return { hour: d.getUTCHours(), minute: d.getUTCMinutes() };
+}
+
+function minutesOfDaySeoul(now = Date.now()) {
+  const { hour, minute } = seoulClock(now);
+  return hour * 60 + minute;
+}
+
+/** 시간대별 기본 포즈 — 06~10 물, 10~12·14~16 책, 12~14 점심, 16~18 운동, 18~20 저녁, 20~23 쉬기, 나머지 자는 중. */
+function poseIdForHour(hour) {
+  const h = Number(hour);
+  if (h >= 6 && h < 10) return 'water';
+  if (h >= 10 && h < 12) return 'read';
+  if (h >= 12 && h < 14) return 'lunch';
+  if (h >= 14 && h < 16) return 'read';
+  if (h >= 16 && h < 18) return 'workout';
+  if (h >= 18 && h < 20) return 'dinner';
+  if (h >= 20 && h < 23) return 'relax';
+  return 'sleep';
+}
+
+/** 비·눈·이슬비·소나기·천둥이면 우산 포즈. */
+function weatherIsWet(weather = state.weather || {}) {
+  const icon = String(weather.icon || '');
+  const cond = String(weather.cond || '');
+  if (icon === 'rain' || icon === 'snow') return true;
+  return /비|눈|소나기|이슬비|천둥/.test(cond);
+}
+
+/** 지금부터 withinMinutes 안에 시작하는 오늘 일정(시각이 있는 것만). */
+function nextEventWithin(now = Date.now(), withinMinutes = 120) {
+  const nowMin = minutesOfDaySeoul(now);
+  let best = null;
+  for (const event of todayEvents(now)) {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(String(event.time || ''));
+    if (!match) continue;
+    const diff = Number(match[1]) * 60 + Number(match[2]) - nowMin;
+    if (diff < 0 || diff > withinMinutes) continue;
+    if (!best || diff < best.diff) best = { event, diff };
+  }
+  return best;
+}
+
+/**
+ * 지금 보여 줄 포즈 — 비/눈이 먼저, 그다음 추위(≤ 10°C, 아침 06~11시·영하 권·곧 외출 일정이면 우선),
+ * 날씨가 평범하면 시간대 포즈. 날씨를 아직 모르면 시간대만 본다.
+ */
+function monchPoseFor(now = Date.now()) {
+  const { hour } = seoulClock(now);
+  const weather = state.weather || {};
+  const raw = weather.temp;
+  const hasTemp = raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw));
+  const temp = Number(raw);
+  let id;
+  if (weatherIsWet(weather)) {
+    id = 'rain';
+  } else if (hasTemp && temp <= 10 && ((hour >= 6 && hour < 11) || temp <= 3 || Boolean(nextEventWithin(now, 120)))) {
+    id = 'cold';
+  } else {
+    id = poseIdForHour(hour);
+  }
+  return { id, src: MONCH_POSES[id].src, label: MONCH_POSES[id].label, advice: POSE_ADVICE[id] || '' };
+}
+
+/** 지금 포즈를 화면에 적용한다(같은 파일이면 src를 건드리지 않아 깜박이지 않는다). */
+function applyMascotPose(now = Date.now()) {
+  const img = $('#mascot-img');
+  const pose = monchPoseFor(now);
+  state.mascotPose = pose.id;
+  if (!img || typeof img.setAttribute !== 'function') return pose;
+  if (img.getAttribute('src') !== pose.src) img.setAttribute('src', pose.src);
+  img.setAttribute('data-pose', pose.id);
+  img.alt = `몬치치 — ${pose.label}`;
+  return pose;
+}
+
+let mascotBoopTimer = null;
+const MASCOT_BOOP_LINES = [
+  '히히, 불렀어? 🙌',
+  '오늘도 잘하고 있어요! ✨',
+  '필요한 게 있으면 말로 부탁해요!',
+  '몸 따뜻하게 하고 있어요 🧡',
+];
+
+/** 몬치치를 톡 치면 기본 포즈로 반응하고, 잠시 뒤 지금 상황 포즈로 돌아간다. */
+function mascotBoop() {
+  const img = $('#mascot-img');
+  state.mascotPose = 'base';
+  if (img && typeof img.setAttribute === 'function') {
+    img.setAttribute('src', MONCH_POSES.base.src);
+    img.setAttribute('data-pose', 'base');
+    img.hidden = false;
+    if (img.style) img.style.display = '';
+  }
+  const line = MASCOT_BOOP_LINES[Math.floor(Math.random() * MASCOT_BOOP_LINES.length)];
+  setBubble('idle', line);
+  if (mascotBoopTimer) clearTimeout(mascotBoopTimer);
+  mascotBoopTimer = setTimeout(() => {
+    mascotBoopTimer = null;
+    applyMascotPose();
+    setStandbyBubble();
+  }, 5000);
+  return undefined;
 }
 
 function bindEvents() {
@@ -5048,6 +5305,15 @@ function bindEvents() {
     if (files.length > 1) toast(`${files.length}장 중 ${done}장을 액자에 올렸어요`);
   });
 
+  // 사진 고르기 창을 여는 click()은 화면의 빈 곳 터치가 아니라서 제어판을 열면 안 된다.
+  // 이 신호가 #standby-left까지 버블링되어 제어판이 열리던 문제를 막는다.
+  $('#frame-file')?.addEventListener('click', (event) => {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+  });
+
+  // 몬치치를 톡 치면 기본 포즈로 반응한다(5초 뒤 상황 포즈로 복귀).
+  $('#mascot-card')?.addEventListener('click', () => mascotBoop());
+
   $('#frame-interval')?.addEventListener('change', (event) => {
     const target = event && event.target ? event.target : null;
     if (target) setFrameInterval(target.value);
@@ -5087,12 +5353,17 @@ function bindEvents() {
   });
 
   // 대기 화면 왼쪽의 빈 곳·카드를 한 번 터치하면 제어판이 열린다.
+  // 단, 버튼·입력·모달·액자 하단 바 같은 조작 요소에서는 열리지 않아야 한다
+  // (사진 고르기 input의 click()이 버블링되어 제어판이 같이 열리던 문제의 재발 방지).
   $('#standby-left')?.addEventListener('click', (event) => {
     const target = event && event.target;
     if (!target || typeof target.closest !== 'function') return;
-    if (target.closest('[data-act]')) return;
-    if (target.closest('.frame')) return;
+    if (event.defaultPrevented) return;
+    if (target.closest('[data-act], [data-no-control], button, a, input, label, select, textarea, option')) return;
+    if (target.closest('.frame-footer')) return;
     if (target.closest('.frame-manage')) return;
+    // 사진 액자 모드에서는 하단 바 외의 빈 곳으로는 제어판을 열지 않는다(사진 자체만 연다).
+    if (state.standbyTab === 'photo') return;
     setPanel('control');
   });
 }
@@ -5211,6 +5482,14 @@ window.HomeHub = {
   thinqFridgeTemperature,
   thinqPower,
   framePhotos,
+  monchPoseFor,
+  poseIdForHour,
+  seoulClock,
+  nextEventWithin,
+  applyMascotPose,
+  mascotBoop,
+  setStandbyBubble,
+  openFrameView,
   renderStandbyWeather,
   syncFrameInterval,
   setFrameInterval,
