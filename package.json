@@ -1,0 +1,15 @@
+{
+  "name": "taekyeong-homehub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "거실 아이패드 홈허브 백엔드 — 기기 제어, 육아 타이머, 한국어 음성 명령, 링콩·NORR 릴레이",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

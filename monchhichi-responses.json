@@ -1,0 +1,184 @@
+{
+  "mascot": {
+    "name": "몬치치",
+    "theme": "modern-clean-white",
+    "characterNote": "거실 아이패드 홈허브에 사는 따뜻하고 귀여운 마스코트. 짧고 다정한 말투로 거실 기기와 아기 일정을 챙긴다."
+  },
+  "situations": {
+    "greeting": {
+      "mood": "happy",
+      "expression": "wave",
+      "badge": "온라인",
+      "lines": [
+        "안녕! 오늘도 거실은 내가 깔끔하게 챙길게 🐵",
+        "어서 와! 필요한 기기 있으면 톡 눌러 줘 ✨",
+        "홈허브 준비 완료! 어떤 걸 도와줄까?"
+      ]
+    },
+    "idle": {
+      "mood": "calm",
+      "expression": "smile",
+      "badge": "대기 중",
+      "lines": [
+        "거실 공기가 참 차분하네. 필요할 때 불러 줘!",
+        "언제든 말 걸어 줘, 몬치치가 대기 중이야 🐵",
+        "아기랑 편하게 쉬다가 필요한 거 있으면 말해 줘."
+      ]
+    },
+    "listening": {
+      "mood": "curious",
+      "expression": "peek",
+      "badge": "듣는 중",
+      "lines": [
+        "응, 듣고 있어! 편하게 말해 줘 🐵",
+        "말해 봐, 내가 알아듣고 바로 움직일게!",
+        "마이크 켜졌어. 뭐라고 했어?"
+      ]
+    },
+    "executing": {
+      "mood": "busy",
+      "expression": "sparkle",
+      "badge": "실행 중",
+      "lines": [
+        "알겠어! 지금 바로 움직이고 있어 💨",
+        "오라클 허브가 명령을 전달하는 중이야!",
+        "잠깐만, 금방 처리해 줄게!"
+      ]
+    },
+    "relay_waiting": {
+      "mood": "waiting",
+      "expression": "peek",
+      "badge": "링콩 대기",
+      "lines": [
+        "링콩한테 부탁해 뒀어. 금방 해 올 거야! 📱",
+        "공기계 링콩이 앱을 열고 있어. 조금만 기다려 줘!",
+        "대리 조작 큐에 올려뒀어. 완료되면 바로 알려줄게!"
+      ]
+    },
+    "completed": {
+      "mood": "proud",
+      "expression": "cheer",
+      "badge": "완료",
+      "lines": [
+        "짠! 부탁한 일 깔끔하게 끝났어 ✨",
+        "완료! 기분 좋게 잘 처리됐어 🐵",
+        "다 됐어! 또 필요한 거 있으면 불러 줘!"
+      ]
+    },
+    "error": {
+      "mood": "worried",
+      "expression": "sweat",
+      "badge": "확인 필요",
+      "lines": [
+        "어라, 연결이 살짝 삐끗했네. 다시 한 번 눌러볼까?",
+        "음, 이 명령은 잘 못 알아들었어. 기기 이름을 말해 줄래?",
+        "응답이 늦어지고 있어. 상태를 한 번 확인해 봐야겠어!"
+      ]
+    },
+    "unparsed": {
+      "mood": "puzzled",
+      "expression": "tilt",
+      "badge": "다시 말해 줘",
+      "lines": [
+        "으음, 무슨 말인지 못 알아들었어. 조금만 더 또박또박 말해 줄래?",
+        "기기 이름이나 타이머 이름을 넣어서 다시 말해 줘!",
+        "미안, 이번엔 못 알아들었어. 예를 들어 '거실 불 꺼' 처럼 말해 줘."
+      ]
+    },
+    "sleep_mode": {
+      "mood": "sleepy",
+      "expression": "yawn",
+      "badge": "취침 모드",
+      "lines": [
+        "오늘도 고생 많았어. 거실 불이랑 TV는 다 재웠어 🌙",
+        "조용한 밤이야. 푹 자고 내일 또 만나자 💤",
+        "취침 모드 완료! 편안한 밤 보내 🤍"
+      ]
+    },
+    "away_mode": {
+      "mood": "alert",
+      "expression": "salute",
+      "badge": "외출 모드",
+      "lines": [
+        "잘 다녀와! 집 안 기기는 다 정리해 둘게 👋",
+        "외출 모드 켜졌어! 집은 내가 든든하게 지킬게 🛡️",
+        "조심히 다녀와! 돌아오면 바로 맞이할게 🐵"
+      ]
+    },
+    "timer_start": {
+      "mood": "cheer",
+      "expression": "sparkle",
+      "badge": "타이머 시작",
+      "lines": [
+        "타이머 시작! 같이 잘 세어 볼게 ⏱️",
+        "좋아, 돌려 놨어! 끝나면 알려줄게.",
+        "기록 시작! 아기랑 편하게 있어 🐵"
+      ]
+    },
+    "timer_pause": {
+      "mood": "calm",
+      "expression": "smile",
+      "badge": "잠깐 멈춤",
+      "lines": [
+        "잠깐 멈췄어. 다시 시작하면 이어서 셀게!",
+        "일시정지! 천천히 해도 괜찮아.",
+        "멈춰 뒀어. 준비되면 다시 말해 줘."
+      ]
+    },
+    "timer_log": {
+      "mood": "proud",
+      "expression": "check",
+      "badge": "기록 완료",
+      "lines": [
+        "기록 완료! 소중한 하루가 잘 쌓이고 있어 📒",
+        "적어 뒀어! 다음 시간도 챙겨 줄게.",
+        "좋아, 기록했어. 아기 잘하고 있어 🐵"
+      ]
+    },
+    "timer_reset": {
+      "mood": "calm",
+      "expression": "smile",
+      "badge": "리셋",
+      "lines": [
+        "깔끔하게 리셋했어. 새로 시작해 보자!",
+        "처음부터 다시 셀게. 준비되면 시작해!"
+      ]
+    },
+    "timer_soon": {
+      "mood": "alert",
+      "expression": "peek",
+      "badge": "곧 도착",
+      "lines": [
+        "곧 시간이야! 미리 준비해 둘까? ⏰",
+        "조금 있으면 다음 시간이야. 슬슬 챙겨 볼까?"
+      ]
+    },
+    "timer_due": {
+      "mood": "alert",
+      "expression": "alert",
+      "badge": "시간 됐어요",
+      "lines": [
+        "지금이야! 시간 됐어 ⏰",
+        "딩동! 챙길 시간이야. 필요하면 도와줄게."
+      ]
+    },
+    "timer_overdue": {
+      "mood": "worried",
+      "expression": "alert",
+      "badge": "조금 지났어요",
+      "lines": [
+        "시간이 조금 지났어. 바쁘면 내가 다시 알려줄게!",
+        "아직 안 했으면 지금 해도 괜찮아. 알려줘!"
+      ]
+    },
+    "weather": {
+      "mood": "calm",
+      "expression": "smile",
+      "badge": "날씨",
+      "lines": [
+        "오늘 날씨 챙겨 왔어. 외출할 때 참고해!",
+        "창밖 대신 내가 알려줄게. 포근하게 입고 나가!"
+      ]
+    }
+  }
+}
