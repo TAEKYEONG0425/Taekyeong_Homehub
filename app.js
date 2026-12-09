@@ -3133,7 +3133,7 @@ async function loadThinqEnergy({ refresh = false, quiet = true } = {}) {
   if (state.backend !== 'live') return false;
   try {
     const path = refresh ? `${CONFIG.endpoints.thinqEnergy}?refresh=1` : CONFIG.endpoints.thinqEnergy;
-    const res = await request('GET', path, null, 20000);
+    const res = await request('GET', path, null, 40000);
     const body = (res && res.data) || {};
     if (!res || !res.ok) return false;
     const map = {};
