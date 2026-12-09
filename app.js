@@ -35,6 +35,8 @@ const CONFIG = {
     timetreeConfig: '/api/timetree/config',
     timetreeSync: '/api/schedule/sync',
     thinq: '/api/thinq',
+    thinqEnergy: '/api/thinq/energy',
+    thinqEvents: '/api/thinq/events',
   },
   targets: {
     light: 'light.living_room',
@@ -46,6 +48,10 @@ const CONFIG = {
   },
   timeoutMs: 4500,
   statusPollMs: 60000,
+  /** ThinQ 가전 상태·완료 감지 — 남은 시간과 완료 알림이 빨리 뜨도록 더 자주 읽는다. */
+  thinqPollMs: 30000,
+  /** 전력 사용량 — LG도 하루 한 번만 갱신하므로 한 시간에 한 번만 본다. */
+  thinqEnergyPollMs: 3600000,
   officePollMs: 30000,
   timerPollMs: 30000,
   timerTickMs: 1000,
@@ -195,7 +201,16 @@ const state = {
   photos: [],
   timetree: null,
   /** LG ThinQ 실기기 — 서버가 정리한 카드 목록(토큰·원본 상태 없음). */
-  thinq: { configured: false, known: false, connected: false, error: null, count: 0, onlineCount: 0, syncedAt: null, devices: [], busy: false },
+  thinq: {
+    configured: false, known: false, connected: false, error: null, count: 0, onlineCount: 0,
+    syncedAt: null, devices: [], busy: false,
+    /** 기기별 전력 사용량(지원 기기만) — { deviceId: { yesterdayKwh, thisMonthKwh } } */
+    energy: {},
+    energyKnown: false,
+    /** 이미 띄운 완료 알림 id — 다시 그려도 같은 알림을 두 번 울리지 않는다. */
+    eventIds: [],
+    eventsPrimed: false,
+  },
   /**
    * ThinQ 앱에만 있는 기기(TV·조명·난방·환기·가스밸브). 공식 API에 없어
    * 링콩(폰)이 LG ThinQ 앱을 눌러 조작한다. 서버가 설명+상태를 함께 보낸다.
@@ -1311,7 +1326,14 @@ async function handleAction(act, el) {
     case 'timetree:save': return saveTimetreeSettings();
     case 'timetree:sync': return syncTimetreeNow();
     case 'thinq:power': return thinqPower(el.dataset.id, el.dataset.on === 'true');
-    case 'thinq:refresh': return loadThinq({ refresh: true, quiet: false });
+    case 'thinq:temp': return thinqTemperature(el.dataset.id, Number(el.dataset.delta));
+    case 'thinq:temp-set': return thinqTemperatureSet(el);
+    case 'thinq:mode': return thinqMode(el.dataset.id, el.dataset.mode);
+    case 'thinq:wind': return thinqWind(el.dataset.id, el.dataset.wind);
+    case 'thinq:fridge': return thinqFridgeTemperature(el.dataset.id, el.dataset.location, Number(el.dataset.delta));
+    case 'thinq:energy': return loadThinqEnergy({ refresh: true, quiet: false });
+    case 'thinq:banner-close': return hideThinqBanner();
+    case 'thinq:refresh': return loadThinq({ refresh: true, quiet: false }).then(() => loadThinqEnergy({ quiet: true }));
     default: return undefined;
   }
 }
@@ -3076,7 +3098,9 @@ async function loadThinq({ refresh = false, quiet = true } = {}) {
     if (!res || !res.ok) {
       state.thinq = { ...state.thinq, known: true, connected: false, error: body.error || 'network', message: body.message || 'LG ThinQ 목록을 불러오지 못했어요.' };
     } else {
+      const first = !state.thinq.eventsPrimed;
       state.thinq = {
+        ...state.thinq,
         configured: Boolean(body.configured),
         known: true,
         connected: Boolean(body.connected),
@@ -3086,9 +3110,11 @@ async function loadThinq({ refresh = false, quiet = true } = {}) {
         syncedAt: body.syncedAt || null,
         message: body.message || '',
         devices: Array.isArray(body.cards) ? body.cards : [],
+        eventsPrimed: true,
         busy: false,
       };
       if (Array.isArray(body.appDevices)) applyAppDevices(body.appDevices);
+      handleThinqEvents(body.events, { first });
     }
   } catch (_) {
     state.thinq = { ...state.thinq, known: true, connected: false, error: 'network', message: 'LG ThinQ 목록을 불러오지 못했어요.' };
@@ -3098,6 +3124,27 @@ async function loadThinq({ refresh = false, quiet = true } = {}) {
   renderThinq();
   if (refresh && !quiet) toast(state.thinq.message || 'LG ThinQ 상태를 새로 읽었어요');
   return state.thinq.connected;
+}
+
+/** 기기별 전력 사용량 — 서버가 지원 기기만 돌려준다. 실패해도 화면은 그대로 둔다. */
+async function loadThinqEnergy({ refresh = false, quiet = true } = {}) {
+  if (state.backend !== 'live') return false;
+  try {
+    const path = refresh ? `${CONFIG.endpoints.thinqEnergy}?refresh=1` : CONFIG.endpoints.thinqEnergy;
+    const res = await request('GET', path, null, 20000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok) return false;
+    const map = {};
+    for (const item of Array.isArray(body.devices) ? body.devices : []) {
+      if (item && typeof item.deviceId === 'string') map[item.deviceId] = item;
+    }
+    state.thinq = { ...state.thinq, energy: map, energyKnown: true };
+    renderThinq();
+    if (refresh && !quiet) toast(body.message || '전력 사용량을 새로 읽었어요');
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function thinqSyncedText(value) {
@@ -3140,6 +3187,129 @@ function renderThinq() {
   list.innerHTML = t.devices.map(thinqCard).join('');
 }
 
+const THINQ_MODE_CHOICES = [
+  { value: 'COOL', label: '냉방' },
+  { value: 'AIR_DRY', label: '제습' },
+  { value: 'FAN', label: '송풍' },
+  { value: 'AUTO', label: '자동' },
+];
+const THINQ_WIND_CHOICES = [
+  { value: 'LOW', label: '약' },
+  { value: 'MID', label: '중' },
+  { value: 'HIGH', label: '강' },
+  { value: 'AUTO', label: '자동' },
+];
+const THINQ_LAUNDRY_KINDS = new Set(['washer', 'dryer', 'dishwasher', 'styler']);
+const THINQ_AC_MIN = 18;
+const THINQ_AC_MAX = 30;
+const THINQ_FRIDGE_RANGE = { 냉장실: { min: 1, max: 7 }, 냉동실: { min: -23, max: -15 } };
+
+/** 남은 시간을 사람이 읽는 말로. */
+function thinqRemainText(ms) {
+  if (!Number.isFinite(ms)) return '';
+  if (ms <= 0) return '곧 끝나요';
+  const total = Math.ceil(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}시간 ${m}분 남음`;
+  if (m > 0) return `${m}분 ${String(s).padStart(2, '0')}초 남음`;
+  return `${s}초 남음`;
+}
+
+/** 운전 중인 기기의 남은 시간 요소 — 1초마다 renderThinqCountdowns가 글자를 바꾼다. */
+function thinqRemainBlock(summary, syncedAt) {
+  if (!summary || !summary.running || !Number.isFinite(summary.remainMinutes)) return '';
+  const base = Date.parse(syncedAt || '') || Date.now();
+  const at = base + summary.remainMinutes * 60000;
+  return `<span class="thinq-remain" data-remain-at="${at}">${thinqRemainText(at - Date.now())}</span>`;
+}
+
+/** 1초마다 남은 시간 글자만 다시 쓴다(카드를 다시 그리지 않는다). */
+function renderThinqCountdowns() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  const nodes = document.querySelectorAll('[data-remain-at]');
+  for (const node of nodes) {
+    const at = Number(node.dataset && node.dataset.remainAt);
+    if (!Number.isFinite(at)) continue;
+    const text = thinqRemainText(at - Date.now());
+    if (node.textContent !== text) node.textContent = text;
+  }
+}
+
+function thinqAirconDetail(device, summary) {
+  const target = Number.isFinite(summary.targetTemp) ? Math.round(summary.targetTemp) : 24;
+  const current = Number.isFinite(summary.currentTemp) ? `${summary.currentTemp}°C` : '–';
+  const humidity = Number.isFinite(summary.humidity) ? ` · 습도 ${summary.humidity}%` : '';
+  const modeChips = THINQ_MODE_CHOICES.map((choice) => {
+    const on = String(summary.mode || '').toUpperCase() === choice.value;
+    return `<button class="chip thinq-chip" type="button" data-act="thinq:mode" data-id="${esc(device.id)}" data-mode="${choice.value}" aria-pressed="${on}">${choice.label}</button>`;
+  }).join('');
+  const windChips = THINQ_WIND_CHOICES.map((choice) => {
+    const on = String(summary.wind || '').toUpperCase() === choice.value;
+    return `<button class="chip thinq-chip" type="button" data-act="thinq:wind" data-id="${esc(device.id)}" data-wind="${choice.value}" aria-pressed="${on}">${choice.label}</button>`;
+  }).join('');
+  return `
+    <div class="thinq-detail thinq-ac">
+      <p class="thinq-reading"><span>현재 ${esc(current)}${esc(humidity)}</span><span>목표 <strong>${target}°C</strong></span></p>
+      <div class="thinq-temp">
+        <button class="thinq-step" type="button" data-act="thinq:temp" data-id="${esc(device.id)}" data-delta="-1" aria-label="목표 온도 1도 내리기">−</button>
+        <span class="thinq-temp-value">${target}°C</span>
+        <button class="thinq-step" type="button" data-act="thinq:temp" data-id="${esc(device.id)}" data-delta="1" aria-label="목표 온도 1도 올리기">＋</button>
+        <span class="thinq-temp-set">
+          <input class="thinq-input" type="number" min="${THINQ_AC_MIN}" max="${THINQ_AC_MAX}" step="1" value="${target}" inputmode="numeric" aria-label="목표 온도 직접 입력(18~30도)">
+          <button class="chip" type="button" data-act="thinq:temp-set" data-id="${esc(device.id)}">설정</button>
+        </span>
+      </div>
+      <div class="chip-row thinq-modes" role="group" aria-label="운전 모드">${modeChips}</div>
+      <div class="chip-row thinq-winds" role="group" aria-label="바람 세기">${windChips}</div>
+    </div>`;
+}
+
+function thinqLaundryDetail(device, summary) {
+  const bits = [];
+  if (summary.courseLabel) bits.push(`<span class="thinq-course">${esc(summary.courseLabel)}</span>`);
+  if (summary.doorOpen) bits.push('<span class="thinq-door-warn">문 열림</span>');
+  const remain = thinqRemainBlock(summary, state.thinq.syncedAt);
+  if (!bits.length && !remain) return '';
+  return `<div class="thinq-detail thinq-laundry">${bits.join('')}${remain}</div>`;
+}
+
+function thinqFridgePart(deviceId, label, location, current, target) {
+  if (!Number.isFinite(target)) return '';
+  const now = Number.isFinite(current) ? `현재 ${current}°` : '';
+  return `
+    <div class="thinq-fridge-part" data-location="${location}">
+      <span class="thinq-fridge-label">${label}</span>
+      <span class="thinq-fridge-now">${now}</span>
+      <button class="thinq-step" type="button" data-act="thinq:fridge" data-location="${location}" data-id="${esc(deviceId)}" data-delta="-1" aria-label="${label} 온도 내리기">−</button>
+      <span class="thinq-fridge-temp">${target}°</span>
+      <button class="thinq-step" type="button" data-act="thinq:fridge" data-location="${location}" data-id="${esc(deviceId)}" data-delta="1" aria-label="${label} 온도 올리기">＋</button>
+    </div>`;
+}
+
+function thinqFridgeDetail(device, summary) {
+  const rows = [
+    thinqFridgePart(device.id, '냉장', '냉장실', summary.fridgeCurrent, summary.fridgeTemp),
+    thinqFridgePart(device.id, '냉동', '냉동실', summary.freezerCurrent, summary.freezerTemp),
+  ].join('');
+  const door = summary.doorOpen
+    ? '<p class="thinq-door-warn">⚠️ 문이 열려 있어요</p>'
+    : '';
+  if (!rows && !door) return '';
+  return `<div class="thinq-detail thinq-fridge">${rows}${door}</div>`;
+}
+
+function thinqEnergyLine(device) {
+  const energy = state.thinq.energy && state.thinq.energy[device.id];
+  if (!energy) return '';
+  const bits = [];
+  if (Number.isFinite(energy.yesterdayKwh)) bits.push(`어제 ${energy.yesterdayKwh}kWh`);
+  if (Number.isFinite(energy.thisMonthKwh)) bits.push(`이번 달 ${energy.thisMonthKwh}kWh`);
+  if (!bits.length) return '';
+  return `<p class="thinq-energy">⚡ 전력 ${bits.join(' · ')}</p>`;
+}
+
 function thinqCard(device) {
   const power = device.power || {};
   const canOn = Boolean(power.canOn);
@@ -3155,18 +3325,26 @@ function thinqCard(device) {
     ? `<div class="chip-row thinq-actions">${buttons.join('')}</div>`
     : '<span class="thinq-readonly">조회 전용</span>';
   const online = Boolean(device.online);
+  const summary = device.summary || {};
+  const kind = device.kind || 'etc';
+  let detail = '';
+  if (online && kind === 'aircon') detail = thinqAirconDetail(device, summary);
+  else if (online && THINQ_LAUNDRY_KINDS.has(kind)) detail = thinqLaundryDetail(device, summary);
+  else if (online && kind === 'refrigerator') detail = thinqFridgeDetail(device, summary);
   return `
-  <article class="thinq-card" role="listitem" data-kind="${esc(device.kind || 'etc')}" data-online="${online}">
+  <article class="thinq-card" role="listitem" data-kind="${esc(kind)}" data-online="${online}">
     <header class="thinq-head">
       <span class="thinq-icon" aria-hidden="true">${esc(device.icon || '🔌')}</span>
       <div class="thinq-titles">
         <h3>${esc(device.alias || 'LG 가전')}</h3>
         <p>${esc(device.typeLabel || 'LG 가전')}${device.modelName ? ` · ${esc(device.modelName)}` : ''}</p>
       </div>
-      <span class="state-chip" data-on="${online && (device.summary ? device.summary.powered !== false : false)}">${esc(online ? device.stateText : '연결 끊김')}</span>
+      <span class="state-chip" data-on="${online && (summary.powered !== false)}">${esc(online ? device.stateText : '연결 끊김')}</span>
     </header>
     <div class="thinq-body">
+      ${detail}
       ${controls}
+      ${thinqEnergyLine(device)}
     </div>
   </article>`;
 }
@@ -3195,6 +3373,211 @@ async function thinqPower(id, on) {
   } finally {
     await loadThinq({ refresh: true, quiet: true });
   }
+}
+
+/* ----------------------------------------- ThinQ 완료 알림(배너·알림음·TTS)
+   세탁기·건조기·식기세척기·스타일러가 '작동 중'에서 끝나면 서버가 이벤트를 남기고,
+   이 화면이 30초마다 가져와 배너·몬치치 말풍선·알림음·한국어 음성으로 알린다.
+   자동 재생이 막혀 소리가 나지 않아도 배너와 말풍선은 반드시 보인다.
+*/
+
+let thinqBannerTimer = 0;
+
+/** 알림음 — 짧은 세 음 차임. 브라우저가 막으면 조용히 넘어간다. */
+const THINQ_SOUND = (() => {
+  let ctx = null;
+  function AudioCtor() {
+    if (typeof window === 'undefined') return null;
+    return window.AudioContext || window.webkitAudioContext || null;
+  }
+  function ensure() {
+    if (ctx) return ctx;
+    const Ctor = AudioCtor();
+    if (!Ctor) return null;
+    try { ctx = new Ctor(); } catch (_) { ctx = null; }
+    return ctx;
+  }
+  /** 첫 터치에서 오디오를 깨워 둔다(iPad·iPhone 자동 재생 차단 대응). */
+  function unlock() {
+    const c = ensure();
+    if (!c) return false;
+    try { if (c.state === 'suspended') c.resume().catch(() => {}); } catch (_) { /* noop */ }
+    return true;
+  }
+  function chime() {
+    const c = ensure();
+    if (!c) return false;
+    try {
+      if (c.state === 'suspended') c.resume().catch(() => {});
+      const t0 = c.currentTime + 0.02;
+      const notes = [[880, 0], [1174.66, 0.18], [1567.98, 0.36]];
+      for (const [freq, offset] of notes) {
+        const osc = c.createOscillator();
+        const gain = c.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t0 + offset);
+        gain.gain.exponentialRampToValueAtTime(0.2, t0 + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + offset + 0.36);
+        osc.connect(gain);
+        gain.connect(c.destination);
+        osc.start(t0 + offset);
+        osc.stop(t0 + offset + 0.42);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  return { unlock, chime };
+})();
+
+function showThinqBanner(event) {
+  const el = $('#thinq-banner');
+  if (!el) return;
+  const title = $('#thinq-banner-title');
+  const text = $('#thinq-banner-text');
+  const icon = $('#thinq-banner-icon');
+  el.hidden = false;
+  el.dataset.kind = event.kind || 'etc';
+  if (icon) icon.textContent = (THINQ_ICON_FALLBACK[event.kind] || '✅');
+  if (title) title.textContent = event.message || `${event.alias || '가전'} 운전이 끝났어요!`;
+  if (text) {
+    const at = Date.parse(event.at || '');
+    text.textContent = `${event.alias || 'LG 가전'}${at ? ` · ${clockText(new Date(at))}` : ''}`;
+  }
+  clearTimeout(thinqBannerTimer);
+  thinqBannerTimer = setTimeout(hideThinqBanner, 120000);
+}
+
+function hideThinqBanner() {
+  clearTimeout(thinqBannerTimer);
+  const el = $('#thinq-banner');
+  if (el) el.hidden = true;
+}
+
+const THINQ_ICON_FALLBACK = { washer: '🧺', dryer: '🌀', dishwasher: '🍽️', styler: '👔', refrigerator: '🧊', aircon: '❄️' };
+
+/** 새 완료 이벤트만 골라 배너·소리·음성으로 알린다. */
+function handleThinqEvents(events, options = {}) {
+  if (!Array.isArray(events) || !events.length) return 0;
+  const seen = new Set(Array.isArray(state.thinq.eventIds) ? state.thinq.eventIds : []);
+  const fresh = events.filter((event) => event && typeof event.id === 'string' && !seen.has(event.id));
+  if (!fresh.length) return 0;
+  // 서버는 최신부터 준다 — 오래된 것부터 차례로 알린다.
+  const ordered = fresh.slice().sort((a, b) => (Date.parse(a.at || '') || 0) - (Date.parse(b.at || '') || 0));
+  let announced = 0;
+  for (const event of ordered) {
+    // 화면을 처음 열었을 때는 오래된 소식까지 울리지 않는다(10분 안 것만).
+    const at = Date.parse(event.at || '') || 0;
+    const recent = !options.first || (at && Date.now() - at < 10 * 60000);
+    if (recent) {
+      announced += 1;
+      showThinqBanner(event);
+      setBubble('done', event.message || '가전 운전이 끝났어요!', 12000);
+      THINQ_SOUND.chime();
+      TTS.speak(event.speech || event.message || '가전 운전이 끝났어요.');
+    }
+  }
+  state.thinq = {
+    ...state.thinq,
+    eventIds: [...seen, ...ordered.map((event) => event.id)].slice(-60),
+  };
+  return announced;
+}
+
+/** 제어 공통 — 서버로 보내고, 결과를 말풍선·토스트로 알린 뒤 상태를 다시 읽는다. */
+async function thinqControl(path, payload, fallbackMessage) {
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 실제 가전으로 보낼 수 있어요.', 'warn');
+    return false;
+  }
+  setBubble('running', 'LG 가전에 명령을 보내는 중이에요…');
+  try {
+    const res = await request('POST', `${CONFIG.endpoints.thinq}${path}`, payload, 12000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok || body.ok === false) {
+      const message = body.message || 'LG ThinQ 제어에 실패했어요.';
+      setBubble('error', message);
+      toast(message, 'warn');
+      return false;
+    }
+    const message = body.message || fallbackMessage;
+    setBubble('done', message);
+    toast(message);
+    return true;
+  } catch (_) {
+    setBubble('error', 'LG ThinQ 제어에 실패했어요.');
+    toast('LG ThinQ 제어에 실패했어요. 연결을 확인해 주세요.', 'warn');
+    return false;
+  } finally {
+    await loadThinq({ refresh: true, quiet: true });
+  }
+}
+
+function thinqDeviceOf(id) {
+  return state.thinq.devices.find((d) => d.id === id) || null;
+}
+
+/** 에어컨 목표 온도 ±1℃ — 지금 목표(없으면 현재)에서 한 도 움직인다. */
+async function thinqTemperature(id, delta) {
+  const device = thinqDeviceOf(id);
+  const summary = (device && device.summary) || {};
+  const base = Number.isFinite(summary.targetTemp) ? summary.targetTemp
+    : Number.isFinite(summary.currentTemp) ? summary.currentTemp : 24;
+  const next = clamp(Math.round(base) + (Number(delta) || 0), THINQ_AC_MIN, THINQ_AC_MAX);
+  if (next === Math.round(base)) {
+    toast(`온도는 ${THINQ_AC_MIN}~${THINQ_AC_MAX}도 사이로 맞출 수 있어요.`, 'warn');
+    return false;
+  }
+  return thinqControl(`/devices/${encodeURIComponent(id)}/temperature`, { temperature: next }, `온도를 ${next}도로 맞췄어요.`);
+}
+
+/** 에어컨 목표 온도 직접 설정(18~30℃). */
+async function thinqTemperatureSet(button) {
+  const id = button && button.dataset ? button.dataset.id : '';
+  const holder = button && typeof button.closest === 'function' ? button.closest('.thinq-temp-set') : null;
+  const input = holder && typeof holder.querySelector === 'function' ? holder.querySelector('input') : null;
+  const raw = input ? Number(input.value) : NaN;
+  if (!Number.isFinite(raw) || raw < THINQ_AC_MIN || raw > THINQ_AC_MAX) {
+    toast(`온도는 ${THINQ_AC_MIN}~${THINQ_AC_MAX}도 사이로 넣어 주세요.`, 'warn');
+    return false;
+  }
+  const next = Math.round(raw);
+  return thinqControl(`/devices/${encodeURIComponent(id)}/temperature`, { temperature: next }, `온도를 ${next}도로 맞췄어요.`);
+}
+
+function thinqMode(id, mode) {
+  const label = (THINQ_MODE_CHOICES.find((c) => c.value === mode) || {}).label || mode;
+  return thinqControl(`/devices/${encodeURIComponent(id)}/mode`, { mode }, `${label} 모드로 바꿨어요.`);
+}
+
+function thinqWind(id, wind) {
+  const label = (THINQ_WIND_CHOICES.find((c) => c.value === wind) || {}).label || wind;
+  return thinqControl(`/devices/${encodeURIComponent(id)}/wind`, { wind }, `바람을 ${label}으로 맞췄어요.`);
+}
+
+/** 냉장고 냉장실·냉동실 목표 온도 ±1℃. */
+async function thinqFridgeTemperature(id, location, delta) {
+  const device = thinqDeviceOf(id);
+  const summary = (device && device.summary) || {};
+  const isFreezer = location === '냉동실';
+  const base = isFreezer ? summary.freezerTemp : summary.fridgeTemp;
+  const range = THINQ_FRIDGE_RANGE[location] || THINQ_FRIDGE_RANGE['냉장실'];
+  if (!Number.isFinite(base)) {
+    toast('냉장고 온도를 읽지 못했어요. 잠시 뒤 다시 시도해 주세요.', 'warn');
+    return false;
+  }
+  const next = clamp(Math.round(base) + (Number(delta) || 0), range.min, range.max);
+  if (next === Math.round(base)) {
+    toast(`${location} 온도는 ${range.min}~${range.max}도 사이로 맞출 수 있어요.`, 'warn');
+    return false;
+  }
+  return thinqControl(
+    `/devices/${encodeURIComponent(id)}/refrigeration`,
+    { location: isFreezer ? '냉동실' : '냉장실', temperature: next },
+    `${location} 온도를 ${next}도로 맞췄어요.`,
+  );
 }
 
 /* ---------------------------------------- ThinQ 앱 기기 (링콩 릴레이)
@@ -4349,6 +4732,7 @@ function initVoice() {
   renderVoiceChips();
   $('#tts-btn')?.addEventListener('click', () => TTS.toggle());
   document.addEventListener('pointerdown', () => TTS.unlock(), { once: true, passive: true });
+  document.addEventListener('pointerdown', () => THINQ_SOUND.unlock(), { once: true, passive: true });
 
   if (SpeechRecognition) {
     try {
@@ -4502,6 +4886,7 @@ function startClock() {
     if (date) date.textContent = `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEKDAYS[now.getDay()]}요일`;
     updateStandbyClock(now);
     if (state.panel === 'standby') renderStandbyTimers(now.getTime());
+    renderThinqCountdowns();
   };
   tick();
   setInterval(tick, 1000);
@@ -4733,6 +5118,7 @@ async function boot() {
   await loadOffice();
   await loadTimetreeStatus();
   await loadThinq();
+  await loadThinqEnergy({ quiet: true });
   await loadStandby();
   setStandbyBubble();
 
@@ -4758,7 +5144,11 @@ async function boot() {
 
   setInterval(() => {
     if (!document.hidden) loadThinq();
-  }, CONFIG.statusPollMs);
+  }, CONFIG.thinqPollMs);
+
+  setInterval(() => {
+    if (!document.hidden) loadThinqEnergy({ quiet: true });
+  }, CONFIG.thinqEnergyPollMs);
 
   setTimeout(() => {
     if (state.backend === 'demo') {
@@ -4810,6 +5200,15 @@ window.HomeHub = {
   syncTimetreePanes,
   loadThinq,
   renderThinq,
+  loadThinqEnergy,
+  renderThinqCountdowns,
+  handleThinqEvents,
+  showThinqBanner,
+  hideThinqBanner,
+  thinqTemperature,
+  thinqMode,
+  thinqWind,
+  thinqFridgeTemperature,
   thinqPower,
   framePhotos,
   renderStandbyWeather,
