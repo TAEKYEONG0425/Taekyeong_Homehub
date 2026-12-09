@@ -27,7 +27,9 @@ const CONFIG = {
     standby: '/api/standby',
     dday: '/api/dday',
     schedule: '/api/schedule',
-    photos: '/api/photos',
+    photos: '/api/frame/photos',
+    framePhotos: '/api/frame/photos',
+    frameSettings: '/api/frame/settings',
     timetreeStatus: '/api/timetree/status',
     timetreeConfig: '/api/timetree/config',
     timetreeSync: '/api/schedule/sync',
@@ -50,9 +52,9 @@ const CONFIG = {
   soonMinutes: 15,
   /** 대기 화면 — 조작이 없으면 이만큼 뒤 제어판을 닫고 액자로 돌아갑니다. */
   idleReturnMs: 60000,
-  /** 디지털 액자 — 사진이 여러 장이면 이 간격으로 넘깁니다. */
-  frameRotateMs: 8000,
-  frameSlideshowSec: 8,
+  /** 디지털 액자 — 사진이 여러 장이면 이 간격으로 넘깁니다(서버 설정 10~30초). */
+  frameRotateMs: 12000,
+  frameSlideshowSec: 12,
   frameMaxBytes: 5 * 1024 * 1024,
   frameShrinkEdge: 1600,
   standbyPollMs: 120000,
@@ -145,8 +147,14 @@ const state = {
     cond: '맑음',
     icon: 'clear',
     dust: '보통',
+    pm10: null,
+    pm25: null,
+    pm10Grade: null,
+    pm25Grade: null,
     high: 8,
     low: -2,
+    updatedAt: null,
+    stale: false,
   },
   office: { messages: [] },
   light: { on: true, brightness: 70 },
@@ -166,7 +174,7 @@ const state = {
   events: [],
   photos: [],
   timetree: null,
-  slideshowSec: 8,
+  slideshowSec: 12,
   frameIndex: 0,
   frameManageOpen: false,
   standbyLoadedAt: 0,
@@ -379,6 +387,14 @@ function applyWeather(weather) {
   if (weather.cond || weather.condition) state.weather.cond = String(weather.cond || weather.condition);
   if (weather.icon) state.weather.icon = String(weather.icon);
   if (weather.dust) state.weather.dust = String(weather.dust);
+  if (Number.isFinite(Number(weather.high))) state.weather.high = Number(weather.high);
+  if (Number.isFinite(Number(weather.low))) state.weather.low = Number(weather.low);
+  state.weather.pm10 = Number.isFinite(Number(weather.pm10)) ? Number(weather.pm10) : state.weather.pm10;
+  state.weather.pm25 = Number.isFinite(Number(weather.pm25)) ? Number(weather.pm25) : state.weather.pm25;
+  if (weather.pm10Grade) state.weather.pm10Grade = String(weather.pm10Grade);
+  if (weather.pm25Grade) state.weather.pm25Grade = String(weather.pm25Grade);
+  if (weather.updatedAt) state.weather.updatedAt = String(weather.updatedAt);
+  state.weather.stale = Boolean(weather.stale);
   renderWeather();
 }
 
@@ -1902,18 +1918,38 @@ function updateStandbyClock(now = new Date()) {
   if (date) date.textContent = `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEKDAY_FULL[now.getDay()]}`;
 }
 
+/**
+ * 대기 화면 날씨 위젯 — 기온·하늘·오늘 최저/최고·미세먼지 등급.
+ * 서버가 값을 못 받아 와도 마지막 값을 그대로 두고, 값이 아예 없을 때만 조용히 숨긴다.
+ */
 function renderStandbyWeather() {
-  const w = state.weather;
+  const w = state.weather || {};
+  const wrap = $('#standby-weather');
   const temp = $('#standby-weather-temp');
   const place = $('#standby-weather-place');
   const cond = $('#standby-weather-cond');
   const extra = $('#standby-weather-extra');
   const icon = $('#standby-weather-icon');
-  const rounded = Math.round(Number(w.temp));
-  if (temp) temp.textContent = Number.isFinite(rounded) ? String(rounded) : '–';
+  const tempNumber = w.temp === null || w.temp === undefined || w.temp === '' ? NaN : Number(w.temp);
+  const rounded = Math.round(tempNumber);
+  const hasTemp = Number.isFinite(rounded);
+  if (wrap) {
+    wrap.hidden = !hasTemp;
+    wrap.dataset.stale = String(Boolean(w.stale));
+    wrap.title = w.stale ? '마지막으로 받은 날씨예요' : '';
+  }
+  if (temp) temp.textContent = hasTemp ? String(rounded) : '–';
   if (place) place.textContent = w.place || '대구';
   if (cond) cond.textContent = w.cond || '맑음';
-  if (extra) extra.textContent = w.dust ? `미세먼지 ${w.dust}` : `최저 ${Math.round(Number(w.low) || 0)}° · 최고 ${Math.round(Number(w.high) || 0)}°`;
+  if (extra) {
+    const parts = [];
+    if (Number.isFinite(Number(w.low)) && Number.isFinite(Number(w.high))) {
+      parts.push(`최저 ${Math.round(Number(w.low))}° · 최고 ${Math.round(Number(w.high))}°`);
+    }
+    if (w.dust) parts.push(`미세먼지 ${w.dust}`);
+    if (w.pm25Grade && w.pm25Grade !== w.dust) parts.push(`초미세 ${w.pm25Grade}`);
+    extra.textContent = parts.join(' · ') || '날씨를 불러오는 중';
+  }
   if (icon) icon.innerHTML = weatherIconFor(w.cond, w.icon);
 }
 
@@ -2144,6 +2180,43 @@ function renderFrameManage() {
   }).join('');
   const empty = $('#frame-list-empty');
   if (empty) empty.hidden = photos.length > 0;
+  syncFrameInterval();
+}
+
+/** 사진 넘기는 간격 선택상자에 지금 값을 보여 준다. */
+function syncFrameInterval() {
+  const select = $('#frame-interval');
+  if (!select) return;
+  const seconds = Math.round(Number(state.slideshowSec) || CONFIG.frameSlideshowSec);
+  select.value = String(seconds);
+}
+
+/** 넘기는 간격을 서버에 저장하고 바로 적용한다(10~30초). */
+async function setFrameInterval(seconds) {
+  const value = Math.round(Number(seconds));
+  if (!Number.isFinite(value)) return;
+  const clamped = Math.max(10, Math.min(30, value));
+  state.slideshowSec = clamped;
+  startFrameRotation();
+  if (state.backend !== 'live') {
+    syncFrameInterval();
+    toast(`사진을 ${clamped}초마다 넘겨요 (데모)`);
+    return;
+  }
+  try {
+    const res = await request('POST', CONFIG.endpoints.frameSettings, { intervalSec: clamped });
+    const body = res.data || {};
+    if (!res.ok || body.ok === false) {
+      toast(body.message || '간격을 저장하지 못했어요.', 'warn');
+      return;
+    }
+    if (body.slideshow && Number(body.slideshow.intervalSec) > 0) state.slideshowSec = Number(body.slideshow.intervalSec);
+    syncFrameInterval();
+    startFrameRotation();
+    toast(body.message || `사진을 ${state.slideshowSec}초마다 넘겨요`);
+  } catch (_) {
+    toast('간격을 저장하지 못했어요. 연결을 확인해 주세요.', 'warn');
+  }
 }
 
 function stopFrameRotation() {
@@ -2567,6 +2640,7 @@ function applyStandby(payload) {
     state.events = payload.events;
   }
   if (Array.isArray(payload.photos)) state.photos = payload.photos;
+  if (payload.weather && typeof payload.weather === 'object') applyWeather(payload.weather);
   if (payload.timetree && typeof payload.timetree === 'object') state.timetree = payload.timetree;
   if (payload.slideshow && Number(payload.slideshow.intervalSec) > 0) state.slideshowSec = Number(payload.slideshow.intervalSec);
   state.standbyLoadedAt = Date.now();
@@ -2923,7 +2997,7 @@ async function removePhoto(id) {
   if (!id) return;
   try {
     if (state.backend === 'live') {
-      const res = await request('POST', `${CONFIG.endpoints.photos}/${encodeURIComponent(id)}/delete`);
+      const res = await request('DELETE', `${CONFIG.endpoints.photos}/${encodeURIComponent(id)}`);
       const body = res.data || {};
       if (!res.ok || body.ok === false) {
         toast(body.message || '사진을 지우지 못했어요.', 'warn');
@@ -3631,12 +3705,17 @@ function renderWeather() {
   const cond = $('#weather-cond');
   const extra = $('#weather-extra');
   const icon = $('#weather-icon');
-  if (temp) temp.textContent = String(Math.round(Number(w.temp) || 0));
+  if (temp) {
+    const n = w.temp === null || w.temp === undefined || w.temp === '' ? NaN : Number(w.temp);
+    temp.textContent = Number.isFinite(n) ? String(Math.round(n)) : '–';
+  }
   if (place) place.textContent = w.place || '대구';
   if (cond) cond.textContent = w.cond || '맑음';
   if (extra) {
     const dust = w.dust ? `미세먼지 ${w.dust}` : '쾌적';
-    extra.textContent = state.backend === 'live' ? dust : `${dust} · 샘플`;
+    const fine = w.pm25Grade && w.pm25Grade !== w.dust ? ` · 초미세 ${w.pm25Grade}` : '';
+    const mark = state.backend === 'live' ? '' : ' · 샘플';
+    extra.textContent = `${dust}${fine}${mark}`;
   }
   if (icon) icon.innerHTML = weatherIconFor(w.cond, w.icon);
   renderStandbyWeather();
@@ -3761,11 +3840,23 @@ function bindEvents() {
   document.addEventListener('keydown', noteActivity);
   document.addEventListener('input', noteActivity);
 
-  $('#frame-file')?.addEventListener('change', (event) => {
+  $('#frame-file')?.addEventListener('change', async (event) => {
     const input = event && event.target ? event.target : null;
-    const file = input && input.files && input.files[0] ? input.files[0] : null;
+    const files = input && input.files ? Array.from(input.files) : [];
     if (input) input.value = '';
-    if (file) uploadPhotoFile(file);
+    if (!files.length) return;
+    // 한 번에 여러 장을 골라도 차례로 올린다(서버는 한 장씩 받는다).
+    let done = 0;
+    for (const file of files) {
+      const uploaded = await uploadPhotoFile(file);
+      if (uploaded) done += 1;
+    }
+    if (files.length > 1) toast(`${files.length}장 중 ${done}장을 액자에 올렸어요`);
+  });
+
+  $('#frame-interval')?.addEventListener('change', (event) => {
+    const target = event && event.target ? event.target : null;
+    if (target) setFrameInterval(target.value);
   });
 
   $('#timetree-mode')?.addEventListener('change', () => {
@@ -3887,6 +3978,9 @@ window.HomeHub = {
   syncTimetreeNow,
   syncTimetreePanes,
   framePhotos,
+  renderStandbyWeather,
+  syncFrameInterval,
+  setFrameInterval,
   nextPhotoIndex,
   prevPhotoIndex,
   stepFrame,

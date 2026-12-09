@@ -21,6 +21,8 @@ export async function startTestServer({ env = {}, dataDir = null, fetchImpl = nu
     ...env,
     HOMEHUB_DATA_DIR: dir,
     HOMEHUB_STATE_FILE: env.HOMEHUB_STATE_FILE || path.join(dir, 'state.json'),
+    // 테스트는 인터넷 없이 돌아야 하므로 실시간 날씨 조회는 기본으로 끈다(날씨 테스트만 WEATHER_LIVE=1).
+    WEATHER_LIVE: env.WEATHER_LIVE || '0',
   };
   const config = loadConfig(merged);
   const app = createApp({

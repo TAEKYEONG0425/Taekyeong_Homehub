@@ -148,11 +148,21 @@
               </div>
 
               <div class="frame-manage" id="frame-manage" hidden>
+                <div class="frame-settings">
+                  <label for="frame-interval">넘기는 간격</label>
+                  <select id="frame-interval" data-field="frame-interval">
+                    <option value="10">10초</option>
+                    <option value="15">15초</option>
+                    <option value="20">20초</option>
+                    <option value="30">30초</option>
+                  </select>
+                  <span class="frame-settings-hint">사진이 여러 장이면 이 간격으로 넘어가요</span>
+                </div>
                 <ul class="frame-list" id="frame-list"></ul>
                 <p class="standby-empty" id="frame-list-empty">올린 사진이 없어요.</p>
               </div>
 
-              <input class="sr-only" id="frame-file" type="file" accept="image/jpeg,image/png,image/webp" aria-label="액자 사진 고르기">
+              <input class="sr-only" id="frame-file" type="file" accept="image/jpeg,image/png,image/webp" multiple aria-label="액자 사진 고르기(여러 장 가능)">
             </section>
           </div>
 

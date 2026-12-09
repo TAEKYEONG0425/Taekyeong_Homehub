@@ -222,8 +222,8 @@ test('디지털 액자 — 사진 업로드·조회·숨김·삭제', async (t) 
   assert.equal(photo.visible, true);
   assert.match(photo.src, /^\/api\/photos\/[A-Za-z0-9_-]+\/file$/);
 
-  // 파일은 data/frame/ 에만 생기고, 이름은 서버가 만든다(경로 순회 불가).
-  const frameDir = path.join(s.dataDir, 'frame');
+  // 파일은 data/frame-photos/ 에만 생기고, 이름은 서버가 만든다(경로 순회 불가).
+  const frameDir = path.join(s.dataDir, 'frame-photos');
   const files = fs.readdirSync(frameDir);
   assert.equal(files.length, 1);
   assert.equal(files[0], `${photo.id}.png`);
@@ -349,7 +349,7 @@ test('GET /api/standby · /api/status — 대기 화면 요약을 함께 준다'
   assert.equal(standby.body.dday[0].label, 'D-51');
   assert.equal(standby.body.schedule.events[0].title, '저녁 약속');
   assert.equal(standby.body.photos.length, 1);
-  assert.equal(standby.body.slideshow.intervalSec, 8);
+  assert.equal(standby.body.slideshow.intervalSec, 12);
   assert.equal(standby.body.slideshow.count, 1);
 
   const status = await s.get('/api/status');

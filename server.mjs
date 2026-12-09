@@ -25,6 +25,9 @@ server.listen(config.port, config.host, () => {
   const timetree = app.timetree.status();
   console.log(`[homehub] 타임트리: ${timetree.label}${timetree.enabled ? ` · ${timetree.intervalMinutes}분마다` : ''}${timetree.needsReconnect ? ' · 재연결 필요' : ''}`);
   app.timetree.start({ syncOnStart: config.timetree.syncOnStart });
+
+  // 날씨를 미리 받아 둔다 — 첫 화면이 기본값으로 비어 보이지 않게(실패해도 조용히 넘어감).
+  app.weather.refresh();
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
