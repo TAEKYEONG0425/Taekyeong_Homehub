@@ -2407,7 +2407,7 @@ body.night .voice-live-conf { background: #202a31; color: var(--ink-2); }
   align-items: flex-start;
   gap: 10px;
 }
-.thinq-head .state-chip { flex: 0 0 auto; max-width: 54%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thinq-head .state-chip { flex: 0 0 auto; max-width: 62%; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .thinq-icon { font-size: 22px; line-height: 1.2; }
 .thinq-titles { min-width: 0; flex: 1; }
 .thinq-titles h3 { margin: 0 0 2px; font-size: 15px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
