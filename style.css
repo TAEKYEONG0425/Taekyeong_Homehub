@@ -1324,11 +1324,14 @@ body.sheet-open { overflow: hidden; }
   grid-template-columns: minmax(0, 38%) minmax(0, 1fr);
   gap: 0;
   margin: 0;
+  height: 100dvh;
   min-height: 100dvh;
   align-items: stretch;
+  overflow: hidden;
 }
 
-.app[data-panel="standby"] .pane { display: flex; min-height: 100dvh; }
+/* 왼쪽 패널은 화면 높이에 고정하고, 그 안에서만 스크롤한다(잘림 방지). */
+.app[data-panel="standby"] .pane { display: flex; min-width: 0; height: 100dvh; min-height: 0; overflow: hidden; }
 .app[data-panel="standby"] .side {
   position: static;
   order: 0;
@@ -1350,7 +1353,10 @@ body.panel-standby .voicebar { display: none; }
   position: relative;
   display: flex;
   width: 100%;
-  min-height: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
   padding: clamp(14px, 2vw, 34px) clamp(14px, 2vw, 30px) clamp(12px, 1.6vw, 24px);
   background:
     radial-gradient(90% 60% at 0% 0%, #fffdf8 0%, rgba(255, 253, 248, 0) 70%),
@@ -1366,9 +1372,14 @@ body.panel-standby .voicebar { display: none; }
   max-width: 560px;
   margin: 0 auto;
   min-height: 0;
+  /* 아래 "제어판 열기" 알약이 목록을 가리지 않도록 패널 흐름 안에 둔다 */
+  padding-bottom: 2px;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+  touch-action: pan-y;
 }
 .standby-left::-webkit-scrollbar { width: 0; height: 0; }
 
@@ -1404,8 +1415,8 @@ body.panel-standby .voicebar { display: none; }
   box-shadow: 0 2px 8px rgba(120, 86, 40, .12);
 }
 
-.standby-views { display: flex; flex-direction: column; gap: clamp(10px, 1.1vw, 15px); flex: 1 1 auto; min-height: 0; }
-.standby-view { display: flex; flex-direction: column; gap: clamp(9px, 1vw, 14px); flex: 1 1 auto; min-height: 0; }
+.standby-views { display: flex; flex-direction: column; gap: clamp(10px, 1.1vw, 15px); flex: 0 0 auto; min-height: 0; }
+.standby-view { display: flex; flex-direction: column; gap: clamp(9px, 1vw, 14px); flex: 0 0 auto; min-height: 0; }
 .standby-view[hidden] { display: none !important; }
 
 /* 시계 */
@@ -1712,8 +1723,12 @@ body.panel-standby .voicebar { display: none; }
 
 .frame {
   position: relative;
-  flex: 1 1 auto;
-  min-height: min(46vh, 380px);
+  /* 사진 혼자 화면을 다 먹지 않도록 뷰포트에 맞춰 높이를 묶는다 */
+  flex: 0 0 auto;
+  height: clamp(170px, 34vh, 380px);
+  min-height: 0;
+  max-height: 46vh;
+  max-height: 46dvh;
   border-radius: var(--radius);
   overflow: hidden;
   background: linear-gradient(150deg, #f3e6d2, #e8d6bb);
@@ -1760,7 +1775,8 @@ body.panel-standby .voicebar { display: none; }
 .frame-step { width: 44px; height: 44px; padding: 0; font-size: 20px; line-height: 1; border-radius: 50%; }
 .frame-actions .ghost-btn[aria-expanded="true"] { background: #fff; border-color: #d8c8b2; }
 
-.frame-manage { border-radius: var(--radius-sm); background: rgba(255, 255, 255, .9); border: 1px solid rgba(228, 214, 194, .85); padding: 8px 12px; max-height: 30vh; overflow-y: auto; }
+/* 목록은 왼쪽 패널 스크롤에 맡긴다 — 안쪽에 또 스크롤이 생기면 끝까지 내려가지 않는다 */
+.frame-manage { border-radius: var(--radius-sm); background: rgba(255, 255, 255, .9); border: 1px solid rgba(228, 214, 194, .85); padding: 8px 12px; }
 .frame-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 2px 0 8px; border-bottom: 1px solid rgba(236, 226, 212, .8); }
 .frame-settings label { font-size: 12px; font-weight: 700; color: #4c4034; }
 .frame-settings select {
@@ -1780,8 +1796,7 @@ body.panel-standby .voicebar { display: none; }
 /* 안내 바 */
 
 .standby-open {
-  position: sticky;
-  bottom: 0;
+  position: static;
   align-self: center;
   margin-top: auto;
   display: inline-flex;
@@ -2091,13 +2106,14 @@ body.panel-standby .voicebar { display: none; }
 @media (max-width: 820px), (max-width: 1000px) and (orientation: portrait) {
   body.panel-standby { overflow: auto; }
   .app[data-panel="standby"] { min-height: 0; }
-  .app[data-panel="standby"] .shell { grid-template-columns: minmax(0, 1fr); min-height: 0; }
-  .app[data-panel="standby"] .pane { min-height: 0; }
+  .app[data-panel="standby"] .shell { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; overflow: visible; }
+  .app[data-panel="standby"] .pane { height: auto; min-height: 0; overflow: visible; }
   .app[data-panel="standby"] .side { height: auto; min-height: 0; }
   .app[data-panel="standby"] .mascot-card { height: 34vh; min-height: 300px; max-height: 420px; }
   .app[data-panel="standby"] .mascot-img { height: min(32vh, 92%); }
-  .standby { padding-bottom: clamp(58px, 7vw, 74px); }
-  .standby-left { max-width: 640px; }
+  /* 한 칸으로 쌓이는 화면은 페이지가 대신 내려가므로 패널을 가두지 않는다 */
+  .standby { height: auto; overflow: visible; padding-bottom: clamp(58px, 7vw, 74px); }
+  .standby-left { max-width: 640px; overflow: visible; padding-bottom: 0; }
   .bubble { min-height: 0; }
 }
 
@@ -2133,11 +2149,13 @@ body.panel-standby .voicebar { display: none; }
 /* 가로가 짧은 폰(폴드7 커버·가로) — 왼쪽 패널이 스크롤된다 */
 @media (max-height: 520px) and (min-width: 620px) {
   body.panel-standby { overflow: hidden; }
-  .app[data-panel="standby"] .shell { grid-template-columns: minmax(0, 42%) minmax(0, 1fr); min-height: 100dvh; }
+  .app[data-panel="standby"] .shell { grid-template-columns: minmax(0, 42%) minmax(0, 1fr); height: 100dvh; min-height: 100dvh; }
+  .app[data-panel="standby"] .pane { height: 100dvh; min-height: 0; }
   .app[data-panel="standby"] .side { height: 100dvh; min-height: 0; }
   .app[data-panel="standby"] .mascot-card { height: 100%; min-height: 0; }
-  .standby { padding: 12px 14px 52px; }
-  .standby-left { overflow-y: auto; padding-right: 2px; }
+  .standby { height: 100%; padding: 12px 14px 10px; }
+  .standby-left { overflow-y: auto; }
+  .frame { height: clamp(120px, 40vh, 220px); max-height: none; }
   .standby-clock { font-size: 38px; }
   .standby-weather { padding: 8px 12px; }
   .app[data-panel="standby"] .mascot-img { height: 88%; }
@@ -2346,3 +2364,81 @@ body.night .timer-btn.is-primary { background: linear-gradient(150deg, #3a8a76, 
 body.night .baby-summary { background: linear-gradient(160deg, #16221f, #141b20 62%); }
 body.night .baby-summary-line.baby-awake { color: var(--ink); }
 body.night .voice-live-conf { background: #202a31; color: var(--ink-2); }
+
+/* ---------------------------------------------------------- LG ThinQ 실기기 */
+
+.thinq-section { scroll-margin-top: 20px; }
+
+.thinq-badge {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #7d6b57;
+  background: #f4ede2;
+  border: 1px solid #e8dcc8;
+  border-radius: 999px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+.thinq-badge[data-state="ok"] { color: #2f7d6a; background: #e9f5f1; border-color: #cfe8e0; }
+.thinq-badge[data-state="warn"] { color: #b8812f; background: #fdf3e2; border-color: #f0dcc0; }
+
+.thinq-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.thinq-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 20px rgba(20, 26, 33, .04);
+}
+.thinq-card[data-online="false"] { background: #f7f8fa; border-style: dashed; }
+.thinq-card[data-online="false"] .thinq-titles h3 { color: var(--muted); }
+
+.thinq-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.thinq-icon { font-size: 22px; line-height: 1.2; }
+.thinq-titles { min-width: 0; flex: 1; }
+.thinq-titles h3 { margin: 0 0 2px; font-size: 15px; font-weight: 800; letter-spacing: -.01em; }
+.thinq-titles p { margin: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.thinq-body { display: flex; align-items: center; justify-content: flex-end; min-height: 34px; }
+.thinq-actions .chip { min-height: 34px; }
+.thinq-readonly { font-size: 11.5px; color: var(--muted); }
+.thinq-empty { grid-column: 1 / -1; margin: 0; padding: 14px 4px; font-size: 13px; color: var(--muted); }
+
+.thinq-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.thinq-refresh {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+.thinq-refresh:active { transform: scale(.97); }
+
+body.night .thinq-card { background: #161d23; border-color: #24303a; }
+body.night .thinq-card[data-online="false"] { background: #131920; }
+body.night .thinq-refresh { background: #1d2b28; border-color: #2c443d; color: #cbe6dd; }

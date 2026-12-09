@@ -623,14 +623,46 @@ curl -X POST http://127.0.0.1:8787/api/timetree/config \
 - TimeTree 웹 API는 공식 API가 아니라 웹 내부 API입니다. 응답 모양이 바뀌면 `lastError`에 `HTTP n`·`응답을 읽지 못했어요` 같은 문구가 남고, 그때는 ICS 방식으로 우회할 수 있습니다.
 - 세션 파일은 `data/timetree-session.json`(0600)에만 있습니다. 백업·이전할 때 이 파일과 `data/timetree-config.json`을 함께 옮기면 됩니다.
 
-## 12. 환경변수
+## 12. LG ThinQ Connect(공식 API) — 실기기 조회·제어
+
+LG ThinQ Connect의 공식 REST API(`https://api-kic.lgthinq.com`)를 그대로 씁니다. OAuth 흐름 없이 PAT(Personal Access Token)만 있으면 됩니다.
+
+- 발급: <https://connect-pat.lgthinq.com> 에서 ThinQ 계정으로 로그인 → 새 토큰(범위는 쓰려는 기기) → `thinqpat_…`
+- 서버 환경변수(오라클은 `/home/ubuntu/.config/homehub.env`, `chmod 600`): `THINQ_TOKEN`, 필요하면 `THINQ_URL`(기본 `https://api-kic.lgthinq.com`), `THINQ_COUNTRY`(기본 `KR`), `THINQ_CLIENT_ID`(기본 `taekyeong-homehub`). 토큰은 로그·응답·저장소에 넣지 않습니다.
+
+| 엔드포인트 | 하는 일 |
+| --- | --- |
+| `GET /api/thinq` (=`/api/thinq/devices`, `?refresh=1`) | 기기 목록 + 각 기기 상태 요약(서버 20초 캐시, `refresh=1`은 즉시) |
+| `GET /api/thinq/status` | 연동 여부·연결 대수만(상태 폴링용, `/api/status`의 `thinq`와 같음) |
+| `GET /api/thinq/devices/{deviceId}` | 그 기기의 원본 `state` + 요약 + 전원 지원 여부 |
+| `POST /api/thinq/devices/{deviceId}/power` | `{"on": true}` / `{"on": false}` — 기기가 지원하는 방향만 보냄 |
+| `POST /api/thinq/devices/{deviceId}/control` | `{"operation": {"airConOperationMode": "POWER_ON"}}` 같은 원본 제어(허용 그룹만) |
+
+```bash
+curl -s http://127.0.0.1:8787/api/thinq | jq '.count, .onlineCount, .devices[] | {alias, typeLabel, stateText, power}'
+curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/power \
+  -H 'Content-Type: application/json' -d '{"on": false}'
+```
+
+- 기기 종류별 전원 지원(실계정 프로필로 확인): 에어컨·스타일러 켜기/끄기, 세탁기·건조기 끄기만, 식기세척기·냉장고 조회만. 켜기가 없는 기기는 앱에서 코스를 골라야 합니다.
+- 상태가 배열로 오는 기기(세탁기)는 첫 항목을 씁니다. 416 + `code 1222`("Not connected device")는 `offline`으로 표시하고 나머지 기기는 그대로 보여 줍니다.
+- 음성·`POST /api/command`도 `THINQ_TOKEN`이 있으면 같은 어댑터로 실기기에 보냅니다: `{"route":"thinq","target":"climate.living_aircon","action":"turn_off"}`, `target`에 `thinq.<deviceId>`나 기기 별칭(예: `건조기`)도 됩니다.
+- 캐시: 기기 목록 120초, 상태 스냅샷 20초(env로 조정). `/api/status`는 캐시만 돌려주고 뒤에서 새로 읽어 LG 쪽 요청이 몰리지 않게 합니다.
+
+## 13. 환경변수
 
 | 이름 | 기본 | 설명 |
 | --- | --- | --- |
 | `PORT` / `HOST` | `8787` / `0.0.0.0` | 서버 주소 |
 | `HOMEHUB_DATA_DIR` | `data` | 상태·캐시 파일 폴더 |
 | `HA_URL` / `HA_TOKEN` | – | 있으면 Home Assistant REST 실제 호출, 없으면 시뮬레이션 |
-| `THINQ_URL` / `THINQ_TOKEN` | – | 있으면 ThinQ 어댑터로 전달, 없으면 시뮬레이션 |
+| `THINQ_TOKEN` | – | LG ThinQ Connect PAT. 있으면 실제 기기 조회·제어 |
+| `THINQ_URL` | `https://api-kic.lgthinq.com` | ThinQ API 주소 |
+| `THINQ_COUNTRY` / `THINQ_CLIENT_ID` | `KR` / `taekyeong-homehub` | `x-country`·`x-client-id` 헤더 |
+| `THINQ_API_KEY` | LG 공개 키 | `x-api-key`(비밀값 아님) |
+| `THINQ_TIMEOUT_MS` | `8000` | ThinQ 요청 제한 시간 |
+| `THINQ_SNAPSHOT_TTL_MS` / `THINQ_DEVICE_TTL_MS` | `20000` / `120000` | 상태·기기 목록 캐시 |
+| `THINQ_PROXY_URL` | – | 예전 홈허브→홈허브 프록시를 쓸 때만 |
 | `WOL_MAC` / `WOL_BROADCAST` / `WOL_PORT` | – / `255.255.255.255` / `9` | 있으면 UDP 매직 패킷 실제 전송 |
 | `WEATHER_PLACE` / `WEATHER_TEMP` / `WEATHER_COND` / `WEATHER_ICON` / `WEATHER_DUST` / `WEATHER_HIGH` / `WEATHER_LOW` | 대구/3/맑음/clear/보통/8/-2 | 날씨 값 |
 | `NORR_URL` / `NORR_ROOM` / `NORR_KEY` | – | NORR 방 연동(셋 다 있어야 동작) |
@@ -649,10 +681,10 @@ curl -X POST http://127.0.0.1:8787/api/timetree/config \
 | `TIMETREE_SYNC_ON_START` | `1` | 서버를 켤 때 한 번 동기화할지 |
 | `HOMEHUB_TIMETREE_CONFIG_FILE` / `HOMEHUB_TIMETREE_SESSION_FILE` / `HOMEHUB_TIMETREE_ICS_FILE` | `data/timetree-config.json` / `data/timetree-session.json` / `data/timetree-upload.ics` | 저장 위치 재정의 |
 
-## 13. 테스트
+## 14. 테스트
 
 ```bash
 node --test test/*.test.mjs
 ```
 
-`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동은 가짜 방 서버(`test/helpers.mjs`)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
+`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API는 가짜 서버(목업 fetch)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
