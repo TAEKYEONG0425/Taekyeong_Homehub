@@ -724,7 +724,75 @@ curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/temperature \
 - 캐시: 기기 목록 120초, 상태 스냅샷 20초(env로 조정). `/api/status`는 캐시만 돌려주고 뒤에서 새로 읽어 LG 쪽 요청이 몰리지 않게 합니다.
 - **TV·일반조명·난방·환기·가스밸브는 이 API에 없습니다**(실계정 10대 모두 백색가전). 앱에만 있는 기기는 8-C의 링콩 릴레이(`thinqapp`)로 조작합니다.
 
-## 13. 환경변수
+## 13. 시간 예약(루틴) — 정해진 시각에 가전 켜고 끄기
+
+서버가 시계를 보고 실행합니다. 화면(아이패드)이 액자로 돌아가거나 Safari가 탭을 재워도 약속한 시각에 실행됩니다. 확인 주기는 기본 **30초**(`HOMEHUB_ROUTINE_TICK_MS`)이고, 예약 시각이 지난 뒤 **2분**(`HOMEHUB_ROUTINE_GRACE_MS`)까지는 한 번 실행합니다(서버가 잠깐 멈췄다 와도 놓치지 않게).
+
+- **중복 실행 방지** — `state.routines[].lastRunKey`에 `'YYYY-MM-DD HH:MM'`을 남기고 `state.json`에 저장합니다. 같은 분에 두 번 확인해도, 서버를 다시 켜도 같은 예약이 두 번 실행되지 않습니다.
+- **반복**
+  - `once` — `date`(`YYYY-MM-DD`) + `time`(`HH:MM`). 실행하면 `enabled:false`로 스스로 꺼집니다.
+  - `daily` — 매일 `time`.
+  - `weekdays` — `days`(0=일 … 6=토) 중 고른 요일 + `time`.
+- **실행 경로** — 공식 ThinQ 기기는 서버가 ThinQ로 직접 보내고(`route:"thinq"`), ThinQ 앱에만 있는 기기(TV·조명·난방·환기·가스밸브)는 링콩 릴레이 큐에 넣습니다(`route:"thinqapp"`, 폰이 `params.text` 지시문대로 LG ThinQ 앱을 누름). 둘 다 `POST /api/command`와 같은 실행기를 거칩니다.
+- **안전** — 주방 가스밸브는 **닫기(잠그기)만**. `turn_on`은 만들 때 400(`unsafe_action`)으로 거부하고, 저장 파일이 손으로 바뀌어 들어와도 실행 단계에서 다시 막습니다(폰에 명령이 가지 않음).
+
+| 엔드포인트 | 하는 일 |
+| --- | --- |
+| `GET /api/routines` | 예약 목록 + 예약할 수 있는 기기 목록(`targets`) + 시간대·한도 |
+| `POST /api/routines` | 예약 추가(201) |
+| `PATCH /api/routines/:id` (별칭 `POST /api/routines/:id`) | 이름·시각·반복·`enabled` 등을 고침. `{"enabled": false}`로 일시정지 |
+| `DELETE /api/routines/:id` (별칭 `POST /api/routines/:id/delete`) | 예약 삭제 |
+
+예약 객체:
+
+```json
+{
+  "id": "rt_1a2b3c4d5e6f",
+  "name": "아침에 티비 켜기",
+  "route": "thinqapp",
+  "target": "tv",
+  "action": "turn_on",
+  "params": {},
+  "type": "daily",
+  "date": null,
+  "time": "07:40",
+  "days": [],
+  "enabled": true,
+  "lastRunKey": "2026-12-10 07:40",
+  "lastRunAt": "2026-12-09T22:40:05.000Z",
+  "lastResult": { "ok": true, "message": "링콩 릴레이로 LG ThinQ 앱에 TV 제어 명령을 보냈어요. (TV 켜기)" },
+  "runCount": 3,
+  "targetLabel": "TV",
+  "actionLabel": "켜기",
+  "repeatText": "매일 07:40",
+  "nextRunAt": "2026-12-10T22:40:00.000Z"
+}
+```
+
+- `targets`의 각 기기는 `{ route, target, label, icon, kind, actions:[{ action, label, options? }] }`입니다. 화면은 이 목록으로 기기·동작 선택 칸을 그립니다.
+- `params`는 동작에 필요한 값만: 에어컨 `temperature`(16~30)·`mode`(냉방·제습·송풍·자동·난방)·`wind`(약·중·강·자동), 조명 `brightness_pct`.
+- `GET /api/status`의 `routines`에도 같은 목록이 실려 처음 화면이 한 번에 그려집니다.
+
+```bash
+curl -s http://127.0.0.1:8787/api/routines | jq '.routines[] | {name, repeatText, enabled, lastRunAt}'
+curl -X POST http://127.0.0.1:8787/api/routines -H 'Content-Type: application/json' \
+  -d '{"route":"thinqapp","target":"light.living","action":"turn_off","type":"daily","time":"23:00"}'
+curl -X POST http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f -H 'Content-Type: application/json' -d '{"enabled": false}'
+curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
+```
+
+말로도 만듭니다(`POST /api/voice`) — 문장에 **예약·매일·평일·주말·매주** 같은 말과 시각이 함께 있어야 예약으로 읽습니다.
+
+```
+매일 아침 7시 40분에 티비 켜줘 예약        → thinqapp tv · turn_on · daily 07:40
+밤 11시에 거실 불 꺼줘 예약                → thinqapp light.living · turn_off · daily 23:00
+내일 오전 8시에 거실 에어컨 켜줘 예약      → thinq climate.living_aircon · turn_on · once 내일 08:00
+평일 아침 7시에 난방 켜줘 예약             → thinqapp heat.living · turn_on · weekdays 1~5 07:00
+매주 월수금 저녁 8시에 세대 환기시스템 꺼줘 예약
+매일 7시 30분에 주방 가스밸브 잠가줘 예약
+```
+
+## 14. 환경변수
 
 | 이름 | 기본 | 설명 |
 | --- | --- | --- |
@@ -757,11 +825,13 @@ curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/temperature \
 | `TIMETREE_TIMEOUT_MS` | `12000` | 타임트리·ICS 요청 제한 시간 |
 | `TIMETREE_SYNC_ON_START` | `1` | 서버를 켤 때 한 번 동기화할지 |
 | `HOMEHUB_TIMETREE_CONFIG_FILE` / `HOMEHUB_TIMETREE_SESSION_FILE` / `HOMEHUB_TIMETREE_ICS_FILE` | `data/timetree-config.json` / `data/timetree-session.json` / `data/timetree-upload.ics` | 저장 위치 재정의 |
+| `HOMEHUB_ROUTINE_TICK_MS` | `30000` | 시간 예약을 몇 초마다 확인할지(5초~5분) |
+| `HOMEHUB_ROUTINE_GRACE_MS` | `120000` | 예약 시각이 지난 뒤 이만큼까지는 실행(30초~15분) |
 
-## 14. 테스트
+## 15. 테스트
 
 ```bash
 node --test test/*.test.mjs
 ```
 
-`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API는 가짜 서버(목업 fetch)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
+`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·시간 예약(루틴)·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API는 가짜 서버(목업 fetch)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.

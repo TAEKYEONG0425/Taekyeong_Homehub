@@ -26,12 +26,17 @@ server.listen(config.port, config.host, () => {
   console.log(`[homehub] 타임트리: ${timetree.label}${timetree.enabled ? ` · ${timetree.intervalMinutes}분마다` : ''}${timetree.needsReconnect ? ' · 재연결 필요' : ''}`);
   app.timetree.start({ syncOnStart: config.timetree.syncOnStart });
 
+  // 시간 예약(루틴) — 화면이 액자로 돌아가도, 서버가 30초마다 도래한 예약을 실행한다.
+  const routines = app.routines.start();
+  console.log(`[homehub] 시간 예약: ${app.routines.list().length}개 · ${Math.round(routines.intervalMs / 1000)}초마다 확인`);
+
   // 날씨를 미리 받아 둔다 — 첫 화면이 기본값으로 비어 보이지 않게(실패해도 조용히 넘어감).
   app.weather.refresh();
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    app.routines.stop();
     app.timetree.stop();
     app.store.save();
     server.close(() => process.exit(0));

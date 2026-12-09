@@ -2617,3 +2617,106 @@ body.night .thinq-step, body.night .thinq-input { background: #1b232b; border-co
 body.night .thinq-chip[aria-pressed="true"] { background: #1d2b28; border-color: #2c443d; color: #cbe6dd; }
 body.night .thinq-banner { background: linear-gradient(135deg, #235c4f 0%, #2f7d6a 100%); }
 
+
+/* ---------------------------------------------- 시간 예약(루틴) */
+.routines-badge {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #7d6b57;
+  background: #f4ede2;
+  border: 1px solid #e8dcc8;
+  border-radius: 999px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+.routines-badge[data-state="ok"] { color: #2f7d6a; background: #e9f5f1; border-color: #cfe8e0; }
+.routines-badge[data-state="warn"] { color: #b8812f; background: #fdf3e2; border-color: #f0dcc0; }
+
+.routine-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
+  background: #fff;
+  border: 1px solid #e8e2d8;
+  box-shadow: 0 10px 24px rgba(90, 74, 52, .05);
+}
+.routine-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.routine-row .sheet-field { margin-bottom: 0; }
+.routine-row[hidden] { display: none; }
+.routine-name-field { margin-bottom: 0; }
+#routine-time, #routine-device, #routine-action, #routine-repeat, #routine-date, #routine-temp, #routine-mode, #routine-wind { min-height: 42px; }
+
+.routine-days { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.routine-days[hidden] { display: none; }
+.routine-days-label { font-size: 12.5px; font-weight: 700; color: var(--ink-2); margin-right: 2px; }
+.routine-day {
+  min-width: 44px;
+  min-height: 44px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  color: #7d6b57;
+  background: #faf7f1;
+  border: 1px solid #e9e1d4;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.routine-day[aria-pressed="true"] {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.routine-day:active { transform: scale(.96); }
+
+.routine-form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.routine-form-actions .primary-btn { min-height: 44px; }
+.routine-hint { flex: 1 1 220px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+
+.routine-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.routine-empty {
+  padding: 16px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  background: #faf7f1;
+  border: 1px dashed #e6ddcd;
+  border-radius: var(--radius-sm);
+}
+.routine-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: #fff;
+  border: 1px solid #e8e2d8;
+  box-shadow: 0 8px 18px rgba(90, 74, 52, .04);
+}
+.routine-item[data-enabled="false"] { background: #faf8f4; opacity: .78; }
+.routine-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.routine-when { font-size: 15px; font-weight: 850; color: var(--ink); }
+.routine-what { font-size: 13px; font-weight: 650; color: #4d4438; overflow-wrap: anywhere; }
+.routine-last { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.routine-item[data-enabled="false"] .routine-when { color: #8b7d6b; }
+.routine-item-actions { display: flex; flex-shrink: 0; gap: 6px; }
+.routine-item-actions .mini-btn { min-height: 40px; }
+.routine-del { color: #a9473f; }
+
+body.night .routine-form,
+body.night .routine-item { background: #1b232b; border-color: #2c3742; }
+body.night .routine-day { background: #202a33; border-color: #2c3742; color: #c8d2da; }
+body.night .routine-item[data-enabled="false"] { background: #161d24; }
+body.night .routine-when { color: var(--ink); }
+body.night .routine-what { color: #c8d2da; }
+
+@media (max-width: 620px) {
+  .routine-form { padding: 14px 14px; }
+  .routine-item { flex-direction: column; align-items: stretch; gap: 10px; }
+  .routine-item-actions { justify-content: flex-end; }
+  .routine-form-actions { flex-direction: column; align-items: stretch; }
+  .routine-form-actions .primary-btn { width: 100%; }
+}
