@@ -86,6 +86,12 @@
 
 씬(`scene`)은 백엔드가 기기 그룹으로 확장하는 것을 전제로 합니다. 프론트엔드도 미리 로컬 상태를 맞춰 두지만, 최종 권위는 백엔드 응답입니다.
 
+- 프론트엔드(`app.js`)는 씬을 `{ "route": "scene", "scene": "living", "params": {} }` 처럼 `target` 없이 보냅니다. 백엔드는 `scene`(최상위)과 `params.scene` 둘 다 받습니다.
+- 에이전트 호출은 `{ "route": "agent", "agent": "homebrain", "action": "call" }` 처럼 `target` 대신 `agent` 필드로 올 수 있습니다. 백엔드는 `agent`를 `homebrain`/`imaju`/`nocktown`/`vehicle.primary`로 해석합니다.
+- `ha`의 TV는 `toggle`도 받습니다.
+- 세탁기 `pause`는 이미 멈춰 있어도 `ok: true`로 답합니다(프론트가 데모 모드로 내려가지 않도록).
+- 씬 확장: `sleep`(취침 — 불·TV·에어컨 모두 끄기)을 추가로 지원합니다. 음성 "취침""잘 자"가 씁니다.
+
 ## 3. `GET /api/weather`
 
 ```json
@@ -110,3 +116,251 @@
 - 눈에 보이는 모든 조작은 로컬 상태로 즉시 반영되고, 잠시 뒤 `완료` 말풍선과 `· 데모` 토스트
 - PC는 7초 뒤 온라인, 세탁기는 2초마다 2% 진행 같은 간단한 시뮬레이션 포함
 - 백엔드가 살아나면 60초 주기 재확인에서 자동으로 실기기 모드로 복귀
+
+---
+
+# 백엔드 확장 규격 (v0.1)
+
+기존 1~4절 계약은 그대로 두고, 육아 타이머·음성·몬치치·링콩 릴레이를 더했습니다. 모든 응답은 JSON이고, 실패는 HTTP 4xx/5xx 또는 `{ "ok": false, "message": "..." }` 입니다.
+
+## 5. 육아 타이머
+
+### 항목과 기본 간격
+
+| id | label | 아이콘 | 기본 간격 |
+| --- | --- | --- | --- |
+| `feeding` | 수유·분유 | 🍼 | 180분 |
+| `sleep` | 수면·낮잠 | 😴 | 150분 |
+| `diaper` | 기저귀 | 🧷 | 120분 |
+| `bath` | 목욕 | 🛁 | 1440분 |
+| `solid` | 이유식·유축 | 🥣 | 240분 |
+
+간격은 `TIMER_INTERVALS="feeding=180,sleep=150"` 또는 `TIMER_FEEDING_MINUTES=180` 같은 환경변수로 바꿉니다.
+
+### 타이머 상태 객체
+
+```json
+{
+  "id": "feeding",
+  "label": "수유·분유",
+  "short": "수유",
+  "icon": "🍼",
+  "intervalMinutes": 180,
+  "running": true,
+  "startedAt": "2026-12-09T02:10:00.000Z",
+  "elapsedMs": 1860000,
+  "lastRecordedAt": "2026-12-09T01:20:00.000Z",
+  "nextDueAt": "2026-12-09T04:20:00.000Z",
+  "dueInMs": 2940000,
+  "status": "running",
+  "history": [
+    { "kind": "log", "at": "2026-12-09T01:20:00.000Z", "durationMs": null, "note": "분유", "amountMl": 80 },
+    { "kind": "start", "at": "2026-12-09T02:10:00.000Z", "durationMs": null, "note": null, "amountMl": null }
+  ]
+}
+```
+
+- `elapsedMs`는 돌아가는 중이면 지금까지의 시간을 더해 계산해 줍니다.
+- `nextDueAt`은 `(lastRecordedAt ?? startedAt) + intervalMinutes`입니다.
+- `status`: `running` | `paused` | `idle`
+- `history[].kind`: `start` | `pause` | `log` | `record` (최근 10개를 응답, 내부로는 30개 보관)
+- 상태는 `data/state.json`에 저장되어 서버를 다시 띄워도 이어집니다.
+
+### `GET /api/timers`
+
+```json
+{ "ok": true, "timers": [ ... ], "timersById": { "feeding": { ... } }, "alerts": [ ... ] }
+```
+
+### `POST /api/timers/:id/start` · `pause` · `reset` · `log`
+
+- `start` — 시작 또는 재개. 이미 돌고 있으면 `already: true`.
+- `pause` — 일시정지. 흐른 시간은 `elapsedMs`에 남습니다.
+- `reset` — 리셋. 본문 `{ "record": true, "note": "...", "amountMl": 80 }`이면 지금까지의 시간을 기록으로 남기고 다음 예정 시각을 다시 잡습니다.
+- `log` — 즉시 1회 기록(기저귀 교체, 분유량 등). 본문 `{ "note": "...", "amountMl": 80 }` 선택. 돌고 있던 타이머는 그 시점에 마감합니다.
+
+응답: `{ "ok": true, "message": "수유·분유 타이머를 시작했어요.", "speech": "...", "timer": { ... }, "timers": [ ... ], "timerAlerts": [ ... ], "mascot": { ... }, "devices": { ... } }`
+
+### `GET /api/timers/alerts`
+
+```json
+{
+  "ok": true,
+  "count": 1,
+  "alerts": [
+    {
+      "id": "feeding",
+      "label": "수유·분유",
+      "icon": "🍼",
+      "level": "soon",
+      "minutes": 12,
+      "nextDueAt": "2026-12-09T04:20:00.000Z",
+      "message": "수유·분유 시간이 12분 남았어요.",
+      "speech": "곧 수유 시간이에요. 12분 남았어요.",
+      "mascot": "수유 시간이 곧 와요! 12분 남았어 🍼",
+      "mascotSituation": "timer_soon"
+    }
+  ],
+  "mascot": { "name": "몬치치", "text": "..." },
+  "generatedAt": "2026-12-09T04:08:00.000Z"
+}
+```
+
+- `level`: `soon`(기본 15분 이내) / `due`(도착) / `overdue`(5분 넘게 지남). `minutes`는 초과일 때 음수.
+- 알림이 있으면 `GET /api/status`·`GET /api/mascot`의 `mascot`도 그 대사를 먼저 합니다(저장 상태는 바꾸지 않음).
+- `GET /api/status`에 `timers`, `timersById`, `timerAlerts`가 함께 실립니다.
+
+## 6. 음성 명령
+
+`POST /api/voice` — 파싱과 실행을 한 번에 합니다. 아이패드 Web Speech API(`ko-KR`)와 링콩 앱 「금콩아」가 같은 규격을 씁니다.
+
+```json
+{ "text": "분유 타이머 시작해" }
+```
+
+```json
+{
+  "ok": true,
+  "handled": true,
+  "text": "분유 타이머 시작해",
+  "intents": ["timer.start"],
+  "commands": [{ "route": "timer", "target": "feeding", "action": "start", "params": {} }],
+  "results": [{ "ok": true, "message": "수유·분유 타이머를 시작했어요.", "speech": "...", "pending": false, "commandId": null }],
+  "speech": "수유·분유 타이머를 시작했어요.",
+  "devices": { "light": { "on": false, "brightness": 70 }, "ac": { "on": false, "temp": 24, "mode": "냉방" } },
+  "timers": [ ... ],
+  "timerAlerts": [ ... ],
+  "mascot": { "state": "timer_start", "mood": "cheer", "text": "타이머 시작! 같이 잘 세어 볼게 ⏱️" }
+}
+```
+
+- 못 알아들으면 HTTP 200 + `{ "ok": false, "handled": false, "speech": "무슨 말인지 못 알아들었어요..." }` — 프론트는 `speech`를 읽어 주고 데모 모드로 내려가지 않습니다.
+- `speech`는 몬치치 TTS용 짧은 한국어 문장입니다.
+- 여러 명령은 `,`·`그리고`·`~하고`로 나눠 순서대로 실행합니다. (`"거실 불 켜고 티비도 켜"` → 2개)
+
+| 말 | 해석 |
+| --- | --- |
+| 분유 타이머 시작해 / 수유 멈춰 / 수유 리셋 | `timer` start · pause · reset |
+| 방금 아기 낮잠 잤어 / 기저귀 갈았어 / 수유 80ml 먹였어 | `timer` log (`amountMl`) |
+| 거실 불 꺼 / 불 40퍼센트로 켜 | `ha` light `turn_off` · `turn_on` |
+| 티비 볼륨 20 / 음소거 / 넷플릭스 틀어줘 | `ha` media_player |
+| 에어컨 24도로 해 줘 / 에어컨 제습 / 에어컨 꺼 | `thinq` climate |
+| 세탁기 돌려 / 세탁 멈춰 | `thinq` washer |
+| 컴퓨터 켜줘 | `wol` wake |
+| 차 시동 걸어 / 차 문 잠가 / 차 공조 22도 | `agent` vehicle (링콩) |
+| 홈브레인 불러 / 노크타운 상태 | `agent` call · status |
+| 취침 모드 / 안방 모드 / 외출 / 귀가 / 거실 모드 | `scene` (sleep · bedroom · away · entry · living) |
+| 타이머 상태 알려줘 / 수유 언제 했어 | `timer` status |
+| 오늘 날씨 어때 | `system` weather |
+| 노르에 다녀왔어 알려줘 | `norr` post |
+
+## 7. 몬치치
+
+`GET /api/mascot`
+
+```json
+{
+  "ok": true,
+  "mascot": {
+    "name": "몬치치",
+    "state": "completed",
+    "situation": "completed",
+    "mood": "proud",
+    "expression": "cheer",
+    "badge": "완료",
+    "text": "짠! 부탁한 일 깔끔하게 끝났어 ✨",
+    "line": "짠! 부탁한 일 깔끔하게 끝났어 ✨",
+    "updatedAt": "2026-12-09T04:08:00.000Z"
+  },
+  "alerts": [ ... ],
+  "pendingRelayCount": 0
+}
+```
+
+- 대사·표정은 `monchhichi-responses.json`의 `situations`에서 고릅니다. (`idle`, `listening`, `executing`, `relay_waiting`, `completed`, `error`, `unparsed`, `sleep_mode`, `away_mode`, `timer_*`, `weather`)
+- 타이머 알림이 있으면 `state`·`text`가 그 알림으로 바뀝니다(저장된 상태는 유지).
+
+## 8. 링콩 릴레이 · NORR
+
+공식 API가 없는 앱(홈브레인·이마주·노크타운·현대차 블루링크)은 홈허브가 명령을 큐에 넣고, 공기계 링콩이 가져가 실행한 뒤 결과를 돌려줍니다.
+
+### A. NORR 방 (링콩 v4.1.0과 바로 호환)
+
+홈허브 → 방 (`POST {NORR_URL}/api/rooms/{room}/messages`, `X-Mailbox-Key: {NORR_KEY}`):
+
+```text
+@링콩 [HOMEHUB_CMD] {"id":"cmd_001","route":"agent","target":"vehicle.primary","action":"engine_start","params":{"temperature":24}}
+```
+
+링콩 → 방:
+
+```text
+[HOMEHUB_RES] {"id":"cmd_001","ok":true,"message":"시동을 켰습니다.","state":{"engine":true,"locked":true,"climate":false,"temp":24}}
+```
+
+- 홈허브는 방을 쓰지 않고, 링콩이 올린 결과를 받으려면 `POST /api/norr/incoming`으로 그 글을 넘깁니다.
+
+```json
+{ "text": "[HOMEHUB_RES] {\"id\":\"cmd_001\",\"ok\":true,\"message\":\"시동을 켰습니다.\"}" }
+```
+
+응답 `{ "ok": true, "applied": 1, "ignored": 0 }`. `{ "messages": [ { "text": "..." } ] }` 또는 `{ "message": { "text": "..." } }`도 받습니다.
+
+### B. 전용 릴레이 API
+
+`GET /api/relay/pending` — 헤더 `X-Homehub-Key: {HOMEHUB_RELAY_KEY}` 또는 `Authorization: Bearer {key}` (키를 설정했을 때만 검증)
+
+```json
+{
+  "ok": true,
+  "commands": [
+    { "id": "cmd_001", "route": "agent", "target": "homebrain", "action": "call", "params": { "text": "거실 에어컨 켜줘" }, "created_at": "2026-12-09T02:05:00.000Z", "createdAt": "2026-12-09T02:05:00.000Z" }
+  ]
+}
+```
+
+`POST /api/relay/result`
+
+```json
+{ "id": "cmd_001", "ok": true, "message": "거실 에어컨을 켰습니다.", "state": { "online": true, "last": "2026-12-09T02:05:12.000Z" } }
+```
+
+- `state`는 `vehicle.primary`면 `engine`·`locked`·`climate`·`temp`, 에이전트면 `online`·`last`로 반영됩니다. 없으면 `action`으로 추정합니다.
+- 결과가 오면 큐에서 빠지고, 몬치치 대사·오피스 기록이 갱신됩니다.
+- 30분(`HOMEHUB_RELAY_TTL_MINUTES`) 동안 응답이 없으면 만료 처리합니다.
+- `GET /api/relay/pending?peek=1`은 전달 표시를 남기지 않습니다.
+
+## 9. 그 밖의 확장
+
+- `POST /api/command`에 `route: "timer"`도 받습니다. (`{ "route":"timer", "target":"feeding", "action":"log", "params":{ "amountMl":80 } }`)
+- `GET /api/health` — `{ ok, version, uptimeMs, time }`
+- `GET /api/config` — 연동 상태(비밀값 제외)와 타이머 항목·음성 예시
+- `GET /api/devices` — 예전 초안 호환용 기기 목록
+- `GET /api/status` 확장 필드: `timers`, `timersById`, `timerAlerts`, `mascot`, `relay.pending`, `integrations`
+- 정적 파일은 서버 루트에서 `index.html`, `style.css`, `app.js`, `assets/*`만 내보냅니다. `server.mjs`·`lib/`·`data/`·`docs/`는 노출되지 않습니다.
+
+## 10. 환경변수
+
+| 이름 | 기본 | 설명 |
+| --- | --- | --- |
+| `PORT` / `HOST` | `8787` / `0.0.0.0` | 서버 주소 |
+| `HOMEHUB_DATA_DIR` | `data` | 상태·캐시 파일 폴더 |
+| `HA_URL` / `HA_TOKEN` | – | 있으면 Home Assistant REST 실제 호출, 없으면 시뮬레이션 |
+| `THINQ_URL` / `THINQ_TOKEN` | – | 있으면 ThinQ 어댑터로 전달, 없으면 시뮬레이션 |
+| `WOL_MAC` / `WOL_BROADCAST` / `WOL_PORT` | – / `255.255.255.255` / `9` | 있으면 UDP 매직 패킷 실제 전송 |
+| `WEATHER_PLACE` / `WEATHER_TEMP` / `WEATHER_COND` / `WEATHER_ICON` / `WEATHER_DUST` / `WEATHER_HIGH` / `WEATHER_LOW` | 대구/3/맑음/clear/보통/8/-2 | 날씨 값 |
+| `NORR_URL` / `NORR_ROOM` / `NORR_KEY` | – | NORR 방 연동(셋 다 있어야 동작) |
+| `HOMEHUB_RELAY_KEY` | – | 릴레이 API 키(설정 시 검증) |
+| `HOMEHUB_RELAY_TTL_MINUTES` | `30` | 릴레이 명령 만료 |
+| `TIMER_INTERVALS` / `TIMER_<ID>_MINUTES` | – | 타이머 간격 재정의 |
+| `TIMER_SOON_MINUTES` | `15` | '곧' 알림 기준 |
+| `PC_BOOT_MS` | `8000` | PC 부팅 표시 시간 |
+| `HOMEHUB_CORS_ORIGIN` | `*` | CORS 허용 오리진 |
+
+## 11. 테스트
+
+```bash
+node --test test/*.test.mjs
+```
+
+`test/`에는 상태·명령·타이머·음성·릴레이·영속화 테스트가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동은 가짜 방 서버(`test/helpers.mjs`)로 검증합니다.

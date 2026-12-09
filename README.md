@@ -10,14 +10,16 @@
 ## 실행
 
 ```bash
-cd taekyeong-homehub
-python3 -m http.server 8080
-# iPad에서 http://<컴퓨터 IP>:8080 접속
+cd Taekyeong_Homehub
+node server.mjs
+# iPad에서 http://<컴퓨터 IP>:8787 접속
 ```
+
+외부 패키지가 없어 `npm install` 없이 바로 실행됩니다(Node 18+). 프론트엔드 파일은 서버가 루트에서 그대로 서빙합니다.
 
 > 음성 인식(Web Speech API)은 `https://` 또는 `localhost` 에서만 마이크가 열립니다. 실제 사용 시에는 HTTPS로 서빙하거나, 아이패드 홈 화면에 추가해 전체 화면으로 쓰세요.
 
-백엔드 없이 열어도 **데모 모드**로 바로 동작합니다. `/api/status` 가 응답하면 자동으로 실기기 모드로 전환됩니다.
+백엔드 없이 정적 서버(`python3 -m http.server 8080`)로만 열어도 **데모 모드**로 바로 동작합니다. `/api/status` 가 응답하면 자동으로 실기기 모드로 전환됩니다.
 
 ## 화면 구성
 
@@ -69,6 +71,55 @@ const CONFIG = {
 
 응답이 없거나 4xx·5xx면 화면은 **데모 모드**로 내려가 로컬 시뮬레이션으로 계속 동작하고, 상단 배지가 `데모 모드`로 바뀝니다.
 
+## 백엔드 (Node.js)
+
+외부 의존성 0개, Node 표준 모듈만 씁니다.
+
+```text
+server.mjs                 HTTP 서버 (포트 8787)
+lib/app.mjs                라우팅·정적 서빙·CORS
+lib/commands.mjs           /api/command 실행기 (ha·thinq·wol·agent·scene·timer)
+lib/ha.mjs                 Home Assistant REST 어댑터 (미설정 시 시뮬레이션)
+lib/timers.mjs             육아 타이머 계산·기록
+lib/voice-parser.mjs       한국어 음성·자연어 파서
+lib/relay.mjs              링콩 릴레이 큐 + NORR 방
+lib/office.mjs             NORR 방 읽기/쓰기 (없으면 홈허브 활동 기록)
+lib/mascot.mjs             몬치치 대사·상태
+monchhichi-responses.json  상황별 대사
+test/*.test.mjs            API·타이머·음성·릴레이 테스트
+docs/API.md                프론트 계약 + 확장 규격
+```
+
+### 이번에 더한 것
+
+- **육아 타이머** — 수유·수면·기저귀·목욕·이유식. 시작·일시정지·리셋·기록, `nextDueAt`과 임박/도착/초과 알림, `data/state.json` 영속화. (`/api/timers`, `/api/timers/:id/start|pause|reset|log`, `/api/timers/alerts`)
+- **음성 명령** — `POST /api/voice { text }` 한 번으로 파싱+실행, 몬치치 TTS용 `speech` 반환. 아이패드 Web Speech(`ko-KR`)와 링콩 「금콩아」가 같은 규격을 씁니다.
+- **링콩 릴레이** — 홈브레인·이마주·노크타운·현대차 명령을 큐에 넣고, NORR 방(`@링콩 [HOMEHUB_CMD] …`) 또는 `/api/relay/pending`·`/api/relay/result`로 주고받습니다.
+- **몬치치** — `/api/mascot`과 `monchhichi-responses.json`(타이머 알림 대사 포함).
+- **정적 서빙** — `/` → `index.html`, `/style.css`, `/app.js`, `/assets/*`. 서버 코드·상태 파일은 노출하지 않습니다.
+
+### 환경변수 (필요한 것만)
+
+```bash
+PORT=8787 HA_URL=http://homeassistant.local:8123 HA_TOKEN=... node server.mjs
+# 링콩 릴레이
+NORR_URL=https://... NORR_ROOM=... NORR_KEY=... HOMEHUB_RELAY_KEY=... node server.mjs
+# PC WOL
+WOL_MAC=AA:BB:CC:DD:EE:FF node server.mjs
+# 날씨
+WEATHER_PLACE=대구 WEATHER_TEMP=3 WEATHER_COND=맑음 WEATHER_ICON=clear WEATHER_DUST=보통 node server.mjs
+```
+
+전체 목록은 [`docs/API.md`](docs/API.md) 10절 참고. 비밀값은 `.env`(커밋 금지)나 실행 환경에만 둡니다.
+
+### 테스트
+
+```bash
+node --test test/*.test.mjs
+```
+
+상태·명령·타이머·음성·릴레이·영속화 36개 테스트. 실제 HTTP 서버를 임의 포트로 띄워 확인합니다.
+
 ## 수정 지점
 
 | 무엇 | 어디 |
@@ -86,8 +137,11 @@ const CONFIG = {
 - 명령 파서 29개 문장 테스트 통과
 - `style.css` 파서 검사 오류 0
 - 카드 HTML 태그 균형 검사 통과, 코드에서 참조하는 DOM id 44개 모두 존재
+- 백엔드 `node --test test/*.test.mjs` 36개 통과 (2회 연속)
 
 ## 보안
 
 - 저장소에 비밀값이 없습니다. `.env`, 키, 방 열쇠(`amk_...`)를 커밋하지 마세요.
 - 백엔드가 인증 헤더를 들고 있고, 프론트엔드는 같은 오리진의 API만 호출합니다.
+- 서버는 `index.html`·`style.css`·`app.js`·`assets/*`만 정적으로 내보내고, `server.mjs`·`lib/`·`data/`·`docs/`는 404입니다.
+- 집 밖에 노출할 때는 리버스 프록시 인증(또는 VPN) 뒤에 두세요. 릴레이 API는 `HOMEHUB_RELAY_KEY`로 보호합니다.
