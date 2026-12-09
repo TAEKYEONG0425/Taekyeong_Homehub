@@ -359,17 +359,22 @@ function applyRemoteStatus(data, opts = {}) {
   }
   if (data.thinq && typeof data.thinq === 'object') {
     const t = data.thinq;
-    state.thinq = {
-      ...state.thinq,
-      known: true,
-      configured: typeof t.configured === 'boolean' ? t.configured : state.thinq.configured,
-      connected: Boolean(t.connected),
-      count: Number(t.count || 0),
-      onlineCount: Number(t.onlineCount || 0),
-      error: t.error || null,
-      syncedAt: t.syncedAt || state.thinq.syncedAt,
-    };
-    renderThinq();
+    // 상태 응답이 새로고침 전에 계산되어 늦게 도착하면 'syncing'이 섞여 온다.
+    // 이미 목록을 그리고 있으면 그 값을 버려 화면이 비지 않게 한다.
+    const keep = t.error === 'syncing' && state.thinq.devices.length > 0;
+    if (!keep) {
+      state.thinq = {
+        ...state.thinq,
+        known: true,
+        configured: typeof t.configured === 'boolean' ? t.configured : state.thinq.configured,
+        connected: Boolean(t.connected),
+        count: Number(t.count || 0),
+        onlineCount: Number(t.onlineCount || 0),
+        error: t.error || null,
+        syncedAt: t.syncedAt || state.thinq.syncedAt,
+      };
+      renderThinq();
+    }
   }
   syncAll();
 }
@@ -3075,7 +3080,8 @@ function renderThinq() {
     return;
   }
   if (!t.devices.length) {
-    list.innerHTML = `<p class="thinq-empty">${esc(t.message || 'LG ThinQ 가전을 찾지 못했어요.')}</p>`;
+    const loading = t.error === 'syncing' || (!t.known && !t.error);
+    list.innerHTML = `<p class="thinq-empty">${loading ? 'LG ThinQ 가전 목록을 불러오는 중…' : esc(t.message || 'LG ThinQ 가전을 찾지 못했어요.')}</p>`;
     return;
   }
   list.innerHTML = t.devices.map(thinqCard).join('');
