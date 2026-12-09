@@ -1,0 +1,1544 @@
+'use strict';
+
+/* ==========================================================================
+   태경 홈허브 · app.js
+   - 백엔드(/api/status, /api/command, /api/weather, /api/office) 연동 훅
+   - 백엔드가 없으면 데모 모드로 자연스럽게 동작 (로컬 상태 시뮬레이션)
+   - 키·토큰은 이 파일에 넣지 않습니다.
+   ========================================================================== */
+
+/* ------------------------------------------------------------------ 설정 */
+
+const CONFIG = {
+  // 같은 오리진에서 서빙하면 빈 문자열 그대로 두세요.
+  // 백엔드가 다른 주소라면 예: 'http://192.168.0.20:8080'
+  apiBase: '',
+  endpoints: {
+    status: '/api/status',
+    command: '/api/command',
+    weather: '/api/weather',
+    office: '/api/office',
+  },
+  targets: {
+    light: 'light.living_room',
+    tv: 'media_player.living_tv',
+    ac: 'climate.living_aircon',
+    washer: 'sensor.living_washer',
+    pc: 'switch.desk_pc',
+    car: 'vehicle.primary',
+  },
+  timeoutMs: 4500,
+  statusPollMs: 60000,
+  officePollMs: 30000,
+};
+
+const AGENTS = [
+  {
+    id: 'homebrain',
+    name: '홈브레인',
+    match: '홈브레인',
+    desc: '집안 살림을 도맡아 처리하는 홈브레인.',
+  },
+  {
+    id: 'imaju',
+    name: '이마주',
+    match: '이마주',
+    desc: '부탁한 일을 대신 실행해 주는 이마주.',
+  },
+  {
+    id: 'nocktown',
+    name: '노크타운',
+    match: '노크타운',
+    desc: '현관과 방문 소식을 챙기는 노크타운.',
+  },
+];
+
+const SCENES = {
+  living: { label: '거실', hint: '조명 70% · TV 켜기', apply() {
+    state.light.on = true; state.light.brightness = 70;
+    state.tv.on = true;
+  } },
+  bedroom: { label: '안방', hint: '조명 30% · TV 끄기', apply() {
+    state.light.on = true; state.light.brightness = 30;
+    state.tv.on = false; state.ac.on = false;
+  } },
+  entry: { label: '현관', hint: '현관 조명 · 도어 확인', apply() {
+    /* 현관 조명·도어는 백엔드 씬에서 처리합니다. */
+  } },
+  away: { label: '외출', hint: '모든 기기 끄기 · 차량 잠금', apply() {
+    state.light.on = false; state.tv.on = false; state.ac.on = false;
+    state.car.engine = false; state.car.climate = false; state.car.locked = true;
+  } },
+  car: { label: '차량', hint: '공조 22° 준비', apply() {
+    state.car.climate = true; state.car.temp = 22;
+  } },
+};
+
+/* ---------------------------------------------------------------- 상태 */
+
+const state = {
+  backend: 'unknown', // unknown | live | demo
+  mode: null,
+  weather: {
+    place: '대구',
+    temp: 3,
+    feels: 1,
+    cond: '맑음',
+    icon: 'clear',
+    dust: '보통',
+    high: 8,
+    low: -2,
+  },
+  office: { messages: [] },
+  light: { on: true, brightness: 70 },
+  tv: { on: true, volume: 18, muted: false, input: 'HDMI 1' },
+  ac: { on: false, temp: 24, mode: '냉방' },
+  washer: { status: 'idle', progress: 0 },
+  pc: { status: 'off' }, // off | booting | online
+  car: { engine: false, locked: true, climate: false, temp: 22 },
+  agents: {
+    homebrain: { online: true, last: null },
+    imaju: { online: true, last: null },
+    nocktown: { online: true, last: null },
+  },
+};
+
+const DEMO_OFFICE = [
+  { text: '[taekyeong-homehub] 홈허브 프론트엔드 구현을 시작했어요.', time: '23:35' },
+  { text: '홈허브 웹 UI 시안 2종 전달 완료 · 후보 A(모던 클린 화이트) 확정.', time: '23:14' },
+  { text: '태경비서방 실시간 알림은 백엔드 /api/office 연결 시 표시됩니다.', time: '—' },
+];
+
+/* ---------------------------------------------------------------- 유틸 */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+const pad2 = (n) => String(n).padStart(2, '0');
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function debounce(fn, ms) {
+  let t = null;
+  return (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...args), ms);
+  };
+}
+
+function esc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function clockText(date = new Date()) {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/* ---------------------------------------------------------------- 아이콘 */
+
+const ICONS = {
+  bulb: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.5.4.8 1 .9 1.6l.1 1.1h5.2l.1-1.1c.1-.6.4-1.2.9-1.6A6 6 0 0 0 12 3z"/></svg>`,
+  tv: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="4.2" width="18.4" height="12.2" rx="2.2"/><path d="M8.5 20.2h7"/><path d="M12 16.4v3.8"/></svg>`,
+  snow: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8v18.4"/><path d="M4 7.4l16 9.2"/><path d="M20 7.4L4 16.6"/><path d="M9.2 4.6 12 7.4l2.8-2.8"/><path d="M9.2 19.4 12 16.6l2.8 2.8"/></svg>`,
+  washer: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.2" y="2.8" width="15.6" height="18.4" rx="2.4"/><circle cx="12" cy="13.4" r="4.4"/><path d="M7.2 6.4h1.6"/><path d="M11.4 6.4h1.4"/></svg>`,
+  pc: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="4" width="18.4" height="12" rx="2"/><path d="M9 20h6"/><path d="M12 16v4"/></svg>`,
+  car: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 16.4h15.2v-3.2l-1.7-4.2a2.4 2.4 0 0 0-2.2-1.5H8.3a2.4 2.4 0 0 0-2.2 1.5L4.4 13.2z"/><path d="M4.4 13.2h15.2"/><circle cx="7.6" cy="17.6" r="1.5"/><circle cx="16.4" cy="17.6" r="1.5"/><path d="M6 6.4 7.6 4h8.8L18 6.4"/></svg>`,
+  bot: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7.6" width="16" height="11.6" rx="3.4"/><path d="M12 3.4v4.2"/><circle cx="12" cy="2.9" r="1.1"/><circle cx="9" cy="13" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="13" r="1.2" fill="currentColor" stroke="none"/><path d="M9.6 16.4h4.8"/></svg>`,
+  power: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6v8"/><path d="M7.2 6.4a7.2 7.2 0 1 0 9.6 0"/></svg>`,
+};
+
+const WEATHER_ICONS = {
+  clear: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.4" fill="currentColor" stroke="none"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>`,
+  partly: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.6" cy="8.4" r="3.1" fill="currentColor" stroke="none"/><path d="M8.6 2.6v1.6M3.4 4.4l1.1 1.1M2.6 9.6h1.6"/><path d="M8.8 19.4h8.4a3.4 3.4 0 0 0 .3-6.8 4.6 4.6 0 0 0-8.7.9 3 3 0 0 0 0 5.9z" fill="#fff"/></svg>`,
+  cloudy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 18.4h10a3.6 3.6 0 0 0 .3-7.2 5 5 0 0 0-9.5 1 3.2 3.2 0 0 0-.8 6.2z"/></svg>`,
+  rain: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 14.6h10a3.6 3.6 0 0 0 .3-7.2 5 5 0 0 0-9.5 1 3.2 3.2 0 0 0-.8 6.2z"/><path d="M8.6 17.6l-.8 2.6M12.4 17.6l-.8 2.6M16.2 17.6l-.8 2.6"/></svg>`,
+  snow: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 13.6h10a3.6 3.6 0 0 0 .3-7.2 5 5 0 0 0-9.5 1 3.2 3.2 0 0 0-.8 6.2z"/><path d="M8.4 17.4h.01M12 19.6h.01M15.6 17.4h.01"/></svg>`,
+};
+
+function weatherIconFor(cond, icon) {
+  if (icon && WEATHER_ICONS[icon]) return WEATHER_ICONS[icon];
+  const c = String(cond || '');
+  if (c.includes('비')) return WEATHER_ICONS.rain;
+  if (c.includes('눈')) return WEATHER_ICONS.snow;
+  if (c.includes('흐림')) return WEATHER_ICONS.cloudy;
+  if (c.includes('구름')) return WEATHER_ICONS.partly;
+  return WEATHER_ICONS.clear;
+}
+
+/* ---------------------------------------------------------------- API */
+
+async function request(method, path, payload) {
+  const url = /^https?:/.test(path) ? path : CONFIG.apiBase + path;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CONFIG.timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+      body: payload ? JSON.stringify(payload) : undefined,
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      data = null;
+    }
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function detectBackend() {
+  try {
+    const res = await request('GET', CONFIG.endpoints.status);
+    if (res.ok && res.data && typeof res.data === 'object') {
+      setBackend('live');
+      applyRemoteStatus(res.data);
+      return true;
+    }
+    throw new Error('status unavailable');
+  } catch (_) {
+    setBackend('demo');
+    return false;
+  }
+}
+
+function setBackend(kind) {
+  if (state.backend === kind) return;
+  state.backend = kind;
+  const badge = $('#link-badge');
+  const text = $('#link-text');
+  if (!badge || !text) return;
+  if (kind === 'live') {
+    badge.dataset.state = 'live';
+    text.textContent = '연결됨';
+    $('#page-note').textContent = '백엔드에 연결되어 실제 기기로 명령을 보냅니다.';
+  } else if (kind === 'demo') {
+    badge.dataset.state = 'demo';
+    text.textContent = '데모 모드';
+    $('#page-note').textContent = '백엔드가 연결되지 않아 데모 모드로 동작합니다. /api/status 연결 시 실제 기기로 전환됩니다.';
+    if (!state.office.messages.length) state.office.messages = DEMO_OFFICE.slice();
+  }
+  renderWeather();
+  renderOffice();
+}
+
+function applyRemoteStatus(data) {
+  if (data.devices && typeof data.devices === 'object') applyRemoteDevices(data.devices);
+  if (data.weather && typeof data.weather === 'object') applyWeather(data.weather);
+  if (data.office) applyOffice(data.office);
+  if (data.agents && typeof data.agents === 'object') {
+    Object.keys(state.agents).forEach((id) => {
+      const remote = data.agents[id];
+      if (!remote) return;
+      if (typeof remote.online === 'boolean') state.agents[id].online = remote.online;
+      if (remote.last) state.agents[id].last = remote.last;
+    });
+  }
+  syncAll();
+}
+
+function applyRemoteDevices(devices) {
+  if (!devices || typeof devices !== 'object') return;
+  if (devices.light) {
+    if (typeof devices.light.on === 'boolean') state.light.on = devices.light.on;
+    if (Number.isFinite(devices.light.brightness)) state.light.brightness = clamp(Math.round(devices.light.brightness), 0, 100);
+  }
+  if (devices.tv) {
+    if (typeof devices.tv.on === 'boolean') state.tv.on = devices.tv.on;
+    if (Number.isFinite(devices.tv.volume)) state.tv.volume = clamp(Math.round(devices.tv.volume), 0, 100);
+    if (typeof devices.tv.muted === 'boolean') state.tv.muted = devices.tv.muted;
+    if (typeof devices.tv.input === 'string') state.tv.input = devices.tv.input;
+  }
+  if (devices.ac) {
+    if (typeof devices.ac.on === 'boolean') state.ac.on = devices.ac.on;
+    if (Number.isFinite(devices.ac.temp)) state.ac.temp = clamp(Math.round(devices.ac.temp), 16, 30);
+    if (typeof devices.ac.mode === 'string') state.ac.mode = devices.ac.mode;
+  }
+  if (devices.washer) {
+    const s = devices.washer;
+    if (typeof s.status === 'string') state.washer.status = s.status;
+    if (Number.isFinite(s.progress)) state.washer.progress = clamp(Math.round(s.progress), 0, 100);
+  }
+  if (devices.pc && typeof devices.pc.status === 'string') state.pc.status = devices.pc.status;
+  if (devices.car) {
+    const c = devices.car;
+    if (typeof c.engine === 'boolean') state.car.engine = c.engine;
+    if (typeof c.locked === 'boolean') state.car.locked = c.locked;
+    if (typeof c.climate === 'boolean') state.car.climate = c.climate;
+    if (Number.isFinite(c.temp)) state.car.temp = clamp(Math.round(c.temp), 16, 30);
+  }
+}
+
+function applyWeather(weather) {
+  if (!weather || typeof weather !== 'object') return;
+  if (weather.place) state.weather.place = String(weather.place);
+  if (Number.isFinite(weather.temp)) state.weather.temp = weather.temp;
+  if (weather.cond || weather.condition) state.weather.cond = String(weather.cond || weather.condition);
+  if (weather.icon) state.weather.icon = String(weather.icon);
+  if (weather.dust) state.weather.dust = String(weather.dust);
+  renderWeather();
+}
+
+function applyOffice(office) {
+  let raw = office;
+  if (office && !Array.isArray(office)) raw = office.messages || office.items || [];
+  if (!Array.isArray(raw)) return;
+  state.office.messages = raw.slice(0, 12).map((item) => {
+    if (typeof item === 'string') return { text: item, time: '' };
+    return {
+      text: item.text || item.message || '',
+      time: item.time || item.at || '',
+    };
+  }).filter((m) => m.text);
+  renderOffice();
+}
+
+/* ---------------------------------------------------------------- 명령 */
+
+let busyCount = 0;
+
+/**
+ * 모든 기기 조작은 이 함수를 거칩니다.
+ * - 로컬 상태는 호출부에서 먼저 바꿉니다(즉시 반응).
+ * - live: POST /api/command → 응답의 devices 로 상태 보정
+ * - demo: 잠깐 기다렸다가 완료 처리
+ */
+async function dispatch(command, label) {
+  const name = label || command.label || '명령';
+  busyCount += 1;
+  setBubble('running', `${name} 실행 중이에요…`);
+  document.querySelector('.mascot-card')?.classList.add('is-running');
+
+  try {
+    if (state.backend === 'live') {
+      try {
+        const res = await request('POST', CONFIG.endpoints.command, command);
+        const body = res.data || {};
+        if (!res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res.status}`);
+        if (body.devices) applyRemoteDevices(body.devices);
+        if (body.state) applyRemoteDevices(body.state);
+        syncAll();
+        setBubble('done', body.message ? String(body.message) : `${name} 완료!`);
+        toast(`${name} 완료`);
+        return true;
+      } catch (err) {
+        setBackend('demo');
+        syncAll();
+        setBubble('error', '백엔드 연결이 끊겨 데모로 실행했어요.');
+        toast('백엔드 응답이 없어 데모 모드로 전환했어요', 'warn');
+        return false;
+      }
+    }
+
+    await delay(420 + Math.random() * 260);
+    if (state.pc.status === 'booting') {
+      setBubble('done', 'PC를 깨우는 중이에요. 잠시만 기다려 주세요!');
+    } else {
+      setBubble('done', `${name} 완료!`);
+    }
+    toast(`${name} · 데모`);
+    return true;
+  } finally {
+    busyCount = Math.max(0, busyCount - 1);
+    if (busyCount === 0) document.querySelector('.mascot-card')?.classList.remove('is-running');
+  }
+}
+
+/* ---------------------------------------------------------------- 말풍선 */
+
+const BUBBLE_LABEL = {
+  idle: '대기',
+  listening: '듣는 중',
+  running: '실행 중',
+  done: '완료',
+  error: '오류',
+};
+
+let bubbleTimer = null;
+
+function idleLine() {
+  const h = new Date().getHours();
+  let pool;
+  if (h < 6) pool = ['늦은 밤이에요. 필요하면 불러 주세요.', '조용히 지키고 있을게요.'];
+  else if (h < 12) pool = ['좋은 아침이에요! 무엇을 도와드릴까요?', '아침 준비, 말씀만 하세요.'];
+  else if (h < 18) pool = ['안녕하세요! 거실은 제가 지킬게요.', '필요한 게 있으면 말씀해 주세요.'];
+  else pool = ['편안한 저녁 보내세요!', '오늘 하루도 수고 많으셨어요.', '불 끄고 잘 준비, 도와드릴까요?'];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function setBubble(kind, text, holdMs) {
+  const bubble = $('#bubble');
+  if (!bubble) return;
+  clearTimeout(bubbleTimer);
+  bubble.dataset.state = kind;
+  $('#bubble-state').textContent = BUBBLE_LABEL[kind] || '대기';
+  if (kind === 'idle') {
+    $('#bubble-text').textContent = text || idleLine();
+    return;
+  }
+  if (text) $('#bubble-text').textContent = text;
+  if (kind === 'done' || kind === 'error') {
+    bubbleTimer = setTimeout(() => setBubble('idle'), holdMs || 5200);
+  }
+}
+
+/* ---------------------------------------------------------------- 토스트 */
+
+function toast(message, kind) {
+  const stack = $('#toasts');
+  if (!stack) return;
+  const el = document.createElement('div');
+  el.className = 'toast';
+  if (kind) el.dataset.kind = kind;
+  el.textContent = message;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('is-leaving');
+    setTimeout(() => el.remove(), 220);
+  }, 3000);
+}
+
+/* ---------------------------------------------------------------- 렌더 */
+
+function renderAll() {
+  const direct = [lightCard(), tvCard(), acCard(), washerCard(), pcCard()];
+  $('#grid-direct').innerHTML = direct.join('');
+  $('#grid-agent').innerHTML = [carCard(), ...AGENTS.map(agentCard)].join('');
+  renderModes();
+  syncAll();
+}
+
+function deviceOn(id, on) {
+  return `data-device="${id}" data-on="${on}" class="card device${on ? ' is-on' : ' is-off'}"`;
+}
+
+function lightCard() {
+  const s = state.light;
+  return `
+  <article ${deviceOn('light', s.on)}>
+    <header class="device-head">
+      <span class="device-icon" aria-hidden="true">${ICONS.bulb}</span>
+      <div class="device-titles">
+        <h3>거실 조명</h3>
+        <p>Living Room · Home Assistant</p>
+      </div>
+      <button class="switch" type="button" role="switch" aria-checked="${s.on}" aria-label="거실 조명 전원" data-act="light:toggle">
+        <span class="switch-knob"></span>
+      </button>
+    </header>
+    <div class="device-body">
+      <div class="big-readout">
+        <span id="light-pct">${s.brightness}</span><span class="unit">%</span>
+        <span class="spacer"></span>
+        <span class="state-chip" id="light-state" data-on="${s.on}">${s.on ? '켜짐' : '꺼짐'}</span>
+      </div>
+      <input class="slider" id="light-slider" type="range" min="0" max="100" step="5"
+             value="${s.brightness}" style="--fill:${s.brightness}%"
+             aria-label="거실 조명 밝기" data-act="light:brightness">
+      <div class="quick-row">
+        <button class="chip" type="button" data-act="light:preset" data-value="30">30%</button>
+        <button class="chip" type="button" data-act="light:preset" data-value="60">60%</button>
+        <button class="chip" type="button" data-act="light:preset" data-value="100">100%</button>
+      </div>
+    </div>
+  </article>`;
+}
+
+function tvCard() {
+  const s = state.tv;
+  const inputs = ['HDMI 1', 'HDMI 2', 'Netflix', 'YouTube'];
+  return `
+  <article ${deviceOn('tv', s.on)}>
+    <header class="device-head">
+      <span class="device-icon" aria-hidden="true">${ICONS.tv}</span>
+      <div class="device-titles">
+        <h3>LG webOS TV</h3>
+        <p>거실 · webOS</p>
+      </div>
+      <button class="switch" type="button" role="switch" aria-checked="${s.on}" aria-label="TV 전원" data-act="tv:toggle">
+        <span class="switch-knob"></span>
+      </button>
+    </header>
+    <div class="device-body">
+      <div class="vol-row">
+        <button class="round-btn" type="button" data-act="tv:voldown" aria-label="볼륨 줄이기">−</button>
+        <div class="vol-display"><strong id="tv-vol">${s.volume}</strong><small>${s.muted ? '음소거됨' : '볼륨'}</small></div>
+        <button class="round-btn" type="button" data-act="tv:volup" aria-label="볼륨 올리기">+</button>
+      </div>
+      <div class="chip-row" id="tv-inputs">
+        <button class="chip" type="button" id="tv-mute" aria-pressed="${s.muted}" data-act="tv:mute">음소거</button>
+        ${inputs.map((input) => `
+          <button class="chip" type="button" data-act="tv:input" data-value="${input}"
+                  aria-pressed="${s.input === input}">${input}</button>`).join('')}
+      </div>
+    </div>
+  </article>`;
+}
+
+function acCard() {
+  const s = state.ac;
+  const modes = ['냉방', '제습', '송풍', '자동'];
+  return `
+  <article ${deviceOn('ac', s.on)}>
+    <header class="device-head">
+      <span class="device-icon" aria-hidden="true">${ICONS.snow}</span>
+      <div class="device-titles">
+        <h3>거실 에어컨</h3>
+        <p>LG ThinQ · 에어컨</p>
+      </div>
+      <button class="switch" type="button" role="switch" aria-checked="${s.on}" aria-label="에어컨 전원" data-act="ac:toggle">
+        <span class="switch-knob"></span>
+      </button>
+    </header>
+    <div class="device-body">
+      <div class="stepper">
+        <button class="round-btn" type="button" data-act="ac:tempdown" aria-label="온도 낮추기">−</button>
+        <div class="stepper-readout"><strong id="ac-temp">${s.temp}</strong><span>°C</span></div>
+        <button class="round-btn" type="button" data-act="ac:tempup" aria-label="온도 높이기">+</button>
+      </div>
+      <div class="chip-row" id="ac-modes">
+        ${modes.map((mode) => `
+          <button class="chip" type="button" data-act="ac:mode" data-value="${mode}"
+                  aria-pressed="${s.mode === mode}">${mode}</button>`).join('')}
+      </div>
+    </div>
+  </article>`;
+}
+
+const WASHER_LABEL = {
+  idle: '대기 중',
+  running: '세탁 중',
+  paused: '일시정지',
+  done: '완료',
+};
+
+function washerCard() {
+  const s = state.washer;
+  return `
+  <article class="card device${s.status === 'running' ? ' is-on' : ''}" data-device="washer" data-on="${s.status === 'running'}">
+    <header class="device-head">
+      <span class="device-icon" aria-hidden="true">${ICONS.washer}</span>
+      <div class="device-titles">
+        <h3>세탁기</h3>
+        <p>LG ThinQ · 드럼</p>
+      </div>
+      <span class="state-chip" id="washer-state" data-on="${s.status === 'running'}">${WASHER_LABEL[s.status] || '대기 중'}</span>
+    </header>
+    <div class="device-body">
+      <div class="washer-line">
+        <span class="washer-left" id="washer-left">${washerLeftText()}</span>
+        <span class="washer-left" id="washer-pct">${s.progress}%</span>
+      </div>
+      <div class="progress"><span id="washer-bar" style="width:${s.progress}%"></span></div>
+      <div class="quick-row">
+        <button class="primary-btn" type="button" data-act="washer:start" style="flex:1">
+          ${s.status === 'paused' ? '계속하기' : '세탁 시작'}
+        </button>
+        <button class="ghost-btn" type="button" data-act="washer:stop" ${s.status === 'running' ? '' : 'disabled'}>멈춤</button>
+      </div>
+    </div>
+  </article>`;
+}
+
+function washerLeftText() {
+  const s = state.washer;
+  if (s.status === 'running') {
+    const left = Math.max(1, Math.ceil(((100 - s.progress) / 100) * 45));
+    return `약 ${left}분 남음`;
+  }
+  if (s.status === 'paused') return '잠시 멈춰 있음';
+  if (s.status === 'done') return '세탁이 끝났어요';
+  return '세탁물 없음 · 대기';
+}
+
+function pcCard() {
+  const s = state.pc;
+  const label = { off: '오프라인', booting: '부팅 중…', online: '온라인' }[s.status] || '오프라인';
+  return `
+  <article class="card device${s.status === 'online' ? ' is-on' : ''}" data-device="pc" data-on="${s.status === 'online'}">
+    <header class="device-head">
+      <span class="device-icon" aria-hidden="true">${ICONS.pc}</span>
+      <div class="device-titles">
+        <h3>데스크톱 PC</h3>
+        <p>WOL · 유선 네트워크</p>
+      </div>
+      <span class="state-chip" id="pc-chip" data-on="${s.status === 'online'}">${label}</span>
+    </header>
+    <div class="device-body">
+      <div class="pc-line">
+        <span class="status-dot" id="pc-dot" data-state="${s.status}"></span>
+        <span id="pc-text">${label}</span>
+      </div>
+      <button class="primary-btn" type="button" id="pc-btn" data-act="pc:wol"
+              ${s.status === 'off' ? '' : 'disabled'}>
+        ${s.status === 'booting' ? '깨우는 중…' : s.status === 'online' ? '이미 켜져 있음' : 'WOL 켜기'}
+      </button>
+      <p class="note">같은 네트워크에서만 깨울 수 있어요.</p>
+    </div>
+  </article>`;
+}
+
+function carCard() {
+  const s = state.car;
+  return `
+  <article class="card device${s.engine ? ' is-on' : ''}" data-device="car" data-on="${s.engine}">
+    <header class="device-head">
+      <span class="device-icon" aria-hidden="true">${ICONS.car}</span>
+      <div class="device-titles">
+        <h3>현대차</h3>
+        <p>링콩 경유 · Bluelink</p>
+      </div>
+      <span class="state-chip" id="car-status" data-on="${s.engine}">${s.engine ? '시동 중' : '주차 중'}</span>
+    </header>
+    <div class="device-body">
+      <button class="primary-btn" type="button" id="car-engine" data-act="car:engine">
+        ${s.engine ? '시동 끄기' : '시동 걸기'}
+      </button>
+      <div class="chip-row">
+        <button class="chip" type="button" id="car-climate" data-act="car:climate"
+                aria-pressed="${s.climate}">공조 ${s.temp}°</button>
+        <button class="chip" type="button" id="car-lock" data-act="car:lock"
+                aria-pressed="${s.locked}">${s.locked ? '문 잠김' : '문 열림'}</button>
+      </div>
+      <p class="note">시동·공조·문잠금은 링콩이 차량 API로 대신 실행합니다.</p>
+    </div>
+  </article>`;
+}
+
+function agentCard(agent) {
+  const s = state.agents[agent.id];
+  return `
+  <article class="card device agent-card" data-device="agent-${agent.id}" data-on="false">
+    <header class="device-head">
+      <span class="device-icon" aria-hidden="true">${ICONS.bot}</span>
+      <div class="device-titles">
+        <h3>${esc(agent.name)}</h3>
+        <p>에이전트 · 링콩 경유</p>
+      </div>
+      <span class="state-chip" id="agent-${agent.id}-state" data-on="${s.online}">${s.online ? '온라인' : '대기'}</span>
+    </header>
+    <div class="device-body">
+      <p class="agent-desc">${esc(agent.desc)}</p>
+      <div class="quick-row">
+        <button class="chip" type="button" data-act="agent:call" data-agent="${agent.id}">호출하기</button>
+        <button class="chip" type="button" data-act="agent:status" data-agent="${agent.id}">상태 확인</button>
+      </div>
+      <p class="agent-last" id="agent-${agent.id}-last">${s.last ? esc(s.last) : '최근 활동 없음'}</p>
+    </div>
+  </article>`;
+}
+
+function renderModes() {
+  const wrap = $('#mode-chips');
+  if (!wrap) return;
+  wrap.innerHTML = Object.entries(SCENES).map(([id, scene]) => `
+    <button class="mode-chip" type="button" data-act="scene" data-scene="${id}"
+            aria-pressed="${state.mode === id}">${esc(scene.label)}</button>`).join('');
+}
+
+/* ---------------------------------------------------------------- 동기화 */
+
+function syncAll() {
+  syncLight();
+  syncTv();
+  syncAc();
+  syncWasher();
+  syncPc();
+  syncCar();
+  AGENTS.forEach(syncAgent);
+  syncModes();
+}
+
+function deviceEl(id) {
+  return document.querySelector(`.device[data-device="${id}"]`);
+}
+
+function setDeviceStateClass(el, on) {
+  if (!el) return;
+  el.dataset.on = String(on);
+  el.classList.toggle('is-on', on);
+  el.classList.toggle('is-off', !on);
+}
+
+/* 조명·TV·에어컨처럼 "꺼짐" 상태에서 조작부를 흐리게 하는 카드용과 달리,
+   세탁기·PC·차량은 대기 상태에서도 버튼이 또렷해야 하므로 is-off 를 쓰지 않습니다. */
+function setOnClass(el, on) {
+  if (!el) return;
+  el.dataset.on = String(on);
+  el.classList.toggle('is-on', on);
+}
+
+function syncLight() {
+  const el = deviceEl('light');
+  if (!el) return;
+  const s = state.light;
+  setDeviceStateClass(el, s.on);
+  el.querySelector('.switch')?.setAttribute('aria-checked', String(s.on));
+  const pct = $('#light-pct');
+  if (pct) pct.textContent = String(s.brightness);
+  const chip = $('#light-state');
+  if (chip) {
+    chip.dataset.on = String(s.on);
+    chip.textContent = s.on ? '켜짐' : '꺼짐';
+  }
+  const slider = $('#light-slider');
+  if (slider) {
+    if (document.activeElement !== slider) slider.value = String(s.brightness);
+    slider.style.setProperty('--fill', `${s.brightness}%`);
+  }
+}
+
+function syncTv() {
+  const el = deviceEl('tv');
+  if (!el) return;
+  const s = state.tv;
+  setDeviceStateClass(el, s.on);
+  el.querySelector('.switch')?.setAttribute('aria-checked', String(s.on));
+  const vol = $('#tv-vol');
+  if (vol) vol.textContent = String(s.volume);
+  const mute = $('#tv-mute');
+  if (mute) mute.setAttribute('aria-pressed', String(s.muted));
+  const volLabel = el.querySelector('.vol-display small');
+  if (volLabel) volLabel.textContent = s.muted ? '음소거됨' : '볼륨';
+  $$('#tv-inputs .chip[data-value]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.value === s.input));
+  });
+}
+
+function syncAc() {
+  const el = deviceEl('ac');
+  if (!el) return;
+  const s = state.ac;
+  setDeviceStateClass(el, s.on);
+  el.querySelector('.switch')?.setAttribute('aria-checked', String(s.on));
+  const temp = $('#ac-temp');
+  if (temp) temp.textContent = String(s.temp);
+  $$('#ac-modes .chip').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.value === s.mode));
+  });
+}
+
+function syncWasher() {
+  const el = deviceEl('washer');
+  if (!el) return;
+  const s = state.washer;
+  setOnClass(el, s.status === 'running');
+  const chip = $('#washer-state');
+  if (chip) {
+    chip.textContent = WASHER_LABEL[s.status] || '대기 중';
+    chip.dataset.on = String(s.status === 'running');
+    chip.dataset.tone = s.status === 'done' ? 'warn' : '';
+  }
+  const left = $('#washer-left');
+  if (left) left.textContent = washerLeftText();
+  const pct = $('#washer-pct');
+  if (pct) pct.textContent = `${s.progress}%`;
+  const bar = $('#washer-bar');
+  if (bar) bar.style.width = `${s.progress}%`;
+  const stopBtn = el.querySelector('[data-act="washer:stop"]');
+  if (stopBtn) stopBtn.disabled = s.status !== 'running';
+  const startBtn = el.querySelector('[data-act="washer:start"]');
+  if (startBtn) startBtn.textContent = s.status === 'paused' ? '계속하기' : s.status === 'done' ? '다시 세탁' : '세탁 시작';
+}
+
+function syncPc() {
+  const el = deviceEl('pc');
+  if (!el) return;
+  const s = state.pc;
+  setOnClass(el, s.status === 'online');
+  const label = { off: '오프라인', booting: '부팅 중…', online: '온라인' }[s.status] || '오프라인';
+  const chip = $('#pc-chip');
+  if (chip) {
+    chip.textContent = label;
+    chip.dataset.on = String(s.status === 'online');
+  }
+  const dot = $('#pc-dot');
+  if (dot) dot.dataset.state = s.status;
+  const text = $('#pc-text');
+  if (text) text.textContent = label;
+  const btn = $('#pc-btn');
+  if (btn) {
+    btn.disabled = s.status !== 'off';
+    btn.textContent = s.status === 'booting' ? '깨우는 중…' : s.status === 'online' ? '이미 켜져 있음' : 'WOL 켜기';
+  }
+}
+
+function syncCar() {
+  const el = deviceEl('car');
+  if (!el) return;
+  const s = state.car;
+  setOnClass(el, s.engine);
+  const chip = $('#car-status');
+  if (chip) {
+    chip.textContent = s.engine ? '시동 중' : '주차 중';
+    chip.dataset.on = String(s.engine);
+  }
+  const engine = $('#car-engine');
+  if (engine) engine.textContent = s.engine ? '시동 끄기' : '시동 걸기';
+  const climate = $('#car-climate');
+  if (climate) {
+    climate.setAttribute('aria-pressed', String(s.climate));
+    climate.textContent = `공조 ${s.temp}°`;
+  }
+  const lock = $('#car-lock');
+  if (lock) {
+    lock.setAttribute('aria-pressed', String(s.locked));
+    lock.textContent = s.locked ? '문 잠김' : '문 열림';
+  }
+}
+
+function syncAgent(agent) {
+  const s = state.agents[agent.id];
+  const chip = $(`#agent-${agent.id}-state`);
+  if (chip) {
+    chip.textContent = s.online ? '온라인' : '대기';
+    chip.dataset.on = String(s.online);
+  }
+  const last = $(`#agent-${agent.id}-last`);
+  if (last) last.textContent = s.last || '최근 활동 없음';
+}
+
+function syncModes() {
+  $$('#mode-chips .mode-chip').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.scene === state.mode));
+  });
+}
+
+/* ---------------------------------------------------------------- 액션 */
+
+let washerTimer = null;
+let pcBootTimer = null;
+
+function stopWasherTimer() {
+  if (washerTimer) clearInterval(washerTimer);
+  washerTimer = null;
+}
+
+function startWasherTimer() {
+  stopWasherTimer();
+  washerTimer = setInterval(() => {
+    if (state.washer.status !== 'running') return;
+    state.washer.progress = clamp(state.washer.progress + 2, 0, 100);
+    if (state.washer.progress >= 100) {
+      state.washer.status = 'done';
+      stopWasherTimer();
+      setBubble('done', '세탁이 끝났어요! 건조대 챙겨 주세요.');
+      toast('세탁 완료', 'ok');
+    }
+    syncWasher();
+  }, 2000);
+}
+
+const sendVolume = debounce((label) => {
+  dispatch({
+    route: 'ha',
+    target: CONFIG.targets.tv,
+    action: state.tv.muted ? 'volume_mute' : 'volume_set',
+    params: { volume_level: state.tv.volume / 100, muted: state.tv.muted },
+  }, label);
+}, 450);
+
+const sendBrightness = debounce((label) => {
+  dispatch({
+    route: 'ha',
+    target: CONFIG.targets.light,
+    action: state.light.on ? 'turn_on' : 'turn_off',
+    params: { brightness_pct: state.light.brightness },
+  }, label);
+}, 450);
+
+const sendAcTemp = debounce((label) => {
+  dispatch({
+    route: 'thinq',
+    target: CONFIG.targets.ac,
+    action: 'set_temperature',
+    params: { temperature: state.ac.temp, mode: state.ac.mode },
+  }, label);
+}, 450);
+
+async function toggleLight() {
+  state.light.on = !state.light.on;
+  if (state.light.on && state.light.brightness === 0) state.light.brightness = 60;
+  syncLight();
+  await dispatch({
+    route: 'ha',
+    target: CONFIG.targets.light,
+    action: state.light.on ? 'turn_on' : 'turn_off',
+    params: { brightness_pct: state.light.brightness },
+  }, state.light.on ? '거실 조명 켜기' : '거실 조명 끄기');
+}
+
+async function setBrightness(value) {
+  const pct = clamp(Math.round(value), 0, 100);
+  state.light.brightness = pct;
+  state.light.on = pct > 0;
+  syncLight();
+  await dispatch({
+    route: 'ha',
+    target: CONFIG.targets.light,
+    action: pct > 0 ? 'turn_on' : 'turn_off',
+    params: { brightness_pct: pct },
+  }, `조명 밝기 ${pct}%`);
+}
+
+async function toggleTv() {
+  state.tv.on = !state.tv.on;
+  syncTv();
+  await dispatch({
+    route: 'ha',
+    target: CONFIG.targets.tv,
+    action: state.tv.on ? 'turn_on' : 'turn_off',
+  }, state.tv.on ? 'TV 켜기' : 'TV 끄기');
+}
+
+function changeVolume(delta) {
+  state.tv.volume = clamp(state.tv.volume + delta, 0, 100);
+  state.tv.muted = false;
+  syncTv();
+  sendVolume(`TV 볼륨 ${state.tv.volume}`);
+}
+
+function toggleMute() {
+  state.tv.muted = !state.tv.muted;
+  syncTv();
+  dispatch({
+    route: 'ha',
+    target: CONFIG.targets.tv,
+    action: 'volume_mute',
+    params: { muted: state.tv.muted },
+  }, state.tv.muted ? 'TV 음소거' : 'TV 소리 켜기');
+}
+
+async function selectInput(input) {
+  state.tv.input = input;
+  syncTv();
+  await dispatch({
+    route: 'ha',
+    target: CONFIG.targets.tv,
+    action: 'select_source',
+    params: { source: input },
+  }, `TV 입력 ${input}`);
+}
+
+async function toggleAc() {
+  state.ac.on = !state.ac.on;
+  syncAc();
+  await dispatch({
+    route: 'thinq',
+    target: CONFIG.targets.ac,
+    action: state.ac.on ? 'turn_on' : 'turn_off',
+    params: { temperature: state.ac.temp, mode: state.ac.mode },
+  }, state.ac.on ? '에어컨 켜기' : '에어컨 끄기');
+}
+
+function changeAcTemp(delta) {
+  state.ac.temp = clamp(state.ac.temp + delta, 16, 30);
+  syncAc();
+  sendAcTemp(`에어컨 ${state.ac.temp}도`);
+}
+
+async function setAcMode(mode) {
+  state.ac.mode = mode;
+  syncAc();
+  await dispatch({
+    route: 'thinq',
+    target: CONFIG.targets.ac,
+    action: 'set_hvac_mode',
+    params: { mode, temperature: state.ac.temp },
+  }, `에어컨 ${mode}`);
+}
+
+async function startWasher() {
+  state.washer.status = 'running';
+  if (state.washer.progress >= 100) state.washer.progress = 0;
+  syncWasher();
+  if (state.backend === 'demo') startWasherTimer();
+  await dispatch({
+    route: 'thinq',
+    target: CONFIG.targets.washer,
+    action: 'start',
+  }, '세탁 시작');
+}
+
+async function stopWasher() {
+  state.washer.status = 'paused';
+  stopWasherTimer();
+  syncWasher();
+  await dispatch({
+    route: 'thinq',
+    target: CONFIG.targets.washer,
+    action: 'pause',
+  }, '세탁 일시정지');
+}
+
+async function wakePc() {
+  state.pc.status = 'booting';
+  syncPc();
+  if (pcBootTimer) clearTimeout(pcBootTimer);
+  if (state.backend === 'demo') {
+    pcBootTimer = setTimeout(() => {
+      if (state.pc.status === 'booting') {
+        state.pc.status = 'online';
+        syncPc();
+        setBubble('done', 'PC가 켜졌어요. 원격 접속 준비됐습니다!');
+        toast('PC 온라인', 'ok');
+      }
+    }, 7000);
+  }
+  await dispatch({
+    route: 'wol',
+    target: CONFIG.targets.pc,
+    action: 'wake',
+  }, 'PC 깨우기');
+}
+
+async function toggleCarEngine() {
+  state.car.engine = !state.car.engine;
+  if (!state.car.engine) state.car.climate = false;
+  syncCar();
+  await dispatch({
+    route: 'agent',
+    agent: 'hyundai',
+    target: CONFIG.targets.car,
+    action: state.car.engine ? 'engine_start' : 'engine_stop',
+  }, state.car.engine ? '차량 시동 걸기' : '차량 시동 끄기');
+}
+
+async function toggleCarClimate() {
+  state.car.climate = !state.car.climate;
+  syncCar();
+  await dispatch({
+    route: 'agent',
+    agent: 'hyundai',
+    target: CONFIG.targets.car,
+    action: state.car.climate ? 'climate_on' : 'climate_off',
+    params: { temperature: state.car.temp },
+  }, state.car.climate ? `차량 공조 ${state.car.temp}°` : '차량 공조 끄기');
+}
+
+async function toggleCarLock() {
+  state.car.locked = !state.car.locked;
+  syncCar();
+  await dispatch({
+    route: 'agent',
+    agent: 'hyundai',
+    target: CONFIG.targets.car,
+    action: state.car.locked ? 'lock' : 'unlock',
+  }, state.car.locked ? '차량 문 잠금' : '차량 문 열기');
+}
+
+async function callAgent(id, mode) {
+  const agent = AGENTS.find((a) => a.id === id);
+  if (!agent) return;
+  const action = mode === 'status' ? 'status' : 'call';
+  const label = mode === 'status' ? `${agent.name} 상태 확인` : `${agent.name} 호출`;
+  state.agents[id].last = `${mode === 'status' ? '상태 확인' : '호출'} · ${clockText()}`;
+  syncAgent(agent);
+  await dispatch({
+    route: 'agent',
+    agent: id,
+    action,
+  }, label);
+}
+
+async function applyScene(id) {
+  const scene = SCENES[id];
+  if (!scene) return;
+  scene.apply();
+  state.mode = id;
+  syncAll();
+  const hint = $('#mode-hint');
+  if (hint) {
+    hint.textContent = `${scene.label} 모드 · ${scene.hint}`;
+    clearTimeout(applyScene._hintTimer);
+    applyScene._hintTimer = setTimeout(() => {
+      hint.textContent = '한 번 누르면 집 전체가 그 모드로 바뀌어요';
+    }, 7000);
+  }
+  await dispatch({ route: 'scene', scene: id, params: {} }, `${scene.label} 모드`);
+}
+
+async function handleAction(act, el) {
+  switch (act) {
+    case 'light:toggle': return toggleLight();
+    case 'light:preset': return setBrightness(Number(el.dataset.value));
+    case 'light:brightness': return; // input 이벤트에서 처리
+    case 'tv:toggle': return toggleTv();
+    case 'tv:volup': return changeVolume(2);
+    case 'tv:voldown': return changeVolume(-2);
+    case 'tv:mute': return toggleMute();
+    case 'tv:input': return selectInput(el.dataset.value);
+    case 'ac:toggle': return toggleAc();
+    case 'ac:tempup': return changeAcTemp(1);
+    case 'ac:tempdown': return changeAcTemp(-1);
+    case 'ac:mode': return setAcMode(el.dataset.value);
+    case 'washer:start': return startWasher();
+    case 'washer:stop': return stopWasher();
+    case 'pc:wol': return wakePc();
+    case 'car:engine': return toggleCarEngine();
+    case 'car:climate': return toggleCarClimate();
+    case 'car:lock': return toggleCarLock();
+    case 'agent:call': return callAgent(el.dataset.agent, 'call');
+    case 'agent:status': return callAgent(el.dataset.agent, 'status');
+    case 'scene': return applyScene(el.dataset.scene);
+    default: return undefined;
+  }
+}
+
+/* ---------------------------------------------------------------- 음성/명령 */
+
+function parseCommand(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const t = text.replace(/\s+/g, ' ');
+  const numAfter = (re) => {
+    const m = t.match(re);
+    return m ? Number(m[1]) : null;
+  };
+  const agent = AGENTS.find((a) => t.includes(a.match));
+
+  if (agent) {
+    return { type: 'agent', agent: agent.id, mode: /상태|확인/.test(t) ? 'status' : 'call' };
+  }
+
+  if (/(거실|안방|현관|외출|차량)\s*모드/.test(t) || /^(거실|안방|현관|외출|차량)$/.test(t)) {
+    const m = t.match(/(거실|안방|현관|외출|차량)/);
+    const map = { 거실: 'living', 안방: 'bedroom', 현관: 'entry', 외출: 'away', 차량: 'car' };
+    return { type: 'scene', scene: map[m[1]] };
+  }
+
+  if (/현대차|차량|자동차|시동|공조|문\s*(잠|열)/.test(t)) {
+    if (/시동/.test(t) && /(꺼|끄|오프|정지)/.test(t)) return { type: 'car', action: 'engine-off' };
+    if (/시동/.test(t)) return { type: 'car', action: 'engine-on' };
+    if (/문/.test(t) && /(열|풀|해)/.test(t)) return { type: 'car', action: 'unlock' };
+    if (/문/.test(t)) return { type: 'car', action: 'lock' };
+    if (/공조|에어컨|히터|온도/.test(t)) {
+      return { type: 'car', action: 'climate', temp: numAfter(/공조\s*(\d{2})\s*도/) ?? numAfter(/(\d{2})\s*도/) };
+    }
+    return { type: 'car', action: 'status' };
+  }
+
+  if (/\bpc\b|컴퓨터|데스크톱/i.test(t)) {
+    return { type: 'pc' };
+  }
+
+  if (/tv|티비|텔레비전|텔레비/i.test(t)) {
+    if (/(꺼|끄|오프)/.test(t)) return { type: 'tv', action: 'off' };
+    if (/(켜|온)/.test(t)) return { type: 'tv', action: 'on' };
+    if (/음소거|무음/.test(t)) return { type: 'tv', action: 'mute' };
+    const v = numAfter(/볼륨\s*(\d{1,3})/) ?? numAfter(/(\d{1,3})\s*(?:으로|로)?\s*(?:볼륨|소리)/);
+    if (/볼륨|소리/.test(t) || v !== null) {
+      if (v !== null) return { type: 'tv', action: 'volume', value: v };
+      if (/(올려|크게|높)/.test(t)) return { type: 'tv', action: 'volume-up' };
+      if (/(줄여|작게|낮)/.test(t)) return { type: 'tv', action: 'volume-down' };
+    }
+    if (/hdmi/i.test(t)) {
+      const n = t.match(/hdmi\s*(\d)/i);
+      return { type: 'tv', action: 'input', value: n ? `HDMI ${n[1]}` : 'HDMI 1' };
+    }
+    if (/넷플릭스/.test(t)) return { type: 'tv', action: 'input', value: 'Netflix' };
+    if (/유튜브/.test(t)) return { type: 'tv', action: 'input', value: 'YouTube' };
+    return { type: 'tv', action: 'toggle' };
+  }
+
+  if (/조명|불|전등|밝기/.test(t)) {
+    if (/(꺼|끄|오프|어둡게)/.test(t)) return { type: 'light', action: 'off' };
+    const p = numAfter(/(\d{1,3})\s*(?:%|퍼센트|프로)/) ?? numAfter(/밝기\s*(\d{1,3})/);
+    if (p !== null) return { type: 'light', action: 'level', value: p };
+    if (/(켜|온|밝게)/.test(t)) return { type: 'light', action: 'on' };
+    return { type: 'light', action: 'toggle' };
+  }
+
+  if (/에어컨|에어콘|냉방|제습|송풍/.test(t)) {
+    if (/(꺼|끄|오프)/.test(t)) return { type: 'ac', action: 'off' };
+    const temp = numAfter(/(\d{2})\s*도/);
+    if (temp !== null) return { type: 'ac', action: 'temp', value: temp };
+    if (/제습/.test(t)) return { type: 'ac', action: 'mode', value: '제습' };
+    if (/송풍/.test(t)) return { type: 'ac', action: 'mode', value: '송풍' };
+    if (/자동/.test(t)) return { type: 'ac', action: 'mode', value: '자동' };
+    if (/켜|온/.test(t)) return { type: 'ac', action: 'on' };
+    return { type: 'ac', action: 'toggle' };
+  }
+
+  if (/세탁/.test(t)) {
+    if (/(멈|정지|중지|일시)/.test(t)) return { type: 'washer', action: 'stop' };
+    return { type: 'washer', action: 'start' };
+  }
+
+  return { type: 'unknown' };
+}
+
+async function runText(raw) {
+  const intent = parseCommand(raw);
+  if (!intent || intent.type === 'unknown') {
+    setBubble('error', '잘 못 알아들었어요. "거실 조명 켜줘"처럼 말해 주세요.');
+    toast('명령을 이해하지 못했어요. 예: "TV 볼륨 20"', 'warn');
+    return;
+  }
+
+  switch (intent.type) {
+    case 'light':
+      if (intent.action === 'off') return setBrightness(0);
+      if (intent.action === 'on') {
+        if (state.light.on) { toast('조명은 이미 켜져 있어요'); return undefined; }
+        return setLightOnFixed(70);
+      }
+      if (intent.action === 'level') return setBrightness(intent.value);
+      return toggleLight();
+    case 'tv':
+      if (intent.action === 'on') { if (!state.tv.on) return toggleTv(); toast('TV는 이미 켜져 있어요'); return; }
+      if (intent.action === 'off') { if (state.tv.on) return toggleTv(); toast('TV는 이미 꺼져 있어요'); return; }
+      if (intent.action === 'toggle') return toggleTv();
+      if (intent.action === 'mute') return toggleMute();
+      if (intent.action === 'volume-up') return changeVolume(2);
+      if (intent.action === 'volume-down') return changeVolume(-2);
+      if (intent.action === 'volume') {
+        state.tv.volume = clamp(intent.value, 0, 100);
+        state.tv.muted = false;
+        syncTv();
+        return sendVolume(`TV 볼륨 ${state.tv.volume}`);
+      }
+      if (intent.action === 'input') return selectInput(intent.value);
+      return undefined;
+    case 'ac':
+      if (intent.action === 'off') { if (state.ac.on) return toggleAc(); toast('에어컨은 이미 꺼져 있어요'); return; }
+      if (intent.action === 'on') { if (!state.ac.on) { state.ac.on = true; syncAc(); return dispatch({ route: 'thinq', target: CONFIG.targets.ac, action: 'turn_on', params: { temperature: state.ac.temp, mode: state.ac.mode } }, '에어컨 켜기'); } toast('에어컨은 이미 켜져 있어요'); return; }
+      if (intent.action === 'toggle') return toggleAc();
+      if (intent.action === 'temp') {
+        const wasOff = !state.ac.on;
+        state.ac.on = true;
+        state.ac.temp = clamp(intent.value, 16, 30);
+        syncAc();
+        return dispatch({ route: 'thinq', target: CONFIG.targets.ac, action: 'turn_on', params: { temperature: state.ac.temp, mode: state.ac.mode } }, wasOff ? `에어컨 ${state.ac.temp}도로 켜기` : `에어컨 ${state.ac.temp}도`);
+      }
+      if (intent.action === 'mode') return setAcMode(intent.value);
+      return undefined;
+    case 'washer':
+      if (intent.action === 'stop') return stopWasher();
+      return startWasher();
+    case 'pc':
+      if (state.pc.status === 'off') return wakePc();
+      toast(state.pc.status === 'online' ? 'PC는 이미 켜져 있어요' : 'PC를 깨우는 중이에요');
+      return undefined;
+    case 'car':
+      if (intent.action === 'engine-on') { if (state.car.engine) { toast('이미 시동이 걸려 있어요'); return; } return toggleCarEngine(); }
+      if (intent.action === 'engine-off') { if (!state.car.engine) { toast('시동이 꺼져 있어요'); return; } return toggleCarEngine(); }
+      if (intent.action === 'lock') { if (state.car.locked) { toast('이미 잠겨 있어요'); return; } return toggleCarLock(); }
+      if (intent.action === 'unlock') { if (!state.car.locked) { toast('이미 열려 있어요'); return; } return toggleCarLock(); }
+      if (intent.action === 'climate') {
+        if (Number.isFinite(intent.temp)) state.car.temp = clamp(intent.temp, 16, 30);
+        state.car.climate = true;
+        syncCar();
+        return dispatch({ route: 'agent', agent: 'hyundai', target: CONFIG.targets.car, action: 'climate_on', params: { temperature: state.car.temp } }, `차량 공조 ${state.car.temp}°`);
+      }
+      if (intent.action === 'status') {
+        toast(`차량 · ${state.car.engine ? '시동 중' : '주차 중'} · ${state.car.locked ? '문 잠김' : '문 열림'} · 공조 ${state.car.climate ? '켜짐' : '꺼짐'}`);
+        setBubble('done', `차량은 ${state.car.engine ? '시동이 걸려 있고' : '주차 중이고'}, 문은 ${state.car.locked ? '잠겨 있어요' : '열려 있어요'}.`);
+        return undefined;
+      }
+      return undefined;
+    case 'agent':
+      return callAgent(intent.agent, intent.mode);
+    case 'scene':
+      return applyScene(intent.scene);
+    default:
+      return undefined;
+  }
+}
+
+async function setLightOnFixed(pct) {
+  state.light.on = true;
+  state.light.brightness = clamp(pct, 0, 100);
+  syncLight();
+  return dispatch({ route: 'ha', target: CONFIG.targets.light, action: 'turn_on', params: { brightness_pct: state.light.brightness } }, '거실 조명 켜기');
+}
+
+/* ---------------------------------------------------------------- 음성 인식 */
+
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null;
+let listening = false;
+
+function initVoice() {
+  const mic = $('#mic-btn');
+  const form = $('#voice-form');
+  const input = $('#voice-input');
+  if (!mic || !form || !input) return;
+
+  if (!SpeechRecognition) {
+    mic.disabled = true;
+    mic.setAttribute('aria-label', '이 브라우저는 음성 인식을 지원하지 않습니다');
+    mic.title = '이 브라우저는 음성 인식을 지원하지 않아요';
+  } else {
+    recognition = new SpeechRecognition();
+    recognition.lang = 'ko-KR';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      listening = true;
+      mic.setAttribute('aria-pressed', 'true');
+      setBubble('listening', '듣고 있어요… 말씀해 주세요!');
+    };
+
+    recognition.onresult = (event) => {
+      let interim = '';
+      let finalText = '';
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        if (result.isFinal) finalText += result[0].transcript;
+        else interim += result[0].transcript;
+      }
+      if (interim) input.value = interim;
+      if (finalText) {
+        input.value = finalText.trim();
+        stopListening();
+        runText(finalText).then(() => {
+          setTimeout(() => { input.value = ''; }, 1200);
+        });
+      }
+    };
+
+    recognition.onerror = (event) => {
+      const code = event.error;
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        setBubble('error', '마이크 권한이 필요해요. 브라우저 설정을 확인해 주세요.');
+        toast('마이크 권한을 허용해 주세요', 'warn');
+      } else if (code === 'no-speech') {
+        setBubble('idle', '못 들었어요. 한 번 더 말씀해 주세요.');
+      } else if (code === 'network') {
+        setBubble('error', '음성 인식 네트워크가 불안해요. 글로 입력해 주세요.');
+      } else if (code !== 'aborted') {
+        setBubble('error', '음성 인식에 문제가 생겼어요. 글로 입력해 주세요.');
+      }
+    };
+
+    recognition.onend = () => {
+      listening = false;
+      mic.setAttribute('aria-pressed', 'false');
+      if ($('#bubble').dataset.state === 'listening') setBubble('idle');
+    };
+
+    mic.addEventListener('click', () => {
+      if (listening) {
+        stopListening();
+        return;
+      }
+      try {
+        input.value = '';
+        recognition.start();
+      } catch (_) {
+        toast('음성 인식을 시작하지 못했어요. 잠시 후 다시 시도해 주세요', 'warn');
+      }
+    });
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) {
+      input.focus();
+      return;
+    }
+    input.value = '';
+    if (listening) stopListening();
+    runText(text);
+  });
+}
+
+function stopListening() {
+  if (recognition && listening) {
+    try {
+      recognition.stop();
+    } catch (_) {
+      /* noop */
+    }
+  }
+}
+
+/* ---------------------------------------------------------------- 시계/날씨/알림 */
+
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+
+function startClock() {
+  const tick = () => {
+    const now = new Date();
+    const hm = $('#clock-hm');
+    const sec = $('#clock-sec');
+    const date = $('#clock-date');
+    if (hm) hm.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+    if (sec) sec.textContent = pad2(now.getSeconds());
+    if (date) date.textContent = `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEKDAYS[now.getDay()]}요일`;
+  };
+  tick();
+  setInterval(tick, 1000);
+}
+
+function renderWeather() {
+  const w = state.weather;
+  const temp = $('#weather-temp');
+  const place = $('#weather-place');
+  const cond = $('#weather-cond');
+  const extra = $('#weather-extra');
+  const icon = $('#weather-icon');
+  if (temp) temp.textContent = String(Math.round(Number(w.temp) || 0));
+  if (place) place.textContent = w.place || '대구';
+  if (cond) cond.textContent = w.cond || '맑음';
+  if (extra) {
+    const dust = w.dust ? `미세먼지 ${w.dust}` : '쾌적';
+    extra.textContent = state.backend === 'live' ? dust : `${dust} · 샘플`;
+  }
+  if (icon) icon.innerHTML = weatherIconFor(w.cond, w.icon);
+}
+
+async function loadWeather() {
+  if (state.backend === 'live') {
+    try {
+      const res = await request('GET', CONFIG.endpoints.weather);
+      if (res.ok && res.data) applyWeather(res.data);
+    } catch (_) {
+      /* 데모 값 유지 */
+    }
+  }
+  renderWeather();
+}
+
+function renderOffice() {
+  const list = $('#office-list');
+  const tag = $('#office-tag');
+  if (!list) return;
+  if (tag) {
+    tag.textContent = state.backend === 'live' ? '실시간' : '데모';
+    tag.dataset.state = state.backend === 'live' ? 'live' : 'demo';
+  }
+  const messages = state.office.messages || [];
+  if (!messages.length) {
+    list.innerHTML = '<li class="office-empty">아직 알림이 없어요.</li>';
+    return;
+  }
+  list.innerHTML = messages.map((m) => `
+    <li>${esc(m.text)}${m.time ? `<time>${esc(m.time)}</time>` : ''}</li>`).join('');
+}
+
+async function loadOffice() {
+  if (state.backend !== 'live') {
+    state.office.messages = DEMO_OFFICE.slice();
+    renderOffice();
+    return;
+  }
+  try {
+    const res = await request('GET', CONFIG.endpoints.office);
+    if (res.ok && res.data) applyOffice(res.data);
+  } catch (_) {
+    /* 유지 */
+  }
+}
+
+/* ---------------------------------------------------------------- 시작 */
+
+function initMascot() {
+  const img = $('#mascot-img');
+  const fallback = $('#mascot-fallback');
+  if (!img || !fallback) return;
+  const showFallback = () => {
+    img.hidden = true;
+    img.style.display = 'none';
+    fallback.hidden = false;
+  };
+  img.addEventListener('error', showFallback);
+  if (img.complete && img.naturalWidth === 0) showFallback();
+}
+
+function bindEvents() {
+  document.addEventListener('click', (event) => {
+    const el = event.target.closest('[data-act]');
+    if (!el) return;
+    if (el.tagName === 'INPUT') return;
+    const act = el.dataset.act;
+    if (!act) return;
+    event.preventDefault();
+    handleAction(act, el);
+  });
+
+  document.addEventListener('input', (event) => {
+    const target = event.target;
+    if (target && target.id === 'light-slider') {
+      const value = Number(target.value);
+      state.light.brightness = value;
+      state.light.on = value > 0;
+      target.style.setProperty('--fill', `${value}%`);
+      const pct = $('#light-pct');
+      if (pct) pct.textContent = String(value);
+      const chip = $('#light-state');
+      if (chip) {
+        chip.dataset.on = String(state.light.on);
+        chip.textContent = state.light.on ? '켜짐' : '꺼짐';
+      }
+    }
+  });
+
+  document.addEventListener('change', (event) => {
+    const target = event.target;
+    if (target && target.id === 'light-slider') {
+      setBrightness(Number(target.value));
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && listening) stopListening();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopListening();
+      return;
+    }
+    detectBackend();
+    loadOffice();
+  });
+}
+
+async function boot() {
+  renderAll();
+  startClock();
+  initMascot();
+  initVoice();
+  bindEvents();
+  setBubble('idle');
+
+  await detectBackend();
+  renderWeather();
+  await loadWeather();
+  await loadOffice();
+
+  setInterval(() => {
+    if (!document.hidden) detectBackend();
+  }, CONFIG.statusPollMs);
+
+  setInterval(() => {
+    if (!document.hidden) loadOffice();
+  }, CONFIG.officePollMs);
+
+  setTimeout(() => {
+    if (state.backend === 'demo') {
+      toast('데모 모드로 시작했어요. 말로 명령해 보세요!');
+    }
+  }, 1600);
+}
+
+window.HomeHub = { state, runText, parseCommand };
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}
