@@ -124,7 +124,15 @@ test('정적 파일·CORS·모르는 경로', async (t) => {
 
   const options = await fetch(`${s.base}/api/status`, { method: 'OPTIONS' });
   assert.equal(options.status, 204);
-  assert.equal(options.headers.get('access-control-allow-origin'), '*');
+  // 와일드카드는 더 이상 내보내지 않는다. Origin이 없으면 CORS 헤더도 없다.
+  assert.equal(options.headers.get('access-control-allow-origin'), null);
+
+  const sameOrigin = await fetch(`${s.base}/api/status`, {
+    method: 'OPTIONS',
+    headers: { origin: s.base, 'access-control-request-method': 'POST' },
+  });
+  assert.equal(sameOrigin.status, 204);
+  assert.equal(sameOrigin.headers.get('access-control-allow-origin'), s.base);
 
   const missing = await s.get('/api/nope');
   assert.equal(missing.status, 404);

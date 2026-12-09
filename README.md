@@ -137,11 +137,13 @@ node --test test/*.test.mjs
 - 명령 파서 29개 문장 테스트 통과
 - `style.css` 파서 검사 오류 0
 - 카드 HTML 태그 균형 검사 통과, 코드에서 참조하는 DOM id 44개 모두 존재
-- 백엔드 `node --test test/*.test.mjs` 36개 통과 (2회 연속)
+- 백엔드 `node --test test/*.test.mjs` 42개 통과 (2회 연속)
 
 ## 보안
 
 - 저장소에 비밀값이 없습니다. `.env`, 키, 방 열쇠(`amk_...`)를 커밋하지 마세요.
 - 백엔드가 인증 헤더를 들고 있고, 프론트엔드는 같은 오리진의 API만 호출합니다.
+- 상태를 바꾸는 요청은 `Content-Type: application/json`만 받습니다(아니면 415). 본문은 200KB까지이고, 넘으면 연결을 끊지 않고 413 JSON으로 답합니다.
+- CORS에 `Access-Control-Allow-Origin: *`를 쓰지 않습니다. 같은 호스트와 `ALLOWED_ORIGINS`에 적은 출처만 허용하고, 교차 출처 POST(`Sec-Fetch-Site: cross-site` 또는 허용되지 않은 `Origin`)는 403입니다. (LAN CSRF 차단)
 - 서버는 `index.html`·`style.css`·`app.js`·`assets/*`만 정적으로 내보내고, `server.mjs`·`lib/`·`data/`·`docs/`는 404입니다.
 - 집 밖에 노출할 때는 리버스 프록시 인증(또는 VPN) 뒤에 두세요. 릴레이 API는 `HOMEHUB_RELAY_KEY`로 보호합니다.
