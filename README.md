@@ -89,6 +89,9 @@ const CONFIG = {
 - `GET /api/timetree/status` — 타임트리 연동 상태·캘린더 목록·마지막 동기화 (쿠키는 마스킹)
 - `POST /api/timetree/config` — 연동 방식·주기·캘린더·쿠키·ICS 저장
 - `POST /api/timetree/sync` (별칭 `POST /api/schedule/sync`) — 지금 동기화. 실패해도 캐시 일정 유지
+- `GET /api/thinq` (별칭 `/api/thinq/devices`, `?refresh=1`) — LG ThinQ Connect 공식 API로 실제 등록 가전 목록과 상태 요약
+- `POST /api/thinq/devices/:deviceId/power` — `{ on: true | false }` 실제 전원 제어(기기가 지원하는 방향만)
+- `POST /api/thinq/devices/:deviceId/control` — 원본 제어 본문(허용 그룹만). `THINQ_TOKEN`은 서버 환경변수에만 둡니다
 
 응답이 없거나 4xx·5xx면 화면은 **데모 모드**로 내려가 로컬 시뮬레이션으로 계속 동작하고, 상단 배지가 `데모 모드`로 바뀝니다.
 
@@ -101,6 +104,7 @@ server.mjs                 HTTP 서버 (포트 8787)
 lib/app.mjs                라우팅·정적 서빙·CORS
 lib/commands.mjs           /api/command 실행기 (ha·thinq·wol·agent·scene·timer)
 lib/ha.mjs                 Home Assistant REST 어댑터 (미설정 시 시뮬레이션)
+lib/thinq.mjs              LG ThinQ Connect 공식 API 어댑터 — 기기 목록·상태·전원 제어(PAT는 서버 환경변수)
 lib/timers.mjs             육아 타이머 계산·기록
 lib/dday.mjs               대기 화면 D-day 목록·날짜 계산
 lib/schedule.mjs           오늘 일정 저장·정렬·타임트리 병합
@@ -137,6 +141,8 @@ docs/API.md                프론트 계약 + 확장 규격
 
 ```bash
 PORT=8787 HA_URL=http://homeassistant.local:8123 HA_TOKEN=... node server.mjs
+# LG ThinQ Connect 공식 API — PAT만 있으면 실제 가전 조회·제어 (connect-pat.lgthinq.com에서 발급)
+THINQ_TOKEN=thinqpat_... node server.mjs
 # 타임트리 연동 (설정은 제어판에서 저장하거나 아래 환경변수로 위치를 바꿈)
 TIMETREE_SYNC_ON_START=1 TIMETREE_TIMEOUT_MS=12000 node server.mjs
 # 링콩 릴레이

@@ -34,6 +34,7 @@ const CONFIG = {
     timetreeStatus: '/api/timetree/status',
     timetreeConfig: '/api/timetree/config',
     timetreeSync: '/api/schedule/sync',
+    thinq: '/api/thinq',
   },
   targets: {
     light: 'light.living_room',
@@ -193,6 +194,8 @@ const state = {
   events: [],
   photos: [],
   timetree: null,
+  /** LG ThinQ 실기기 — 서버가 정리한 카드 목록(토큰·원본 상태 없음). */
+  thinq: { configured: false, known: false, connected: false, error: null, count: 0, onlineCount: 0, syncedAt: null, devices: [], busy: false },
   slideshowSec: 12,
   frameIndex: 0,
   frameManageOpen: false,
@@ -272,10 +275,10 @@ function weatherIconFor(cond, icon) {
 
 /* ---------------------------------------------------------------- API */
 
-async function request(method, path, payload) {
+async function request(method, path, payload, timeoutMs) {
   const url = /^https?:/.test(path) ? path : CONFIG.apiBase + path;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CONFIG.timeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeoutMs || CONFIG.timeoutMs);
   try {
     const res = await fetch(url, {
       method,
@@ -353,6 +356,20 @@ function applyRemoteStatus(data, opts = {}) {
     state.timetree = data.timetree;
     renderTimetree();
     renderTodaySource();
+  }
+  if (data.thinq && typeof data.thinq === 'object') {
+    const t = data.thinq;
+    state.thinq = {
+      ...state.thinq,
+      known: true,
+      configured: typeof t.configured === 'boolean' ? t.configured : state.thinq.configured,
+      connected: Boolean(t.connected),
+      count: Number(t.count || 0),
+      onlineCount: Number(t.onlineCount || 0),
+      error: t.error || null,
+      syncedAt: t.syncedAt || state.thinq.syncedAt,
+    };
+    renderThinq();
   }
   syncAll();
 }
@@ -1265,6 +1282,8 @@ async function handleAction(act, el) {
     case 'photo:delete': return removePhoto(el.dataset.id);
     case 'timetree:save': return saveTimetreeSettings();
     case 'timetree:sync': return syncTimetreeNow();
+    case 'thinq:power': return thinqPower(el.dataset.id, el.dataset.on === 'true');
+    case 'thinq:refresh': return loadThinq({ refresh: true, quiet: false });
     default: return undefined;
   }
 }
@@ -2980,6 +2999,145 @@ async function syncTimetreeNow() {
   }
 }
 
+/* ------------------------------------------------------ LG ThinQ 실기기 */
+
+const THINQ_BADGE = {
+  unknown: { state: 'off', text: 'ThinQ: 확인 중' },
+  off: { state: 'off', text: 'ThinQ: 미연동' },
+  connected: { state: 'ok', text: 'ThinQ: 연결' },
+  error: { state: 'warn', text: 'ThinQ: 오류' },
+};
+
+/** 서버 `/api/thinq` 응답을 화면 상태로 옮긴다. */
+async function loadThinq({ refresh = false, quiet = true } = {}) {
+  if (state.thinq.busy) return false;
+  state.thinq.busy = true;
+  try {
+    const path = refresh ? `${CONFIG.endpoints.thinq}?refresh=1` : CONFIG.endpoints.thinq;
+    const res = await request('GET', path, null, 12000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok) {
+      state.thinq = { ...state.thinq, known: true, connected: false, error: body.error || 'network', message: body.message || 'LG ThinQ 목록을 불러오지 못했어요.' };
+    } else {
+      state.thinq = {
+        configured: Boolean(body.configured),
+        known: true,
+        connected: Boolean(body.connected),
+        error: body.error || null,
+        count: Number(body.count || 0),
+        onlineCount: Number(body.onlineCount || 0),
+        syncedAt: body.syncedAt || null,
+        message: body.message || '',
+        devices: Array.isArray(body.cards) ? body.cards : [],
+        busy: false,
+      };
+    }
+  } catch (_) {
+    state.thinq = { ...state.thinq, known: true, connected: false, error: 'network', message: 'LG ThinQ 목록을 불러오지 못했어요.' };
+  } finally {
+    state.thinq.busy = false;
+  }
+  renderThinq();
+  if (refresh && !quiet) toast(state.thinq.message || 'LG ThinQ 상태를 새로 읽었어요');
+  return state.thinq.connected;
+}
+
+function thinqSyncedText(value) {
+  const at = Date.parse(value || '');
+  if (!at) return '기준 시각 없음';
+  const diff = Math.max(0, Math.round((Date.now() - at) / 1000));
+  if (diff < 60) return `방금 기준`;
+  if (diff < 3600) return `${Math.round(diff / 60)}분 전 기준`;
+  return `${clockText(new Date(at))} 기준`;
+}
+
+function renderThinq() {
+  const badge = $('#thinq-badge');
+  const statusEl = $('#thinq-status');
+  const list = $('#thinq-list');
+  const t = state.thinq;
+  if (!badge) return;
+
+  const key = !t.known || t.error === 'syncing' ? 'unknown' : !t.configured ? 'off' : t.connected ? 'connected' : 'error';
+  badge.dataset.state = THINQ_BADGE[key].state;
+  badge.textContent = THINQ_BADGE[key].text;
+
+  if (statusEl) {
+    if (!t.known || t.error === 'syncing') statusEl.textContent = 'LG ThinQ 상태를 읽는 중…';
+    else if (!t.configured) statusEl.textContent = '서버에 LG ThinQ 토큰(THINQ_TOKEN)이 아직 없어요.';
+    else if (!t.connected && t.error) statusEl.textContent = t.message || 'LG ThinQ 상태를 읽지 못했어요.';
+    else statusEl.textContent = `${t.count}대 중 ${t.onlineCount}대 연결 · ${thinqSyncedText(t.syncedAt)}`;
+  }
+
+  if (!list) return;
+  if (!t.configured) {
+    list.innerHTML = '<p class="thinq-empty">서버에 THINQ_TOKEN을 넣으면 집 안 LG 가전이 여기에 보입니다.</p>';
+    return;
+  }
+  if (!t.devices.length) {
+    list.innerHTML = `<p class="thinq-empty">${esc(t.message || 'LG ThinQ 가전을 찾지 못했어요.')}</p>`;
+    return;
+  }
+  list.innerHTML = t.devices.map(thinqCard).join('');
+}
+
+function thinqCard(device) {
+  const power = device.power || {};
+  const canOn = Boolean(power.canOn);
+  const canOff = Boolean(power.canOff);
+  const buttons = [];
+  if (canOn) {
+    buttons.push(`<button class="chip" type="button" data-act="thinq:power" data-id="${esc(device.id)}" data-on="true">켜기</button>`);
+  }
+  if (canOff) {
+    buttons.push(`<button class="chip" type="button" data-act="thinq:power" data-id="${esc(device.id)}" data-on="false">끄기</button>`);
+  }
+  const controls = buttons.length
+    ? `<div class="chip-row thinq-actions">${buttons.join('')}</div>`
+    : '<span class="thinq-readonly">조회 전용</span>';
+  const online = Boolean(device.online);
+  return `
+  <article class="thinq-card" role="listitem" data-kind="${esc(device.kind || 'etc')}" data-online="${online}">
+    <header class="thinq-head">
+      <span class="thinq-icon" aria-hidden="true">${esc(device.icon || '🔌')}</span>
+      <div class="thinq-titles">
+        <h3>${esc(device.alias || 'LG 가전')}</h3>
+        <p>${esc(device.typeLabel || 'LG 가전')}${device.modelName ? ` · ${esc(device.modelName)}` : ''}</p>
+      </div>
+      <span class="state-chip" data-on="${online && (device.summary ? device.summary.powered !== false : false)}">${esc(online ? device.stateText : '연결 끊김')}</span>
+    </header>
+    <div class="thinq-body">
+      ${controls}
+    </div>
+  </article>`;
+}
+
+async function thinqPower(id, on) {
+  const device = state.thinq.devices.find((d) => d.id === id);
+  const label = device ? device.alias : 'LG 가전';
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 실제 가전으로 보낼 수 있어요.', 'warn');
+    return;
+  }
+  setBubble('running', `${label} ${on ? '켜는' : '끄는'} 중이에요…`);
+  try {
+    const res = await request('POST', `${CONFIG.endpoints.thinq}/devices/${encodeURIComponent(id)}/power`, { on }, 12000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok || body.ok === false) {
+      setBubble('error', body.message || 'LG ThinQ 제어에 실패했어요.');
+      toast(body.message || 'LG ThinQ 제어에 실패했어요.', 'warn');
+      return;
+    }
+    setBubble('done', body.message || `${label} 전원을 ${on ? '켰어요' : '껐어요'}.`);
+    toast(body.message || `${label} 전원을 ${on ? '켰어요' : '껐어요'}.`);
+  } catch (_) {
+    setBubble('error', 'LG ThinQ 제어에 실패했어요.');
+    toast('LG ThinQ 제어에 실패했어요. 연결을 확인해 주세요.', 'warn');
+  } finally {
+    await loadThinq({ refresh: true, quiet: true });
+  }
+}
+
 function loadTimetreeStatus() {
   if (state.backend !== 'live') {
     renderTimetree();
@@ -4399,6 +4557,7 @@ async function boot() {
   await loadWeather();
   await loadOffice();
   await loadTimetreeStatus();
+  await loadThinq();
   await loadStandby();
   setStandbyBubble();
 
@@ -4420,6 +4579,10 @@ async function boot() {
 
   setInterval(() => {
     if (!document.hidden) loadTimetreeStatus();
+  }, CONFIG.statusPollMs);
+
+  setInterval(() => {
+    if (!document.hidden) loadThinq();
   }, CONFIG.statusPollMs);
 
   setTimeout(() => {
@@ -4470,6 +4633,9 @@ window.HomeHub = {
   saveTimetreeSettings,
   syncTimetreeNow,
   syncTimetreePanes,
+  loadThinq,
+  renderThinq,
+  thinqPower,
   framePhotos,
   renderStandbyWeather,
   syncFrameInterval,
