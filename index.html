@@ -7,13 +7,13 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="태경 홈허브">
-<meta name="description" content="거실 홈허브 — 육아 타이머·조명·TV·가전·차량을 한 화면에서 제어하고, 폰이나 태블릿에서 말로 부탁하세요.">
+<meta name="description" content="거실 홈허브 — 대기 화면(디지털 액자·D-day·오늘 일정)과 육아 타이머·조명·TV·가전·차량 제어를 한 화면에서. 폰이나 태블릿에서 말로 부탁하세요.">
 <title>태경 홈허브 · HomeHub</title>
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f7d6a'/%3E%3Cpath d='M8 17l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 8 25z' fill='%23fff'/%3E%3C/svg%3E">
 </head>
 <body>
-<div class="app" id="app">
+<div class="app" id="app" data-panel="standby">
 
   <header class="topbar" id="topbar">
     <div class="brand">
@@ -51,6 +51,14 @@
     </div>
 
     <div class="topbar-status">
+      <button class="frame-btn" id="frame-btn" type="button" data-act="panel:standby" title="대기 화면(액자 모드)으로 돌아가기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.4"></rect>
+          <path d="M6.6 15.6l3.4-3.6 2.6 2.8 2.2-2.2 2.6 3"></path>
+          <circle cx="9" cy="9" r="1.2"></circle>
+        </svg>
+        <span>액자 모드</span>
+      </button>
       <span class="link-badge" id="link-badge" data-state="unknown">
         <span class="link-dot" aria-hidden="true"></span>
         <span id="link-text">연결 확인 중</span>
@@ -58,56 +66,169 @@
     </div>
   </header>
 
-  <nav class="modes" aria-label="빠른 모드">
-    <span class="modes-label">빠른 모드</span>
-    <div class="mode-chips" id="mode-chips"></div>
-    <span class="modes-hint" id="mode-hint">한 번 누르면 집 전체가 그 모드로 바뀌어요</span>
-  </nav>
+  <div class="shell" id="shell">
+    <div class="pane" id="pane">
 
-  <section class="baby" id="baby" aria-labelledby="sec-baby-title">
-    <div class="section-head baby-head">
-      <h2 id="sec-baby-title">육아 타이머</h2>
-      <p class="section-sub" id="timer-summary" data-level="" role="status" aria-live="polite">다음 알림을 계산하는 중…</p>
-      <span class="baby-hint">한 번 누르면 기록 · 수유는 ml까지 · 말로도 “분유 타이머 시작해”</span>
-    </div>
-    <div class="timer-grid" id="timer-grid"></div>
-  </section>
+      <!-- ---------------------------------------------------------- 대기 화면 -->
+      <section class="standby" id="standby" aria-label="대기 화면">
+        <div class="standby-left" id="standby-left">
 
-  <main class="layout">
-    <div class="main-col">
+          <div class="standby-tabs" role="tablist" aria-label="대기 화면 보기">
+            <button class="standby-tab is-active" id="standby-tab-clock" type="button" role="tab"
+                    aria-selected="true" data-act="standby:tab" data-tab="clock">시계 · 일정</button>
+            <button class="standby-tab" id="standby-tab-photo" type="button" role="tab"
+                    aria-selected="false" data-act="standby:tab" data-tab="photo">사진 액자</button>
+          </div>
 
-      <section class="section" aria-labelledby="sec-direct-title">
-        <div class="section-head">
-          <h2 id="sec-direct-title">직접 제어</h2>
-          <p class="section-sub">Home Assistant · LG ThinQ · Wake-on-LAN</p>
+          <div class="standby-views">
+
+            <section class="standby-view is-active" id="standby-clock" aria-label="시계와 오늘 일정">
+              <div class="standby-clock-card">
+                <div class="standby-clock" aria-live="off">
+                  <span class="standby-clock-hm" id="standby-clock-hm">--:--</span><span class="standby-clock-sec" id="standby-clock-sec">00</span>
+                </div>
+                <p class="standby-date" id="standby-date">날짜를 불러오는 중…</p>
+                <p class="standby-status" id="standby-status">연결 확인 중</p>
+              </div>
+
+              <div class="standby-weather" id="standby-weather">
+                <span class="standby-weather-icon" id="standby-weather-icon" aria-hidden="true"></span>
+                <div class="standby-weather-body">
+                  <div class="standby-weather-temp"><span id="standby-weather-temp">–</span><span class="deg">°</span></div>
+                  <p class="standby-weather-meta"><span id="standby-weather-place">대구</span><span aria-hidden="true"> · </span><span id="standby-weather-cond">불러오는 중</span></p>
+                  <p class="standby-weather-extra" id="standby-weather-extra">미세먼지 –</p>
+                </div>
+              </div>
+
+              <div class="standby-card dday-card" id="dday-card">
+                <div class="standby-card-head">
+                  <h3>D-day</h3>
+                  <button class="mini-btn" id="dday-add" type="button" data-act="dday:add" aria-label="D-day 추가">+ 추가</button>
+                </div>
+                <ul class="dday-list" id="dday-list"></ul>
+                <p class="standby-empty" id="dday-empty">다가오는 날을 담아 두면 여기에 보여요.</p>
+              </div>
+
+              <div class="standby-card today-card" id="today-card">
+                <div class="standby-card-head">
+                  <h3>오늘의 일정 <span class="today-count" id="today-count">0</span></h3>
+                  <button class="mini-btn" id="event-add" type="button" data-act="event:add" aria-label="오늘 일정 추가">+ 추가</button>
+                </div>
+                <ul class="today-list" id="today-list"></ul>
+                <p class="standby-empty" id="today-empty">오늘은 비어 있어요.</p>
+              </div>
+
+              <div class="standby-card standby-timers" id="standby-timers" hidden>
+                <div class="standby-card-head">
+                  <h3>돌아가는 육아 타이머</h3>
+                  <button class="mini-btn" id="standby-timers-open" type="button" data-act="panel:control">제어판</button>
+                </div>
+                <ul class="standby-timer-list" id="standby-timer-list"></ul>
+              </div>
+            </section>
+
+            <section class="standby-view" id="standby-photo" aria-label="디지털 액자" hidden>
+              <div class="frame" id="frame">
+                <img class="frame-photo" id="frame-photo" alt="디지털 액자 사진" decoding="async" hidden>
+                <div class="frame-empty" id="frame-empty">
+                  <p>사진을 올리면 이 자리에 추억이 흘러요.</p>
+                  <button class="primary-btn" id="frame-empty-add" type="button" data-act="frame:add">사진 올리기</button>
+                </div>
+                <div class="frame-shade" aria-hidden="true"></div>
+                <p class="frame-caption" id="frame-caption"></p>
+                <div class="frame-dots" id="frame-dots" aria-hidden="true"></div>
+              </div>
+
+              <div class="frame-actions">
+                <button class="ghost-btn frame-step" id="frame-prev" type="button" data-act="frame:prev" aria-label="이전 사진">‹</button>
+                <button class="primary-btn" id="frame-add" type="button" data-act="frame:add">사진 올리기</button>
+                <button class="ghost-btn frame-step" id="frame-next" type="button" data-act="frame:next" aria-label="다음 사진">›</button>
+                <button class="ghost-btn" id="frame-manage-toggle" type="button" data-act="frame:manage" aria-expanded="false">사진 관리</button>
+              </div>
+
+              <div class="frame-manage" id="frame-manage" hidden>
+                <ul class="frame-list" id="frame-list"></ul>
+                <p class="standby-empty" id="frame-list-empty">올린 사진이 없어요.</p>
+              </div>
+
+              <input class="sr-only" id="frame-file" type="file" accept="image/jpeg,image/png,image/webp" aria-label="액자 사진 고르기">
+            </section>
+          </div>
+
+          <button class="standby-open" id="standby-open" type="button" data-act="panel:control">
+            <span class="standby-open-dot" aria-hidden="true"></span>
+            터치하면 홈허브 제어판이 열립니다
+          </button>
         </div>
-        <div class="grid" id="grid-direct"></div>
       </section>
 
-      <section class="section" aria-labelledby="sec-agent-title">
-        <div class="section-head">
-          <h2 id="sec-agent-title">링콩 대리 제어</h2>
-          <p class="section-sub">에이전트 라우팅 · 공기계 링콩 경유</p>
-        </div>
-        <div class="grid" id="grid-agent"></div>
-      </section>
+      <!-- ------------------------------------------------------------ 제어판 -->
+      <div class="control" id="control" hidden>
+        <nav class="modes" aria-label="빠른 모드">
+          <span class="modes-label">빠른 모드</span>
+          <div class="mode-chips" id="mode-chips"></div>
+          <span class="modes-hint" id="mode-hint">한 번 누르면 집 전체가 그 모드로 바뀌어요</span>
+        </nav>
 
-      <p class="page-note" id="page-note">
-        백엔드가 연결되면 실제 기기로, 연결되지 않으면 데모 모드로 동작합니다.
-      </p>
+        <section class="baby" id="baby" aria-labelledby="sec-baby-title">
+          <div class="section-head baby-head">
+            <h2 id="sec-baby-title">육아 타이머</h2>
+            <p class="section-sub" id="timer-summary" data-level="" role="status" aria-live="polite">다음 알림을 계산하는 중…</p>
+            <span class="baby-hint">한 번 누르면 기록 · 수유는 ml까지 · 말로도 “분유 타이머 시작해”</span>
+          </div>
+          <div class="timer-grid" id="timer-grid"></div>
+        </section>
+
+        <main class="layout">
+          <div class="main-col">
+
+            <section class="section" aria-labelledby="sec-direct-title">
+              <div class="section-head">
+                <h2 id="sec-direct-title">직접 제어</h2>
+                <p class="section-sub">Home Assistant · LG ThinQ · Wake-on-LAN</p>
+              </div>
+              <div class="grid" id="grid-direct"></div>
+            </section>
+
+            <section class="section" aria-labelledby="sec-agent-title">
+              <div class="section-head">
+                <h2 id="sec-agent-title">링콩 대리 제어</h2>
+                <p class="section-sub">에이전트 라우팅 · 공기계 링콩 경유</p>
+              </div>
+              <div class="grid" id="grid-agent"></div>
+            </section>
+
+            <p class="page-note" id="page-note">
+              백엔드가 연결되면 실제 기기로, 연결되지 않으면 데모 모드로 동작합니다.
+            </p>
+          </div>
+        </main>
+      </div>
     </div>
 
-    <aside class="side" aria-label="마스코트와 알림">
+    <aside class="side" id="side" aria-label="마스코트와 알림">
 
-      <section class="card mascot-card">
+      <section class="card mascot-card" id="mascot-card">
+        <div class="room" id="room" aria-hidden="true">
+          <span class="room-window"></span>
+          <span class="room-floor"></span>
+          <span class="room-rug"></span>
+          <span class="room-glow"></span>
+          <span class="room-mote mote-a"></span>
+          <span class="room-mote mote-b"></span>
+          <span class="room-mote mote-c"></span>
+        </div>
+
         <div class="bubble" id="bubble" data-state="idle" aria-live="polite">
           <p class="bubble-text" id="bubble-text">안녕하세요!</p>
           <span class="bubble-state" id="bubble-state">대기</span>
         </div>
 
-        <div class="mascot-stage">
-          <img class="mascot-img" id="mascot-img" src="assets/monchhichi.png"
-               alt="몬치 — 거실 마스코트" width="320" height="320" decoding="async">
+        <div class="mascot-stage" id="mascot-stage">
+          <div class="mascot-shadow" aria-hidden="true"></div>
+          <img class="mascot-img" id="mascot-img" src="assets/monchhichi-cutout.png"
+               data-original="assets/monchhichi.png"
+               alt="몬치치 — 거실 마스코트" width="1023" height="1537" decoding="async">
           <div class="mascot-fallback" id="mascot-fallback" hidden aria-hidden="true">
             <svg viewBox="0 0 200 200" role="img" aria-label="몬치 마스코트 그림">
               <ellipse cx="100" cy="185" rx="46" ry="7" fill="#e6ebf1"/>
@@ -138,7 +259,7 @@
         </div>
       </section>
 
-      <section class="card office-card">
+      <section class="card office-card" id="office-card">
         <div class="office-head">
           <h3>태경비서방</h3>
           <span class="office-tag" id="office-tag">데모</span>
@@ -147,7 +268,7 @@
       </section>
 
     </aside>
-  </main>
+  </div>
 </div>
 
 <div class="voicebar">
@@ -212,6 +333,42 @@
     <div class="sheet-actions">
       <button class="ghost-btn" id="log-cancel" type="button">취소</button>
       <button class="primary-btn" id="log-save" type="button">기록하기</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="standby-sheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="standby-sheet-title">
+    <header class="sheet-head">
+      <h3 id="standby-sheet-title">D-day 추가</h3>
+      <button class="sheet-close" id="standby-sheet-close" type="button" aria-label="닫기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18"></path>
+        </svg>
+      </button>
+    </header>
+    <p class="sheet-sub" id="standby-sheet-hint">이름과 날짜를 넣어 주세요.</p>
+    <label class="sheet-field" for="standby-form-title">
+      <span>이름</span>
+      <input id="standby-form-title" type="text" maxlength="60" autocomplete="off" placeholder="예: 푸꾸옥 여행">
+    </label>
+    <label class="sheet-field" for="standby-form-date">
+      <span>날짜</span>
+      <input id="standby-form-date" type="date">
+    </label>
+    <label class="sheet-field" for="standby-form-time" id="standby-form-time-field">
+      <span>시각 (선택)</span>
+      <input id="standby-form-time" type="time">
+    </label>
+    <label class="sheet-field" for="standby-form-note">
+      <span>메모 (선택)</span>
+      <input id="standby-form-note" type="text" maxlength="120" autocomplete="off" placeholder="예: 규리랑 같이">
+    </label>
+    <div class="sheet-actions">
+      <button class="ghost-btn" id="standby-form-delete" type="button" hidden>삭제</button>
+      <span class="sheet-spacer"></span>
+      <button class="ghost-btn" id="standby-form-cancel" type="button">취소</button>
+      <button class="primary-btn" id="standby-form-save" type="button">저장</button>
     </div>
   </div>
 </div>

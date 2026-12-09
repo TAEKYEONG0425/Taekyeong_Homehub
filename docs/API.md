@@ -7,7 +7,8 @@
 ### 요청 보안 규칙
 
 - 상태를 바꾸는 요청(POST 등)은 `Content-Type`에 `application/json`이 있어야 합니다. 아니면 `415 { "ok": false, "message": "..." }`.
-- 본문은 200KB까지입니다. 넘으면 연결을 끊지 않고 `413 { "ok": false, "message": "요청이 너무 커요. (최대 200KB)" }`를 돌려줍니다.
+  예외는 사진 업로드(`POST /api/photos`) 하나로, `image/jpeg` · `image/png` · `image/webp` 원본 바이트를 받습니다. 이 경로도 출처(`Origin`/`Sec-Fetch-Site`) 검사는 똑같이 하고, 파일 내용(매직 바이트)이 진짜 사진일 때만 저장합니다.
+- JSON 본문은 200KB까지입니다. 넘으면 연결을 끊지 않고 `413 { "ok": false, "message": "요청이 너무 커요. (최대 200KB)" }`를 돌려줍니다. 사진은 별도 한도(기본 5MB, `HOMEHUB_PHOTO_MAX_KB`)입니다.
 - 교차 출처 POST는 막습니다. `Sec-Fetch-Site: cross-site`이거나 `Origin`이 허용 목록·같은 호스트가 아니면 `403`.
 - CORS에 `Access-Control-Allow-Origin: *`를 쓰지 않습니다. `ALLOWED_ORIGINS`에 적은 출처와, `Host` 헤더와 같은 호스트의 `Origin`만 그 값을 그대로 돌려줍니다.
 - `Origin`이 없는 curl·스크립트와 `Sec-Fetch-Site`가 `same-origin`/`same-site`/`none`인 요청은 허용합니다.
@@ -344,10 +345,83 @@
 - `GET /api/health` — `{ ok, version, uptimeMs, time }`
 - `GET /api/config` — 연동 상태(비밀값 제외)와 타이머 항목·음성 예시
 - `GET /api/devices` — 예전 초안 호환용 기기 목록
-- `GET /api/status` 확장 필드: `timers`, `timersById`, `timerAlerts`, `mascot`, `relay.pending`, `integrations`
+- `GET /api/status` 확장 필드: `timers`, `timersById`, `timerAlerts`, `mascot`, `relay.pending`, `standby`, `integrations`
 - 정적 파일은 서버 루트에서 `index.html`, `style.css`, `app.js`, `assets/*`만 내보냅니다. `server.mjs`·`lib/`·`data/`·`docs/`는 노출되지 않습니다.
 
-## 10. 환경변수
+## 10. 대기 화면 — D-day · 오늘 일정 · 디지털 액자
+
+거실 아이패드의 대기(스탠드바이) 화면이 쓰는 API입니다. 왼쪽 카드(시계·날씨·D-day·오늘 일정·타이머 요약)와
+디지털 액자 사진이 모두 여기서 옵니다. 화면은 `GET /api/standby`를 2분마다, 그리고 탭/화면으로 돌아올 때마다 다시 부릅니다.
+
+### `GET /api/standby`
+
+```json
+{
+  "ok": true,
+  "time": "2026-12-09T14:50:00.000Z",
+  "date": "2026-12-09",
+  "dday": [
+    { "id": "dday_1a2b3c", "title": "푸꾸옥 여행", "date": "2027-01-29", "note": "규리랑 같이",
+      "diffDays": 51, "label": "D-51", "daysText": "51일 남음", "isDday": false, "createdAt": "...", "updatedAt": "..." }
+  ],
+  "schedule": {
+    "date": "2026-12-09",
+    "events": [
+      { "id": "evt_9f8e7d", "title": "디지털 리뷰 미팅", "date": "2026-12-09", "time": "16:00", "note": null, "icon": null }
+    ]
+  },
+  "photos": [
+    { "id": "p_4c5d6e", "name": "가족사진", "mime": "image/jpeg", "bytes": 25995, "width": 1200, "height": 800,
+      "visible": true, "addedAt": "...", "src": "/api/photos/p_4c5d6e/file" }
+  ],
+  "slideshow": { "intervalSec": 8, "count": 1 }
+}
+```
+
+- `date`·D-day의 `diffDays`/`label`은 홈허브 시간대(`HOMEHUB_TIMEZONE`, 기본 `Asia/Seoul`)에서 계산합니다. `D-DAY` / `D-51` / `D+3`.
+- D-day는 다가오는 날이 먼저(가까운 순), 지난 날은 뒤에(최근 순) 정렬됩니다.
+- `GET /api/status`의 `standby` 필드도 같은 모양입니다(사진 바이트는 싣지 않음).
+
+### D-day
+
+| 메서드·경로 | 본문 | 설명 |
+| --- | --- | --- |
+| `GET /api/dday` | – | `{ ok, items: [...] }` |
+| `POST /api/dday` | `{ title, date: "YYYY-MM-DD", note?, icon? }` | 추가. 최대 24개 |
+| `POST /api/dday/:id` | `{ title?, date?, note?, icon? }` | 수정 |
+| `POST /api/dday/:id/delete` | – | 삭제 |
+
+- `title`은 60자, `note`는 120자까지. 이름이 없거나 날짜가 실제 달력에 없으면 `400`.
+- 응답은 `{ ok, item, items, message }`이고 `items`가 정렬된 전체 목록입니다. `data/state.json`에 저장됩니다.
+
+### 오늘 일정
+
+| 메서드·경로 | 본문 | 설명 |
+| --- | --- | --- |
+| `GET /api/schedule?date=YYYY-MM-DD` | – | 그 날 일정(없으면 오늘) `{ ok, date, events }` |
+| `POST /api/schedule` | `{ title, date?, time?: "HH:MM", note?, icon? }` | 추가. `date`를 비우면 오늘 |
+| `POST /api/schedule/:id` | `{ title?, date?, time?, note?, icon? }` | 수정 |
+| `POST /api/schedule/:id/delete` | – | 삭제 |
+
+- 시각이 있는 일정이 먼저, `HH:MM` 오름차순. 시각이 없으면 '종일'로 표시합니다.
+- 180일이 지난 일정은 저장할 때 정리하고, 최대 200개를 유지합니다.
+
+### 디지털 액자 사진
+
+| 메서드·경로 | 본문 | 설명 |
+| --- | --- | --- |
+| `GET /api/photos` | – | `{ ok, photos, slideshow, limit, maxBytes }` |
+| `POST /api/photos?name=...` | **원본 바이트** (`Content-Type: image/jpeg\|image/png\|image/webp`) | 업로드. 201 |
+| `GET /api/photos/:id/file` | – | 사진 파일 그대로(올바른 `Content-Type`). 404면 없음 |
+| `POST /api/photos/:id` | `{ visible?: boolean, name?: string }` | 슬라이드쇼에 보일지/이름 |
+| `POST /api/photos/:id/delete` | – | 삭제(파일도 함께) |
+
+- 사진 파일은 `data/frame/` 아래에만 저장하고(`data/`는 git에서 제외), 파일 이름은 서버가 만든 `<id>.<ext>`입니다. 사용자가 준 이름은 화면 표시용으로만 씁니다. 그래서 `../` 같은 경로가 파일 시스템에 닿지 않습니다.
+- 매직 바이트로 JPG·PNG·WebP인지 확인하고(아니면 `415`), 기본 5MB(`HOMEHUB_PHOTO_MAX_KB`)를 넘으면 `413`, 최대 60장(`HOMEHUB_PHOTO_LIMIT`)을 넘으면 `400`입니다.
+- `visible: false`인 사진은 `GET /api/standby`의 `slideshow.count`에서 빠지고 화면 슬라이드쇼에도 나오지 않습니다.
+- 프론트엔드는 올리기 전에 긴 변 1600px·JPEG 품질 0.82로 줄여서 보냅니다(큰 태블릿 사진 대비).
+
+## 11. 환경변수
 
 | 이름 | 기본 | 설명 |
 | --- | --- | --- |
@@ -362,14 +436,17 @@
 | `HOMEHUB_RELAY_TTL_MINUTES` | `30` | 릴레이 명령 만료 |
 | `TIMER_INTERVALS` / `TIMER_<ID>_MINUTES` | – | 타이머 간격 재정의 |
 | `TIMER_SOON_MINUTES` | `15` | '곧' 알림 기준 |
+| `HOMEHUB_PHOTO_MAX_KB` | `5120` | 디지털 액자 사진 한 장 최대 크기(KB) |
+| `HOMEHUB_PHOTO_LIMIT` | `60` | 보관할 사진 수 |
+| `HOMEHUB_FRAME_SLIDESHOW_SEC` | `8` | 사진 넘김 간격(초) |
 | `PC_BOOT_MS` | `8000` | PC 부팅 표시 시간 |
 | `ALLOWED_ORIGINS` | – | 추가로 허용할 출처(쉼표 구분, 예: `https://ipad.home.example`). 같은 호스트는 자동 허용. `*`는 무시 |
 | `HOMEHUB_CORS_ORIGIN` | – | 예전 이름. `ALLOWED_ORIGINS`와 같이 읽음(`*`는 무시) |
 
-## 11. 테스트
+## 12. 테스트
 
 ```bash
 node --test test/*.test.mjs
 ```
 
-`test/`에는 상태·명령·타이머·음성·릴레이·영속화 테스트가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동은 가짜 방 서버(`test/helpers.mjs`)로 검증합니다.
+`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동은 가짜 방 서버(`test/helpers.mjs`)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.

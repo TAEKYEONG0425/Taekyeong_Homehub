@@ -1,7 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
+import vm from 'node:vm';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../lib/config.mjs';
 import { createApp } from '../lib/app.mjs';
 
@@ -95,4 +97,129 @@ export async function startFakeNorr({ room = 'room1' } = {}) {
       await new Promise((resolve) => server.close(resolve));
     },
   };
+}
+
+/**
+ * 프론트엔드 검사용 가짜 DOM. app.js를 vm에서 실제로 실행하고,
+ * #id 참조와 innerHTML로 생긴 id를 모두 등록해 준다.
+ */
+const HARNESS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+export function createHarness(sourceHtml, options = {}) {
+  const byId = new Map();
+  const selectorEls = new Map();
+
+  function makeClassList() {
+    const set = new Set();
+    return {
+      add: (...names) => names.forEach((n) => set.add(n)),
+      remove: (...names) => names.forEach((n) => set.delete(n)),
+      toggle: (name, force) => {
+        const on = force === undefined ? !set.has(name) : Boolean(force);
+        if (on) set.add(name);
+        else set.delete(name);
+        return on;
+      },
+      contains: (name) => set.has(name),
+    };
+  }
+
+  function register(id) {
+    if (!byId.has(id)) byId.set(id, createEl('div', id));
+    return byId.get(id);
+  }
+
+  function createEl(tag = 'div', id = '') {
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      id,
+      className: '',
+      textContent: '',
+      value: '',
+      hidden: false,
+      disabled: false,
+      complete: true,
+      naturalWidth: 0,
+      dataset: {},
+      attrs: {},
+      children: [],
+      childElementCount: 0,
+      style: { setProperty() {}, width: '' },
+      classList: makeClassList(),
+      _html: '',
+      setAttribute(name, value) { node.attrs[name] = String(value); },
+      getAttribute(name) { return name in node.attrs ? node.attrs[name] : null; },
+      removeAttribute(name) { delete node.attrs[name]; },
+      addEventListener() {},
+      removeEventListener() {},
+      appendChild(child) {
+        node.children.push(child);
+        node.childElementCount = node.children.length;
+        return child;
+      },
+      remove() {},
+      focus() {},
+      closest() { return null; },
+      querySelector() { return createEl('div'); },
+      querySelectorAll() { return []; },
+    };
+    Object.defineProperty(node, 'innerHTML', {
+      get() { return node._html; },
+      set(value) {
+        node._html = String(value);
+        const ids = [...node._html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+        node.children = ids.map((childId) => register(childId));
+        node.childElementCount = node.children.length;
+      },
+    });
+    return node;
+  }
+
+  for (const match of sourceHtml.matchAll(/\bid="([^"]+)"/g)) register(match[1]);
+
+  const document = {
+    hidden: false,
+    readyState: 'complete',
+    activeElement: null,
+    body: createEl('body'),
+    documentElement: createEl('html'),
+    createElement: (tag) => createEl(tag),
+    getElementById: (id) => register(id),
+    querySelector(selector) {
+      if (selector.startsWith('#')) return register(selector.slice(1));
+      if (!selectorEls.has(selector)) selectorEls.set(selector, createEl('div'));
+      return selectorEls.get(selector);
+    },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+
+  const sandbox = {
+    console,
+    document,
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: options.fetch || (() => Promise.reject(new Error('offline'))),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    AbortController,
+    URL,
+    encodeURIComponent,
+    decodeURIComponent,
+    Math,
+    Date,
+    JSON,
+    Promise,
+    navigator: { userAgent: 'node-test' },
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.createContext(sandbox);
+  const script = options.script || fs.readFileSync(path.join(HARNESS_ROOT, 'app.js'), 'utf8');
+  vm.runInContext(script, sandbox, { filename: 'app.js' });
+
+  return { sandbox, document, byId };
 }

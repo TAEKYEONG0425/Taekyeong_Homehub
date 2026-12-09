@@ -24,6 +24,10 @@ const CONFIG = {
     timerAlerts: '/api/timers/alerts',
     voice: '/api/voice',
     mascot: '/api/mascot',
+    standby: '/api/standby',
+    dday: '/api/dday',
+    schedule: '/api/schedule',
+    photos: '/api/photos',
   },
   targets: {
     light: 'light.living_room',
@@ -41,6 +45,14 @@ const CONFIG = {
   relayPollMs: 5000,
   relayTimeoutMs: 5 * 60000,
   soonMinutes: 15,
+  /** 대기 화면 — 조작이 없으면 이만큼 뒤 제어판을 닫고 액자로 돌아갑니다. */
+  idleReturnMs: 60000,
+  /** 디지털 액자 — 사진이 여러 장이면 이 간격으로 넘깁니다. */
+  frameRotateMs: 8000,
+  frameSlideshowSec: 8,
+  frameMaxBytes: 5 * 1024 * 1024,
+  frameShrinkEdge: 1600,
+  standbyPollMs: 120000,
 };
 
 const AGENTS = [
@@ -143,6 +155,17 @@ const state = {
   timers: emptyTimers(),
   timerAlerts: [],
   relayPendingCount: 0,
+  /** 대기 화면 — panel은 'standby'(액자) 또는 'control'(제어판). */
+  panel: 'standby',
+  standbyTab: 'clock',
+  standbyDate: null,
+  dday: [],
+  events: [],
+  photos: [],
+  slideshowSec: 8,
+  frameIndex: 0,
+  frameManageOpen: false,
+  standbyLoadedAt: 0,
   agents: {
     homebrain: { online: true, last: null },
     imaju: { online: true, last: null },
@@ -276,6 +299,11 @@ function setBackend(kind) {
   }
   renderWeather();
   renderOffice();
+  const standbyStatus = $('#standby-status');
+  if (standbyStatus) {
+    standbyStatus.textContent = kind === 'live' ? '연결됨 · 실시간' : kind === 'demo' ? '데모 모드 · 샘플' : '연결 확인 중';
+    standbyStatus.dataset.state = kind;
+  }
 }
 
 function applyRemoteStatus(data, opts = {}) {
@@ -289,6 +317,7 @@ function applyRemoteStatus(data, opts = {}) {
   }
   const relayCount = Number(data.relay && data.relay.pending);
   if (Number.isFinite(relayCount)) state.relayPendingCount = relayCount;
+  if (data.standby && typeof data.standby === 'object') applyStandby(data.standby);
   syncAll();
 }
 
@@ -1173,6 +1202,19 @@ async function handleAction(act, el) {
     case 'timer:pause': return timerAction(el.dataset.timer, 'pause');
     case 'timer:log': return logTimerNow(el.dataset.timer);
     case 'timer:reset': return armTimerReset(el);
+    case 'panel:control': return setPanel('control');
+    case 'panel:standby': return setPanel('standby');
+    case 'standby:tab': return setStandbyTab(el.dataset.tab);
+    case 'dday:add': return openStandbyForm('dday');
+    case 'dday:edit': return openStandbyForm('dday', el.dataset.id);
+    case 'event:add': return openStandbyForm('event');
+    case 'event:edit': return openStandbyForm('event', el.dataset.id);
+    case 'frame:add': return pickFrameFile();
+    case 'frame:prev': return stepFrame(-1);
+    case 'frame:next': return stepFrame(1);
+    case 'frame:manage': return toggleFrameManage();
+    case 'photo:visible': return setPhotoVisible(el.dataset.id, el.dataset.visible !== 'true');
+    case 'photo:delete': return removePhoto(el.dataset.id);
     default: return undefined;
   }
 }
@@ -1755,6 +1797,898 @@ function initLogSheet() {
     closeLogSheet();
     timerAction(id, 'log', payload);
   });
+}
+
+/* ---------------------------------------------------------------- 대기 화면 */
+/*
+   대기(스탠드바이) 화면 = 디지털 액자.
+   - 왼쪽: 시계·대구 날씨·D-day·오늘 일정·돌아가는 육아 타이머 요약
+   - 오른쪽: 몬치치 (asidedml .mascot-card 그대로 — 모드를 바꿔도 자리를 뜨지 않는다)
+   - 왼쪽을 한 번 터치하거나 안내 바를 누르면 왼쪽만 제어판으로 펼쳐지고,
+     60초 동안 조작이 없거나 '액자 모드'를 누르면 다시 대기 화면으로 돌아온다.
+
+   시간은 화면 틱에 기대지 않는다. 타이머는 서버가 저장한 startedAt·lastRecordedAt에서
+   매번 다시 계산하고(timerElapsedMs), 화면이 돌아오면 즉시 서버 상태와 맞춘다(resumeSync).
+*/
+
+const WEEKDAY_FULL = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
+const DAY_MS = 86400000;
+
+let idleReturnTimer = null;
+let frameTimer = null;
+let standbyForm = { kind: null, id: null };
+
+const DEMO_DDAY = [{ title: '가족 여행', daysFromNow: 51, note: '샘플' }];
+const DEMO_EVENTS = [
+  { title: '디지털 리뷰 미팅', time: '16:00' },
+  { title: '저녁 약속', time: '19:00' },
+];
+
+function isoDateLocal(date = new Date()) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+/** 'YYYY-MM-DD'가 오늘로부터 며칠인지(기기 시간대). 서버 라벨이 없을 때만 씀. */
+function diffDaysLocal(dateOnly, now = Date.now()) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateOnly || ''));
+  if (!match) return null;
+  const target = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const today = new Date(now);
+  const base = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  return Math.round((target - base) / DAY_MS);
+}
+
+function labelForDiff(diff) {
+  if (!Number.isFinite(diff)) return '';
+  if (diff === 0) return 'D-DAY';
+  return diff > 0 ? `D-${diff}` : `D+${-diff}`;
+}
+
+function ddayLabelOf(item, now = Date.now()) {
+  if (!item) return '';
+  const reported = Number(item.diffDays);
+  if (Number.isFinite(reported) && item.label) return String(item.label);
+  if (Number.isFinite(reported)) return labelForDiff(reported);
+  return labelForDiff(diffDaysLocal(item.date, now));
+}
+
+function ddayToneOf(item, now = Date.now()) {
+  const diff = Number.isFinite(Number(item && item.diffDays)) ? Number(item.diffDays) : diffDaysLocal(item && item.date, now);
+  if (!Number.isFinite(diff)) return '';
+  if (diff < 0) return 'past';
+  if (diff === 0) return 'today';
+  if (diff <= 7) return 'soon';
+  return 'future';
+}
+
+function monthDayText(dateOnly) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateOnly || ''));
+  if (!match) return '';
+  return `${Number(match[2])}월 ${Number(match[3])}일`;
+}
+
+function sortDdayItems(list, now = Date.now()) {
+  const withDiff = list.map((item) => ({
+    item,
+    diff: Number.isFinite(Number(item.diffDays)) ? Number(item.diffDays) : diffDaysLocal(item.date, now),
+  }));
+  withDiff.sort((a, b) => {
+    const aPast = !(a.diff >= 0);
+    const bPast = !(b.diff >= 0);
+    if (aPast !== bPast) return aPast ? 1 : -1;
+    if (a.diff !== b.diff) return aPast ? b.diff - a.diff : a.diff - b.diff;
+    return String(a.item.title).localeCompare(String(b.item.title), 'ko');
+  });
+  return withDiff.map((entry) => entry.item);
+}
+
+function updateStandbyClock(now = new Date()) {
+  const hm = $('#standby-clock-hm');
+  if (hm) hm.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  const sec = $('#standby-clock-sec');
+  if (sec) sec.textContent = pad2(now.getSeconds());
+  const date = $('#standby-date');
+  if (date) date.textContent = `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEKDAY_FULL[now.getDay()]}`;
+}
+
+function renderStandbyWeather() {
+  const w = state.weather;
+  const temp = $('#standby-weather-temp');
+  const place = $('#standby-weather-place');
+  const cond = $('#standby-weather-cond');
+  const extra = $('#standby-weather-extra');
+  const icon = $('#standby-weather-icon');
+  const rounded = Math.round(Number(w.temp));
+  if (temp) temp.textContent = Number.isFinite(rounded) ? String(rounded) : '–';
+  if (place) place.textContent = w.place || '대구';
+  if (cond) cond.textContent = w.cond || '맑음';
+  if (extra) extra.textContent = w.dust ? `미세먼지 ${w.dust}` : `최저 ${Math.round(Number(w.low) || 0)}° · 최고 ${Math.round(Number(w.high) || 0)}°`;
+  if (icon) icon.innerHTML = weatherIconFor(w.cond, w.icon);
+}
+
+function renderDday(now = Date.now()) {
+  const list = $('#dday-list');
+  if (!list) return;
+  const items = sortDdayItems(Array.isArray(state.dday) ? state.dday : [], now);
+  list.innerHTML = items.map((item) => {
+    const tone = ddayToneOf(item, now);
+    const diff = Number.isFinite(Number(item.diffDays)) ? Number(item.diffDays) : diffDaysLocal(item.date, now);
+    const sub = item.note ? String(item.note) : diff === 0 ? '오늘' : diff > 0 ? `${diff}일 남음` : `${-diff}일 지남`;
+    return `
+    <li class="dday-item" data-act="dday:edit" data-id="${esc(item.id)}" data-tone="${tone}">
+      <span class="dday-label">${esc(ddayLabelOf(item, now))}</span>
+      <span class="dday-body">
+        <strong>${esc(item.title)}</strong>
+        <small>${esc(monthDayText(item.date))}${sub ? ` · ${esc(sub)}` : ''}</small>
+      </span>
+      ${item.icon ? `<span class="dday-emoji" aria-hidden="true">${esc(item.icon)}</span>` : ''}
+    </li>`;
+  }).join('');
+  const empty = $('#dday-empty');
+  if (empty) empty.hidden = items.length > 0;
+  const card = $('#dday-card');
+  if (card) card.dataset.count = String(items.length);
+}
+
+/** 오늘 일정 — 서버가 오늘자만 주지만, 데모·오프라인에서는 화면에서도 한 번 걸러 준다. */
+function todayEvents(now = Date.now()) {
+  const today = isoDateLocal(new Date(now));
+  const list = (Array.isArray(state.events) ? state.events : []).filter((event) => !event || !event.date || event.date === today);
+  return list.slice().sort((a, b) => {
+    if (a.time && b.time) return a.time.localeCompare(b.time);
+    if (a.time) return -1;
+    if (b.time) return 1;
+    return String(a.title).localeCompare(String(b.title), 'ko');
+  });
+}
+
+function renderToday(now = Date.now()) {
+  const list = $('#today-list');
+  if (!list) return;
+  const events = todayEvents(now);
+  list.innerHTML = events.map((event) => `
+    <li class="today-item" data-act="event:edit" data-id="${esc(event.id)}">
+      <span class="today-time" data-allday="${event.time ? 'false' : 'true'}">${event.time ? esc(event.time) : '종일'}</span>
+      <span class="today-title">${esc(event.title)}</span>
+    </li>`).join('');
+  const empty = $('#today-empty');
+  if (empty) empty.hidden = events.length > 0;
+  const count = $('#today-count');
+  if (count) count.textContent = String(events.length);
+}
+
+/** 돌아가는(또는 잠깐 멈춘) 육아 타이머 요약. 경과·남은 시간은 매번 다시 계산한다. */
+function standbyTimerBadges(now = Date.now()) {
+  const all = timerList().map((timer) => {
+    const elapsedMs = timerElapsedMs(timer, now);
+    const dueInMs = timerDueMs(timer, now);
+    const level = timerLevelOf(timer, now);
+    let main = '';
+    let sub = '';
+    if (timer.running) {
+      main = `${fmtSpan(elapsedMs, 'floor')}째`;
+      sub = dueInMs === null ? '기록 없음' : dueInMs > 0 ? `${fmtSpan(dueInMs, 'ceil')} 남음` : '지금 챙길 시간';
+    } else if (elapsedMs > 0) {
+      main = `${fmtSpan(elapsedMs, 'floor')} 경과`;
+      sub = '잠깐 멈춤';
+    } else if (dueInMs !== null) {
+      main = dueInMs > 0 ? `${fmtSpan(dueInMs, 'ceil')} 남음` : `${fmtSpan(-dueInMs, 'floor')} 지남`;
+      sub = '마지막 기록 기준';
+    }
+    return { id: timer.id, short: timer.short || timer.label, icon: timer.icon, running: Boolean(timer.running), level, main, sub };
+  });
+  const running = all.filter((badge) => badge.running);
+  const shown = running.length ? running : all.filter((badge) => badge.main && badge.main !== '기록 없음' && badge.sub !== '마지막 기록 기준');
+  return shown;
+}
+
+function renderStandbyTimers(now = Date.now(), { rebuild = false } = {}) {
+  const badges = standbyTimerBadges(now);
+  const wrap = $('#standby-timers');
+  if (wrap) wrap.hidden = badges.length === 0;
+  const list = $('#standby-timer-list');
+  if (!list) return;
+  const signature = badges.map((badge) => badge.id).join(',');
+  if (rebuild || list.dataset.signature !== signature || !list.childElementCount) {
+    list.dataset.signature = signature;
+    list.innerHTML = badges.map((badge) => `
+      <li class="standby-timer" data-act="panel:control" data-level="${badge.level || ''}">
+        <span class="standby-timer-icon" aria-hidden="true">${esc(badge.icon)}</span>
+        <span class="standby-timer-name">${esc(badge.short)}</span>
+        <strong class="standby-timer-main" id="standby-timer-${esc(badge.id)}-main">${esc(badge.main)}</strong>
+        <small class="standby-timer-sub" id="standby-timer-${esc(badge.id)}-sub">${esc(badge.sub)}</small>
+      </li>`).join('');
+    return;
+  }
+  for (const badge of badges) {
+    const main = $(`#standby-timer-${badge.id}-main`);
+    if (main) main.textContent = badge.main;
+    const sub = $(`#standby-timer-${badge.id}-sub`);
+    if (sub) sub.textContent = badge.sub;
+  }
+}
+
+/* ------------------------------------------------------- 디지털 액자 사진 */
+
+function framePhotos() {
+  return (Array.isArray(state.photos) ? state.photos : []).filter((photo) => photo && photo.visible !== false && photo.src);
+}
+
+function nextPhotoIndex(current, count) {
+  const total = Number(count) || 0;
+  if (total <= 0) return 0;
+  const index = Number(current) || 0;
+  return ((index % total) + total + 1) % total;
+}
+
+function prevPhotoIndex(current, count) {
+  const total = Number(count) || 0;
+  if (total <= 0) return 0;
+  const index = Number(current) || 0;
+  return ((index % total) + total - 1) % total;
+}
+
+function currentPhoto() {
+  const photos = framePhotos();
+  if (!photos.length) return null;
+  const index = ((Number(state.frameIndex) || 0) % photos.length + photos.length) % photos.length;
+  return photos[index];
+}
+
+function renderFrame() {
+  const photos = framePhotos();
+  const photo = currentPhoto();
+  const img = $('#frame-photo');
+  const empty = $('#frame-empty');
+  const caption = $('#frame-caption');
+  const dots = $('#frame-dots');
+  if (img) {
+    if (photo) {
+      const src = String(photo.src || '');
+      if (img.getAttribute('src') !== src) img.setAttribute('src', src);
+      img.hidden = false;
+      img.alt = photo.name ? `${photo.name} 사진` : '디지털 액자 사진';
+    } else {
+      img.hidden = true;
+    }
+  }
+  if (empty) empty.hidden = Boolean(photo);
+  if (caption) caption.textContent = photo ? (photo.name || '') : '';
+  if (dots) {
+    dots.innerHTML = photos.length > 1
+      ? photos.map((item, index) => `<span class="frame-dot${item === photo ? ' is-active' : ''}"></span>`).join('')
+      : '';
+  }
+}
+
+function renderFrameManage() {
+  const wrap = $('#frame-manage');
+  if (wrap) wrap.hidden = !state.frameManageOpen;
+  const toggle = $('#frame-manage-toggle');
+  if (toggle) toggle.setAttribute('aria-expanded', String(Boolean(state.frameManageOpen)));
+  const list = $('#frame-list');
+  if (!list) return;
+  const photos = Array.isArray(state.photos) ? state.photos : [];
+  list.innerHTML = photos.map((photo) => {
+    const visible = photo.visible !== false;
+    return `
+    <li class="frame-item" data-visible="${visible}">
+      <img class="frame-thumb" src="${esc(photo.src)}" alt="" loading="lazy">
+      <span class="frame-item-name">${esc(photo.name || '사진')}</span>
+      <button class="mini-btn" type="button" data-act="photo:visible" data-id="${esc(photo.id)}" data-visible="${visible}" aria-pressed="${visible}">${visible ? '보임' : '숨김'}</button>
+      <button class="ghost-btn frame-delete" type="button" data-act="photo:delete" data-id="${esc(photo.id)}">삭제</button>
+    </li>`;
+  }).join('');
+  const empty = $('#frame-list-empty');
+  if (empty) empty.hidden = photos.length > 0;
+}
+
+function stopFrameRotation() {
+  if (frameTimer) {
+    clearInterval(frameTimer);
+    frameTimer = null;
+  }
+}
+
+function startFrameRotation() {
+  stopFrameRotation();
+  if (state.panel !== 'standby' || state.standbyTab !== 'photo') return;
+  const count = framePhotos().length;
+  if (count < 2) return;
+  const seconds = Number(state.slideshowSec) || CONFIG.frameSlideshowSec;
+  const ms = Math.max(3000, Math.min(60000, seconds * 1000));
+  frameTimer = setInterval(() => {
+    state.frameIndex = nextPhotoIndex(state.frameIndex, framePhotos().length);
+    renderFrame();
+  }, ms);
+}
+
+function stepFrame(direction) {
+  const count = framePhotos().length;
+  if (!count) return undefined;
+  state.frameIndex = direction < 0 ? prevPhotoIndex(state.frameIndex, count) : nextPhotoIndex(state.frameIndex, count);
+  renderFrame();
+  startFrameRotation();
+  return undefined;
+}
+
+function toggleFrameManage() {
+  state.frameManageOpen = !state.frameManageOpen;
+  renderFrameManage();
+}
+
+function setStandbyTab(tab) {
+  const next = tab === 'photo' ? 'photo' : 'clock';
+  state.standbyTab = next;
+  const clockTab = $('#standby-tab-clock');
+  const photoTab = $('#standby-tab-photo');
+  if (clockTab) {
+    clockTab.classList.toggle('is-active', next === 'clock');
+    clockTab.setAttribute('aria-selected', String(next === 'clock'));
+  }
+  if (photoTab) {
+    photoTab.classList.toggle('is-active', next === 'photo');
+    photoTab.setAttribute('aria-selected', String(next === 'photo'));
+  }
+  const clockView = $('#standby-clock');
+  const photoView = $('#standby-photo');
+  if (clockView) {
+    clockView.hidden = next !== 'clock';
+    clockView.classList.toggle('is-active', next === 'clock');
+  }
+  if (photoView) {
+    photoView.hidden = next !== 'photo';
+    photoView.classList.toggle('is-active', next === 'photo');
+  }
+  if (next === 'photo') {
+    renderFrame();
+    renderFrameManage();
+    startFrameRotation();
+  } else {
+    stopFrameRotation();
+  }
+}
+
+/* ------------------------------------------------------------ 모드 전환 */
+
+function scheduleIdleReturn() {
+  if (idleReturnTimer) clearTimeout(idleReturnTimer);
+  idleReturnTimer = setTimeout(() => {
+    idleReturnTimer = null;
+    if (state.panel === 'control') {
+      setPanel('standby');
+      toast('잠시 조작이 없어 액자 모드로 돌아왔어요');
+    }
+  }, CONFIG.idleReturnMs);
+}
+
+function noteActivity() {
+  if (state.panel === 'control') scheduleIdleReturn();
+}
+
+function setPanel(mode) {
+  const next = mode === 'control' ? 'control' : 'standby';
+  state.panel = next;
+  const app = $('#app');
+  if (app) app.dataset.panel = next;
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle('panel-standby', next === 'standby');
+    document.body.classList.toggle('panel-control', next === 'control');
+  }
+  const standby = $('#standby');
+  const control = $('#control');
+  if (standby) standby.hidden = next !== 'standby';
+  if (control) control.hidden = next !== 'control';
+
+  if (next === 'control') {
+    stopFrameRotation();
+    updateTimerTiles();
+    syncAll();
+    scheduleIdleReturn();
+    return undefined;
+  }
+  if (idleReturnTimer) {
+    clearTimeout(idleReturnTimer);
+    idleReturnTimer = null;
+  }
+  if (listening) stopListening();
+  updateStandbyClock();
+  renderStandby();
+  setStandbyBubble();
+  startFrameRotation();
+  return undefined;
+}
+
+function standbyLine(now = new Date()) {
+  const alerts = Array.isArray(state.timerAlerts) ? state.timerAlerts : [];
+  if (alerts.length) return alerts[0].mascot || alerts[0].message || '';
+  const running = timerList().filter((timer) => timer.running);
+  if (running.length) {
+    const timer = running[0];
+    return `${timer.short} ${fmtSpan(timerElapsedMs(timer), 'floor')}째 돌아가는 중이야 ${timer.icon}`;
+  }
+  const hour = now.getHours();
+  const weather = state.weather || {};
+  const temp = Number.isFinite(Number(weather.temp)) ? `${Math.round(Number(weather.temp))}°` : '';
+  const place = weather.place || '대구';
+  const cond = weather.cond || '맑음';
+  if (hour < 6) return '잘 자요, 오늘도 수고했어요!';
+  if (hour < 11) return `${place}는 ${cond} ${temp} · 좋은 아침이에요!`;
+  if (hour < 17) return `${place} ${temp} ${cond} · 오늘도 평온하게 보내요!`;
+  if (hour < 22) return '편안한 저녁 보내세요!';
+  return '잘 자요, 오늘도 수고했어요!';
+}
+
+function setStandbyBubble() {
+  if (state.panel !== 'standby') return;
+  const alerts = Array.isArray(state.timerAlerts) ? state.timerAlerts : [];
+  if (alerts.length) setBubble('alert', alerts[0].mascot || alerts[0].message || '');
+  else setBubble('idle', standbyLine());
+}
+
+/** 시간대·타이머·날씨에 따라 몬치치 방 분위기를 바꾼다(낮/밤/알림). */
+function syncMascotMood(now = new Date()) {
+  const app = $('#app');
+  if (!app) return;
+  const hour = now.getHours();
+  const alerts = Array.isArray(state.timerAlerts) ? state.timerAlerts : [];
+  app.dataset.mood = alerts.length ? 'alert' : hour >= 22 || hour < 6 ? 'night' : 'day';
+}
+
+function renderStandby(now = Date.now()) {
+  updateStandbyClock(new Date(now));
+  renderStandbyWeather();
+  renderDday(now);
+  renderToday(now);
+  renderStandbyTimers(now, { rebuild: true });
+  renderFrame();
+  renderFrameManage();
+  syncMascotMood(new Date(now));
+}
+
+/* ------------------------------------------------------ 대기 화면 데이터 */
+
+function ensureDemoStandby() {
+  if (!Array.isArray(state.dday) || !state.dday.length) {
+    state.dday = DEMO_DDAY.map((item, index) => ({
+      id: `demo_dday_${index + 1}`,
+      title: item.title,
+      date: isoDateLocal(new Date(Date.now() + item.daysFromNow * DAY_MS)),
+      note: item.note,
+      icon: null,
+    }));
+  }
+  if (!Array.isArray(state.events) || !state.events.length) {
+    const today = isoDateLocal(new Date());
+    state.events = DEMO_EVENTS.map((item, index) => ({ id: `demo_evt_${index + 1}`, date: today, time: item.time, title: item.title, note: null, icon: null }));
+  }
+}
+
+function applyStandby(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  if (Array.isArray(payload.dday)) state.dday = payload.dday;
+  if (payload.schedule && Array.isArray(payload.schedule.events)) {
+    state.events = payload.schedule.events;
+    state.standbyDate = payload.schedule.date || null;
+  } else if (Array.isArray(payload.events)) {
+    state.events = payload.events;
+  }
+  if (Array.isArray(payload.photos)) state.photos = payload.photos;
+  if (payload.slideshow && Number(payload.slideshow.intervalSec) > 0) state.slideshowSec = Number(payload.slideshow.intervalSec);
+  state.standbyLoadedAt = Date.now();
+  renderStandby();
+  startFrameRotation();
+  return true;
+}
+
+async function loadStandby() {
+  if (state.backend === 'live') {
+    try {
+      const res = await request('GET', CONFIG.endpoints.standby);
+      if (res.ok && res.data) {
+        applyStandby(res.data);
+        return true;
+      }
+    } catch (_) {
+      /* 데모 값 유지 */
+    }
+  }
+  ensureDemoStandby();
+  renderStandby();
+  return false;
+}
+
+async function saveDdayRemote(payload, id = null) {
+  const path = id ? `${CONFIG.endpoints.dday}/${encodeURIComponent(id)}` : CONFIG.endpoints.dday;
+  const res = await request('POST', path, payload);
+  const body = res.data || {};
+  if (!res.ok || body.ok === false) return { ok: false, message: body.message || 'D-day를 저장하지 못했어요.' };
+  if (Array.isArray(body.items)) state.dday = body.items;
+  return { ok: true, message: body.message || 'D-day를 저장했어요.' };
+}
+
+async function saveDday(payload, id = null) {
+  try {
+    if (state.backend === 'live') {
+      const result = await saveDdayRemote(payload, id);
+      if (!result.ok) {
+        toast(result.message, 'warn');
+        return null;
+      }
+      renderDday();
+      toast(result.message);
+      return result;
+    }
+    if (id) {
+      state.dday = state.dday.map((item) => (item.id === id ? { ...item, ...payload, updatedAt: new Date().toISOString() } : item));
+    } else {
+      state.dday = state.dday.concat([{ id: `demo_dday_${Date.now()}`, ...payload, createdAt: new Date().toISOString() }]);
+    }
+    renderDday();
+    toast(id ? 'D-day를 고쳤어요 · 데모' : 'D-day를 담았어요 · 데모');
+    return { ok: true };
+  } catch (_) {
+    toast('D-day를 저장하지 못했어요. 연결을 확인해 주세요.', 'warn');
+    return null;
+  }
+}
+
+async function removeDdayItem(id) {
+  if (!id) return;
+  try {
+    if (state.backend === 'live') {
+      const res = await request('POST', `${CONFIG.endpoints.dday}/${encodeURIComponent(id)}/delete`);
+      const body = res.data || {};
+      if (!res.ok || body.ok === false) {
+        toast(body.message || 'D-day를 지우지 못했어요.', 'warn');
+        return;
+      }
+      if (Array.isArray(body.items)) state.dday = body.items;
+    } else {
+      state.dday = state.dday.filter((item) => item.id !== id);
+    }
+    renderDday();
+    toast('D-day를 지웠어요');
+  } catch (_) {
+    toast('D-day를 지우지 못했어요. 연결을 확인해 주세요.', 'warn');
+  }
+}
+
+async function saveEvent(payload, id = null) {
+  try {
+    if (state.backend === 'live') {
+      const path = id ? `${CONFIG.endpoints.schedule}/${encodeURIComponent(id)}` : CONFIG.endpoints.schedule;
+      const res = await request('POST', path, payload);
+      const body = res.data || {};
+      if (!res.ok || body.ok === false) {
+        toast(body.message || '일정을 저장하지 못했어요.', 'warn');
+        return null;
+      }
+      if (Array.isArray(body.events)) {
+        state.events = body.events;
+        state.standbyDate = body.date || state.standbyDate;
+      }
+      renderToday();
+      renderStandbyTimers(Date.now(), { rebuild: true });
+      toast(body.message || '일정을 저장했어요');
+      return body;
+    }
+    if (id) {
+      state.events = state.events.map((item) => (item.id === id ? { ...item, ...payload, updatedAt: new Date().toISOString() } : item));
+    } else {
+      state.events = state.events.concat([{ id: `demo_evt_${Date.now()}`, date: isoDateLocal(new Date()), ...payload, createdAt: new Date().toISOString() }]);
+    }
+    renderToday();
+    toast(id ? '일정을 고쳤어요 · 데모' : '일정을 담았어요 · 데모');
+    return { ok: true };
+  } catch (_) {
+    toast('일정을 저장하지 못했어요. 연결을 확인해 주세요.', 'warn');
+    return null;
+  }
+}
+
+async function removeEventItem(id) {
+  if (!id) return;
+  try {
+    if (state.backend === 'live') {
+      const res = await request('POST', `${CONFIG.endpoints.schedule}/${encodeURIComponent(id)}/delete`);
+      const body = res.data || {};
+      if (!res.ok || body.ok === false) {
+        toast(body.message || '일정을 지우지 못했어요.', 'warn');
+        return;
+      }
+      if (Array.isArray(body.events)) state.events = body.events;
+    } else {
+      state.events = state.events.filter((item) => item.id !== id);
+    }
+    renderToday();
+    toast('일정을 지웠어요');
+  } catch (_) {
+    toast('일정을 지우지 못했어요. 연결을 확인해 주세요.', 'warn');
+  }
+}
+
+/* ------------------------------------------------------------- 입력 시트 */
+
+function openStandbyForm(kind, id = null) {
+  const sheet = $('#standby-sheet');
+  if (!sheet) return undefined;
+  const isDday = kind === 'dday';
+  const source = isDday ? state.dday : state.events;
+  const item = id ? (Array.isArray(source) ? source.find((entry) => entry.id === id) : null) : null;
+  standbyForm = { kind: isDday ? 'dday' : 'event', id: item ? item.id : null };
+
+  const title = $('#standby-sheet-title');
+  if (title) title.textContent = `${isDday ? 'D-day' : '일정'} ${item ? '수정' : '추가'}`;
+  const hint = $('#standby-sheet-hint');
+  if (hint) hint.textContent = isDday ? '다가오는 날을 담아 두면 대기 화면에 보여요.' : '오늘 일정 카드에 바로 보여요.';
+
+  const titleInput = $('#standby-form-title');
+  if (titleInput) titleInput.value = item ? String(item.title || '') : '';
+  const dateInput = $('#standby-form-date');
+  if (dateInput) dateInput.value = item && item.date ? String(item.date) : isoDateLocal(new Date());
+  const timeField = $('#standby-form-time-field');
+  if (timeField) timeField.hidden = isDday;
+  const timeInput = $('#standby-form-time');
+  if (timeInput) timeInput.value = item && item.time ? String(item.time) : '';
+  const noteInput = $('#standby-form-note');
+  if (noteInput) noteInput.value = item && item.note ? String(item.note) : '';
+  const del = $('#standby-form-delete');
+  if (del) del.hidden = !item;
+
+  sheet.hidden = false;
+  if (document.body && document.body.classList) document.body.classList.add('sheet-open');
+  return undefined;
+}
+
+function closeStandbyForm() {
+  const sheet = $('#standby-sheet');
+  if (sheet) sheet.hidden = true;
+  if (document.body && document.body.classList) document.body.classList.remove('sheet-open');
+  standbyForm = { kind: null, id: null };
+}
+
+async function submitStandbyForm() {
+  const kind = standbyForm.kind;
+  const id = standbyForm.id;
+  if (!kind) return;
+  const titleInput = $('#standby-form-title');
+  const dateInput = $('#standby-form-date');
+  const timeInput = $('#standby-form-time');
+  const noteInput = $('#standby-form-note');
+  const title = String(titleInput && titleInput.value ? titleInput.value : '').trim();
+  const date = String(dateInput && dateInput.value ? dateInput.value : '').trim();
+  const time = String(timeInput && timeInput.value ? timeInput.value : '').trim();
+  const note = String(noteInput && noteInput.value ? noteInput.value : '').trim();
+
+  if (!title) {
+    toast('이름을 넣어 주세요', 'warn');
+    return;
+  }
+  if (!date) {
+    toast('날짜를 골라 주세요', 'warn');
+    return;
+  }
+
+  closeStandbyForm();
+  if (kind === 'dday') {
+    await saveDday({ title, date, note: note || null }, id);
+    return;
+  }
+  await saveEvent({ title, date, time: time || null, note: note || null }, id);
+}
+
+async function deleteStandbyFormItem() {
+  const kind = standbyForm.kind;
+  const id = standbyForm.id;
+  if (!kind || !id) return;
+  closeStandbyForm();
+  if (kind === 'dday') await removeDdayItem(id);
+  else await removeEventItem(id);
+}
+
+function initStandbyForm() {
+  const sheet = $('#standby-sheet');
+  if (!sheet) return;
+  $('#standby-form-cancel')?.addEventListener('click', closeStandbyForm);
+  $('#standby-sheet-close')?.addEventListener('click', closeStandbyForm);
+  $('#standby-form-save')?.addEventListener('click', () => { submitStandbyForm(); });
+  $('#standby-form-delete')?.addEventListener('click', () => { deleteStandbyFormItem(); });
+  sheet.addEventListener('click', (event) => {
+    if (event.target === sheet) closeStandbyForm();
+  });
+}
+
+/* ------------------------------------------------------------- 사진 올리기 */
+
+function pickFrameFile() {
+  const input = $('#frame-file');
+  if (!input || typeof input.click !== 'function') {
+    toast('이 화면에서는 사진 고르기를 열 수 없어요', 'warn');
+    return undefined;
+  }
+  input.click();
+  return undefined;
+}
+
+/** 큰 사진은 화면에서 줄여 올린다(태블릿 사진은 몇 MB가 넘는다). */
+function shrinkPhoto(file) {
+  return new Promise((resolve, reject) => {
+    try {
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') throw new Error('no canvas');
+      if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') throw new Error('no object url');
+      if (typeof Image !== 'function') throw new Error('no image');
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      image.onload = () => {
+        try {
+          const width = Number(image.naturalWidth || image.width) || 0;
+          const height = Number(image.naturalHeight || image.height) || 0;
+          const edge = Math.max(width, height);
+          const scale = edge > 0 ? Math.min(1, CONFIG.frameShrinkEdge / edge) : 1;
+          if (scale >= 1 && Number(file.size) <= CONFIG.frameMaxBytes * 0.7) {
+            URL.revokeObjectURL(url);
+            resolve(file);
+            return;
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(width * scale));
+          canvas.height = Math.max(1, Math.round(height * scale));
+          const ctx = canvas.getContext ? canvas.getContext('2d') : null;
+          if (!ctx || typeof canvas.toBlob !== 'function') throw new Error('no canvas context');
+          ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+          canvas.toBlob((blob) => {
+            URL.revokeObjectURL(url);
+            if (blob) resolve(blob);
+            else reject(new Error('no blob'));
+          }, 'image/jpeg', 0.82);
+        } catch (error) {
+          URL.revokeObjectURL(url);
+          reject(error);
+        }
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('decode failed'));
+      };
+      image.src = url;
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+async function uploadPhotoFile(file) {
+  if (!file) return null;
+  const type = String(file.type || '');
+  if (type && !/^image\//.test(type)) {
+    toast('사진 파일만 올릴 수 있어요', 'warn');
+    return null;
+  }
+  if (Number(file.size) > CONFIG.frameMaxBytes * 6) {
+    toast(`사진이 너무 커요. ${Math.round(CONFIG.frameMaxBytes / (1024 * 1024))}MB 이하 사진을 골라 주세요`, 'warn');
+    return null;
+  }
+
+  let blob = file;
+  try {
+    blob = await shrinkPhoto(file);
+  } catch (_) {
+    blob = file;
+  }
+
+  if (state.backend !== 'live') {
+    const url = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : '';
+    const photo = { id: `demo_photo_${Date.now()}`, name: file.name || '사진', visible: true, src: url, local: true };
+    state.photos = state.photos.concat([photo]);
+    state.frameIndex = Math.max(0, framePhotos().length - 1);
+    renderFrame();
+    renderFrameManage();
+    toast('데모 모드에서는 이 화면에서만 보여요');
+    return photo;
+  }
+
+  if (Number(blob.size) > CONFIG.frameMaxBytes) {
+    toast(`사진이 너무 커요. (최대 ${Math.round(CONFIG.frameMaxBytes / (1024 * 1024))}MB)`, 'warn');
+    return null;
+  }
+
+  try {
+    const query = file.name ? `?name=${encodeURIComponent(String(file.name).slice(0, 80))}` : '';
+    const res = await fetch(CONFIG.apiBase + CONFIG.endpoints.photos + query, {
+      method: 'POST',
+      headers: { 'Content-Type': blob.type || 'image/jpeg' },
+      body: blob,
+      cache: 'no-store',
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.ok === false) {
+      toast((body && body.message) || '사진을 올리지 못했어요', 'warn');
+      return null;
+    }
+    if (Array.isArray(body.photos)) state.photos = body.photos;
+    const uploadedId = body.photo && body.photo.id;
+    const index = framePhotos().findIndex((photo) => photo.id === uploadedId);
+    state.frameIndex = index >= 0 ? index : 0;
+    renderFrame();
+    renderFrameManage();
+    startFrameRotation();
+    toast(body.message || '사진을 올렸어요');
+    return body.photo || null;
+  } catch (_) {
+    toast('사진을 올리지 못했어요. 연결을 확인해 주세요.', 'warn');
+    return null;
+  }
+}
+
+async function removePhoto(id) {
+  if (!id) return;
+  try {
+    if (state.backend === 'live') {
+      const res = await request('POST', `${CONFIG.endpoints.photos}/${encodeURIComponent(id)}/delete`);
+      const body = res.data || {};
+      if (!res.ok || body.ok === false) {
+        toast(body.message || '사진을 지우지 못했어요.', 'warn');
+        return;
+      }
+      state.photos = Array.isArray(body.photos) ? body.photos : state.photos.filter((photo) => photo.id !== id);
+    } else {
+      state.photos = state.photos.filter((photo) => photo.id !== id);
+    }
+    state.frameIndex = 0;
+    renderFrame();
+    renderFrameManage();
+    startFrameRotation();
+    toast('사진을 지웠어요');
+  } catch (_) {
+    toast('사진을 지우지 못했어요. 연결을 확인해 주세요.', 'warn');
+  }
+}
+
+async function setPhotoVisible(id, visible) {
+  if (!id) return;
+  try {
+    if (state.backend === 'live') {
+      const res = await request('POST', `${CONFIG.endpoints.photos}/${encodeURIComponent(id)}`, { visible });
+      const body = res.data || {};
+      if (!res.ok || body.ok === false) {
+        toast(body.message || '사진을 바꾸지 못했어요.', 'warn');
+        return;
+      }
+      state.photos = Array.isArray(body.photos) ? body.photos : state.photos.map((photo) => (photo.id === id ? { ...photo, visible } : photo));
+    } else {
+      state.photos = state.photos.map((photo) => (photo.id === id ? { ...photo, visible } : photo));
+    }
+    renderFrame();
+    renderFrameManage();
+    startFrameRotation();
+  } catch (_) {
+    toast('사진을 바꾸지 못했어요. 연결을 확인해 주세요.', 'warn');
+  }
+}
+
+/* --------------------------------------------- 화면 복귀(사파리 백그라운드) */
+
+/**
+ * 탭/화면이 다시 보이면 서버 상태로 즉시 맞춘다.
+ * Safari는 백그라운드에서 setInterval을 멈추고 Date도 늦게 깨우므로,
+ * 화면 틱을 믿지 않고 저장된 시작·마지막 기록 시각에서 다시 계산한다.
+ */
+async function resumeSync() {
+  const now = Date.now();
+  updateStandbyClock(new Date(now));
+  updateTimerTiles();
+  syncAlertState(localAlerts(now));
+  renderStandby(now);
+  if (state.panel === 'control') scheduleIdleReturn();
+  startFrameRotation();
+  const live = await detectBackend();
+  if (!live) {
+    ensureDemoStandby();
+    renderStandby();
+  }
+  await loadOffice();
+  setStandbyBubble();
 }
 
 /* ---------------------------------------------------------------- 음성/명령 */
@@ -2385,6 +3319,8 @@ function startClock() {
     if (hm) hm.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
     if (sec) sec.textContent = pad2(now.getSeconds());
     if (date) date.textContent = `${now.getMonth() + 1}월 ${now.getDate()}일 ${WEEKDAYS[now.getDay()]}요일`;
+    updateStandbyClock(now);
+    if (state.panel === 'standby') renderStandbyTimers(now.getTime());
   };
   tick();
   setInterval(tick, 1000);
@@ -2405,6 +3341,7 @@ function renderWeather() {
     extra.textContent = state.backend === 'live' ? dust : `${dust} · 샘플`;
   }
   if (icon) icon.innerHTML = weatherIconFor(w.cond, w.icon);
+  renderStandbyWeather();
 }
 
 async function loadWeather() {
@@ -2508,11 +3445,39 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       stopListening();
+      stopFrameRotation();
       return;
     }
-    detectBackend();
-    loadOffice();
-    refreshTimers();
+    resumeSync();
+  });
+
+  // Safari는 탭을 오래 두었다가 돌아오면 setInterval을 멈춰 둔다. 돌아오는 길이 여러 가지라 모두 잡는다.
+  for (const name of ['pageshow', 'focus', 'online']) {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener(name, () => { resumeSync(); });
+    }
+  }
+
+  // 제어판에서 손을 떼고 60초가 지나면 액자로 돌아간다.
+  document.addEventListener('pointerdown', noteActivity, { passive: true });
+  document.addEventListener('keydown', noteActivity);
+  document.addEventListener('input', noteActivity);
+
+  $('#frame-file')?.addEventListener('change', (event) => {
+    const input = event && event.target ? event.target : null;
+    const file = input && input.files && input.files[0] ? input.files[0] : null;
+    if (input) input.value = '';
+    if (file) uploadPhotoFile(file);
+  });
+
+  // 대기 화면 왼쪽의 빈 곳·카드를 한 번 터치하면 제어판이 열린다.
+  $('#standby-left')?.addEventListener('click', (event) => {
+    const target = event && event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    if (target.closest('[data-act]')) return;
+    if (target.closest('.frame')) return;
+    if (target.closest('.frame-manage')) return;
+    setPanel('control');
   });
 }
 
@@ -2522,7 +3487,9 @@ async function boot() {
   initMascot();
   initVoice();
   initLogSheet();
+  initStandbyForm();
   bindEvents();
+  setPanel('standby');
   setBubble('idle');
 
   setInterval(tickTimers, CONFIG.timerTickMs);
@@ -2531,6 +3498,8 @@ async function boot() {
   renderWeather();
   await loadWeather();
   await loadOffice();
+  await loadStandby();
+  setStandbyBubble();
 
   setInterval(() => {
     if (!document.hidden) detectBackend();
@@ -2544,15 +3513,20 @@ async function boot() {
     if (!document.hidden && !relayPending.size) refreshTimers();
   }, CONFIG.timerPollMs);
 
+  setInterval(() => {
+    if (!document.hidden) loadStandby();
+  }, CONFIG.standbyPollMs);
+
   setTimeout(() => {
     if (state.backend === 'demo') {
-      toast('데모 모드예요. 타이머를 눌러 보거나 말로 명령해 보세요!');
+      toast('데모 모드예요. 왼쪽을 누르면 제어판이 열리고, 타이머를 눌러 보거나 말로 명령해 보세요!');
     }
   }, 1600);
 }
 
 window.HomeHub = {
   state,
+  CONFIG,
   runText,
   parseCommand,
   handleText,
@@ -2560,6 +3534,26 @@ window.HomeHub = {
   timerView,
   localAlerts,
   applyTimers,
+  setPanel,
+  setStandbyTab,
+  applyStandby,
+  loadStandby,
+  renderStandby,
+  ddayLabel: ddayLabelOf,
+  diffDaysLocal,
+  standbyTimerBadges,
+  todayEvents,
+  framePhotos,
+  nextPhotoIndex,
+  prevPhotoIndex,
+  stepFrame,
+  uploadPhotoFile,
+  saveDday,
+  saveEvent,
+  removeDdayItem,
+  removeEventItem,
+  resumeSync,
+  get panel() { return state.panel; },
   get pendingRelayCount() { return relayPending.size; },
 };
 
