@@ -2,10 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { TIMER_DEFS as SERVER_TIMER_DEFS } from '../lib/timers.mjs';
-import { startTestServer } from './helpers.mjs';
+import { createHarness, startTestServer } from './helpers.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
@@ -14,126 +13,6 @@ const appjs = read('app.js');
 const css = read('style.css');
 const readme = read('README.md');
 const apiDoc = read('docs/API.md');
-
-/* ------------------------------------------------------------- 가짜 DOM */
-
-function createHarness(sourceHtml, options = {}) {
-  const byId = new Map();
-  const selectorEls = new Map();
-
-  function makeClassList() {
-    const set = new Set();
-    return {
-      add: (...names) => names.forEach((n) => set.add(n)),
-      remove: (...names) => names.forEach((n) => set.delete(n)),
-      toggle: (name, force) => {
-        const on = force === undefined ? !set.has(name) : Boolean(force);
-        if (on) set.add(name);
-        else set.delete(name);
-        return on;
-      },
-      contains: (name) => set.has(name),
-    };
-  }
-
-  function register(id) {
-    if (!byId.has(id)) byId.set(id, createEl('div', id));
-    return byId.get(id);
-  }
-
-  function createEl(tag = 'div', id = '') {
-    const node = {
-      tagName: String(tag).toUpperCase(),
-      id,
-      className: '',
-      textContent: '',
-      value: '',
-      hidden: false,
-      disabled: false,
-      complete: true,
-      naturalWidth: 0,
-      dataset: {},
-      attrs: {},
-      children: [],
-      childElementCount: 0,
-      style: { setProperty() {}, width: '' },
-      classList: makeClassList(),
-      _html: '',
-      setAttribute(name, value) { node.attrs[name] = String(value); },
-      getAttribute(name) { return name in node.attrs ? node.attrs[name] : null; },
-      removeAttribute(name) { delete node.attrs[name]; },
-      addEventListener() {},
-      removeEventListener() {},
-      appendChild(child) {
-        node.children.push(child);
-        node.childElementCount = node.children.length;
-        return child;
-      },
-      remove() {},
-      focus() {},
-      closest() { return null; },
-      querySelector() { return createEl('div'); },
-      querySelectorAll() { return []; },
-    };
-    Object.defineProperty(node, 'innerHTML', {
-      get() { return node._html; },
-      set(value) {
-        node._html = String(value);
-        const ids = [...node._html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
-        node.children = ids.map((childId) => register(childId));
-        node.childElementCount = node.children.length;
-      },
-    });
-    return node;
-  }
-
-  for (const match of sourceHtml.matchAll(/\bid="([^"]+)"/g)) register(match[1]);
-
-  const document = {
-    hidden: false,
-    readyState: 'complete',
-    activeElement: null,
-    body: createEl('body'),
-    documentElement: createEl('html'),
-    createElement: (tag) => createEl(tag),
-    getElementById: (id) => register(id),
-    querySelector(selector) {
-      if (selector.startsWith('#')) return register(selector.slice(1));
-      if (!selectorEls.has(selector)) selectorEls.set(selector, createEl('div'));
-      return selectorEls.get(selector);
-    },
-    querySelectorAll() { return []; },
-    addEventListener() {},
-  };
-
-  const sandbox = {
-    console,
-    document,
-    localStorage: { getItem: () => null, setItem() {} },
-    fetch: options.fetch || (() => Promise.reject(new Error('offline'))),
-    setTimeout: () => 0,
-    clearTimeout: () => {},
-    setInterval: () => 0,
-    clearInterval: () => {},
-    AbortController,
-    URL,
-    encodeURIComponent,
-    decodeURIComponent,
-    Math,
-    Date,
-    JSON,
-    Promise,
-    navigator: { userAgent: 'node-test' },
-  };
-  sandbox.window = sandbox;
-  sandbox.self = sandbox;
-  sandbox.globalThis = sandbox;
-
-  vm.createContext(sandbox);
-  vm.runInContext(appjs, sandbox, { filename: 'app.js' });
-
-  return { sandbox, document, byId };
-}
 
 /* ---------------------------------------------------------------- 정적 검사 */
 

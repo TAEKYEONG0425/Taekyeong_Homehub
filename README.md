@@ -25,7 +25,8 @@ node server.mjs
 
 | 영역 | 내용 |
 | --- | --- |
-| 상단 바 | 실시간 시계(초 단위)·날짜, 대구 날씨(아이콘·기온·미세먼지), 연결 상태 배지 |
+| **대기 화면** (기본) | 아이패드·폴드7에서 켜 두는 액자 모드. 왼쪽에 큰 시계·대구 날씨·**D-day**·**오늘 일정**·돌아가는 육아 타이머 요약, `사진 액자` 탭에 가족 사진 슬라이드쇼(올리기·숨김·삭제). 오른쪽은 새 몬치치가 미니 거실에서 숨쉬듯 움직이고, 시간대·타이머·날씨에 따라 말풍선이 바뀝니다. 왼쪽을 한 번 터치하면 제어판이 열리고, 60초 무조작이거나 `액자 모드`를 누르면 돌아옵니다 |
+| 상단 바 | 실시간 시계(초 단위)·날짜, 대구 날씨(아이콘·기온·미세먼지), 연결 상태 배지, `액자 모드` 버튼 |
 | 빠른 모드 | 거실 · 안방 · 현관 · 외출 · 차량 (한 번에 씬 실행) |
 | **육아 타이머** | 수유·분유 · 수면·낮잠 · 기저귀 · 목욕 · 이유식·유축. 다음 예정까지 남은 시간과 경과 시간을 크게 표시, 시작/멈춤·계속/기록/리셋, 임박·도착·초과 색상과 몬치치 알림 |
 | 직접 제어 | 거실 조명(밝기 슬라이더), LG webOS TV(전원/볼륨/음소거/입력), 거실 에어컨(전원/온도/모드), 세탁기(상태/진행률/시작·멈춤), 데스크톱 PC(WOL) |
@@ -91,6 +92,9 @@ lib/app.mjs                라우팅·정적 서빙·CORS
 lib/commands.mjs           /api/command 실행기 (ha·thinq·wol·agent·scene·timer)
 lib/ha.mjs                 Home Assistant REST 어댑터 (미설정 시 시뮬레이션)
 lib/timers.mjs             육아 타이머 계산·기록
+lib/dday.mjs               대기 화면 D-day 목록·날짜 계산
+lib/schedule.mjs           오늘 일정 저장·정렬
+lib/photos.mjs             디지털 액자 사진 저장·검증(data/frame/)
 lib/voice-parser.mjs       한국어 음성·자연어 파서
 lib/relay.mjs              링콩 릴레이 큐 + NORR 방
 lib/office.mjs             NORR 방 읽기/쓰기 (없으면 홈허브 활동 기록)
@@ -102,6 +106,12 @@ docs/API.md                프론트 계약 + 확장 규격
 
 ### 이번에 더한 것
 
+- **대기 화면(디지털 액자)** — 켜 두면 나오는 스탠드바이 화면. 왼쪽에 시계·대구 날씨·D-day·오늘 일정·육아 타이머 요약, `사진 액자` 탭에 사진 슬라이드쇼. 오른쪽은 몬치치의 미니 거실(낮/밤/알림 분위기, 숨쉬기·흔들림 모션)과 상황별 말풍선.
+- **터치 전환** — 대기 화면 왼쪽을 한 번 탭하면 **몬치치는 그대로 둔 채** 왼쪽만 기존 제어판(빠른 모드·육아 타이머 5종·가전 제어)으로 펼쳐지고, 60초 무조작 또는 상단 `액자 모드` 버튼으로 대기 화면에 돌아옵니다.
+- **D-day 위젯·오늘 일정** — 대기 화면에서 바로 추가·수정·삭제. 서버(`data/state.json`)에 저장되어 재시작해도 남고, D-day 라벨은 홈허브 시간대 기준으로 계산합니다.
+- **디지털 액자 사진** — 사진 올리기(긴 변 1600px로 줄여 업로드)·넘기기·숨김·삭제. 서버는 `data/frame/`에만 저장하고 파일 이름을 직접 만들어 경로 순회를 막습니다. 매직 바이트로 JPG·PNG·WebP만 받고(5MB·60장 제한), 413/415/403 규칙도 그대로입니다.
+- **사파리 백그라운드 대응** — 타이머는 `startedAt`·`lastRecordedAt`에서 매번 다시 계산하고, `visibilitychange`·`pageshow`·`focus`로 돌아올 때 `GET /api/status`·`/api/standby`와 즉시 맞춥니다. 슬라이드쇼·알림도 복귀 시 바로 다시 잡습니다.
+- **새 몬치치** — 받은 원본을 `assets/monchhichi.png`로 교체하고, 미니 거실에 자연스럽게 앉히려고 흰 배경만 투명하게 딴 `assets/monchhichi-cutout.png`를 함께 넣었습니다(원본은 그대로 보관).
 - **육아 타이머 UI** — 상단에 5개 타이머 타일. `/api/timers`를 30초마다 동기화하고 1초마다 남은 시간·경과를 다시 계산합니다. 시작/멈춤·계속, 기록(수유량 ml 칩+메모 시트), 리셋(오터치 방지 2단계). 임박·도착·초과는 색과 말풍선·TTS로 알립니다.
 - **한국어 음성 인식 + TTS** — 마이크(ko-KR Web Speech) → `POST /api/voice` → 응답 `speech`를 몬치치 말풍선과 `speechSynthesis`로 읽어 줍니다. 음소거 토글, HTTPS/미지원 환경은 텍스트 입력 폴백.
 - **링콩 pending 표시** — 차량·에이전트 명령이 큐에 들어가면 카드가 바로 되돌아가지 않고 `링콩 대기 중`으로 유지되며, `/api/status`와 오피스 알림으로 결과를 감지해 확정 상태로 바꿉니다.
@@ -131,12 +141,16 @@ WEATHER_PLACE=대구 WEATHER_TEMP=3 WEATHER_COND=맑음 WEATHER_ICON=clear WEATH
 node --test test/*.test.mjs
 ```
 
-상태·명령·타이머·음성·릴레이·영속화·보안·프론트 검사 **53개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인합니다.
+상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·프론트 검사 **69개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인하고, 프론트는 가짜 DOM 하네스로 `app.js`를 실제로 실행합니다.
 
 ## 수정 지점
 
 | 무엇 | 어디 |
 | --- | --- |
+| 대기 화면 구성·문구·전환 시간 | `index.html` 의 `#standby`, `app.js` 의 `CONFIG.idleReturnMs`(60초)·`setPanel()` |
+| D-day·오늘 일정 서버 규칙 | `lib/dday.mjs`, `lib/schedule.mjs`, `docs/API.md` 10절 |
+| 디지털 액자 사진 규칙(한도·종류) | `lib/photos.mjs`, `lib/config.mjs`(`frameDir`·`frameMaxBytes`), `docs/API.md` 10절 |
+| 대기 화면 색·방 분위기·몬치치 모션 | `style.css` 의 `.standby-*`, `.room-*`, `@keyframes monch-*` |
 | 육아 타이머 항목·간격·분량 칩 | `app.js` 의 `TIMER_DEFS` (서버 `lib/timers.mjs` 와 같은 id·라벨) |
 | 타이머 타일 생김새·색·1열/2열/5열 | `style.css` 의 `.timer-*`, `.baby`, 반응형 `@media` |
 | 음성 인식 언어·TTS 속도·음소거 | `app.js` 의 `initVoice()`, `TTS` |
@@ -144,11 +158,12 @@ node --test test/*.test.mjs
 | 에이전트 3종 이름·설명 | `app.js` 의 `AGENTS` |
 | 빠른 모드 5종 동작 | `app.js` 의 `SCENES` |
 | 색·간격·둥근 모서리 | `style.css` 의 `:root` 변수 |
-| 마스코트 이미지 | `assets/monchhichi.png` (없거나 깨지면 인라인 SVG로 자동 대체) |
+| 마스코트 이미지 | `assets/monchhichi.png` (받은 원본) · `assets/monchhichi-cutout.png` (대기 화면용 투명 배경, 없거나 깨지면 인라인 SVG로 자동 대체) |
 
 ## 검증
 
-- `node --test test/*.test.mjs` **53개 통과** (기존 42 + 프론트 11)
+- `node --test test/*.test.mjs` **69개 통과** (기존 54 + 대기 화면 서버 8 + 대기 화면 프론트 7)
+- 대기 화면: D-day·일정·사진 API와 사진 업로드 보안(415·413·403·경로 순회), 가짜 DOM에서 액자↔제어판 전환·타이머 요약·사진 슬라이드쇼·복귀 동기화 검사 통과
 - `app.js` Node/QuickJS 구문 검사 통과
 - `index.html` 태그 균형, `app.js`가 참조하는 DOM id 존재, `data-act` 분기 일치 검사 통과
 - 가짜 DOM에서 앱 부팅 → 타이머 5개 렌더 → 시작·일시정지·기록·리셋 상태 전이 스모크 통과
@@ -161,7 +176,7 @@ node --test test/*.test.mjs
 
 - 저장소에 비밀값이 없습니다. `.env`, 키, 방 열쇠(`amk_...`)를 커밋하지 마세요.
 - 백엔드가 인증 헤더를 들고 있고, 프론트엔드는 같은 오리진의 API만 호출합니다.
-- 상태를 바꾸는 요청은 `Content-Type: application/json`만 받습니다(아니면 415). 본문은 200KB까지이고, 넘으면 연결을 끊지 않고 413 JSON으로 답합니다.
+- 상태를 바꾸는 요청은 `Content-Type: application/json`만 받습니다(아니면 415). 본문은 200KB까지이고, 넘으면 연결을 끊지 않고 413 JSON으로 답합니다. 예외는 사진 업로드 하나로 `image/*` 원본을 받되, 출처 검사·매직 바이트 검사·용량 제한(기본 5MB)을 그대로 둡니다.
 - CORS에 `Access-Control-Allow-Origin: *`를 쓰지 않습니다. 같은 호스트와 `ALLOWED_ORIGINS`에 적은 출처만 허용하고, 교차 출처 POST(`Sec-Fetch-Site: cross-site` 또는 허용되지 않은 `Origin`)는 403입니다. (LAN CSRF 차단)
 - 서버는 `index.html`·`style.css`·`app.js`·`assets/*`만 정적으로 내보내고, `server.mjs`·`lib/`·`data/`·`docs/`는 404입니다.
 - 집 밖에 노출할 때는 리버스 프록시 인증(또는 VPN) 뒤에 두세요. 릴레이 API는 `HOMEHUB_RELAY_KEY`로 보호합니다.
