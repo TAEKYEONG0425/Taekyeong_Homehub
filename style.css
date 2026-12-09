@@ -2418,6 +2418,23 @@ body.night .voice-live-conf { background: #202a31; color: var(--ink-2); }
 .thinq-readonly { font-size: 11.5px; color: var(--muted); }
 .thinq-empty { grid-column: 1 / -1; margin: 0; padding: 14px 4px; font-size: 13px; color: var(--muted); }
 
+/* ThinQ 앱에만 있는 기기(TV·조명·난방·환기·가스밸브) — 링콩 릴레이 */
+.app-block { margin: 0 0 14px; }
+.app-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; flex-wrap: wrap; }
+.app-head h3 { margin: 0; font-size: 14px; font-weight: 800; letter-spacing: -.01em; }
+.app-sub { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.app-hint { margin: 0; flex: 1 0 100%; font-size: 11.5px; color: var(--muted); }
+.app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.app-card { gap: 8px; padding: 13px 15px; }
+.app-card[data-on="true"] { border-color: #cfe8e0; }
+.app-card[data-pending="true"] { opacity: .68; }
+.app-card .thinq-titles h3 { font-size: 14px; }
+.app-card .thinq-body { justify-content: space-between; gap: 8px; }
+.app-card .thinq-actions { gap: 6px; flex-wrap: wrap; }
+.app-lock { font-size: 11px; font-weight: 700; color: #2f7d6a; }
+.app-safety { font-size: 11px; color: var(--muted); }
+body.night .app-card[data-on="true"] { border-color: #24303a; }
+
 .thinq-hint {
   margin: 10px 0 0;
   font-size: 12px;
