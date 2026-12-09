@@ -243,6 +243,20 @@ test('세부 — 냉장고 요약: 냉장·냉동 현재/목표 온도와 문 �
   });
   assert.equal(open.doorOpen, true);
   assert.match(describeState('DEVICE_REFRIGERATOR', open), /문 열림/);
+
+  // 현재 온도가 temperatureInUnits로만 오는 모델도 읽는다.
+  const unitsOnly = summarizeState('DEVICE_REFRIGERATOR', {
+    temperature: [
+      { locationName: 'FRIDGE', targetTemperature: 3 },
+      { locationName: 'FREEZER', targetTemperature: -18 },
+    ],
+    temperatureInUnits: [
+      { locationName: 'FRIDGE', currentTemperatureC: 2 },
+      { locationName: 'FREEZER', currentTemperatureC: -19 },
+    ],
+  });
+  assert.equal(unitsOnly.fridgeCurrent, 2);
+  assert.equal(unitsOnly.freezerCurrent, -19);
 });
 
 test('세부 — 에어컨 온도·모드·바람 제어 본문', async () => {
