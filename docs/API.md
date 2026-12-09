@@ -28,8 +28,12 @@
     "ac":     { "on": false, "temp": 24, "mode": "냉방" },
     "washer": { "status": "running", "progress": 35 },
     "pc":     { "status": "off" },
-    "car":    { "engine": false, "locked": true, "climate": false, "temp": 22 }
+    "car":    { "engine": false, "locked": true, "climate": false, "temp": 22 },
+    "app":    { "light.bedroom2": { "on": true }, "heat.living": { "on": false }, "gas": { "on": false } }
   },
+  "appDevices": [
+    { "id": "light.bedroom2", "label": "침실2 조명", "kind": "light", "names": ["침실2 일반조명"], "state": { "on": true } }
+  ],
   "agents": {
     "homebrain": { "online": true, "last": "23:40 호출" },
     "imaju":     { "online": true },
@@ -51,6 +55,7 @@
 - `pc.status`: `off` | `booting` | `online`
 - `weather.icon`: `clear` | `partly` | `cloudy` | `rain` | `snow` (없으면 `cond` 한글 문구로 추론)
 - `office.messages`는 문자열 배열도 허용합니다.
+- `devices.app`·`appDevices`는 ThinQ 앱에만 있는 기기(TV·조명·난방·환기·가스밸브)의 **마지막 확인된** 상태입니다. 링콩이 결과를 보내기 전에는 바뀌지 않습니다.
 
 ## 2. `POST /api/command`
 
@@ -91,6 +96,7 @@
 | `agent` | `vehicle.primary` | `climate_on` / `climate_off` | `temperature` |
 | `agent` | `vehicle.primary` | `lock` / `unlock` | – |
 | `agent` | `homebrain` / `imaju` / `nocktown` | `call` / `status` | – |
+| `thinqapp` | `tv` · `light.living` / `light.bedroom1`~`3` · `heat.living` / `heat.bedroom1`~`3` · `vent` · `gas` | `turn_on` / `turn_off` (`gas`는 `turn_off`만) | TV만 `volume_set`·`volume_step`·`volume_mute`·`select_source`, 조명은 `brightness_pct` |
 | `scene` | – | – | `scene`: `living` / `bedroom` / `entry` / `away` / `car` |
 
 씬(`scene`)은 백엔드가 기기 그룹으로 확장하는 것을 전제로 합니다. 프론트엔드도 미리 로컬 상태를 맞춰 두지만, 최종 권위는 백엔드 응답입니다.
@@ -100,6 +106,7 @@
 - `ha`의 TV는 `toggle`도 받습니다.
 - 세탁기 `pause`는 이미 멈춰 있어도 `ok: true`로 답합니다(프론트가 데모 모드로 내려가지 않도록).
 - 씬 확장: `sleep`(취침 — 불·TV·에어컨 모두 끄기)을 추가로 지원합니다. 음성 "취침""잘 자"가 씁니다.
+- **HA를 연결하지 않았을 때** `ha`의 `light.living_room`·`media_player.living_tv`는 가상 상태를 바꾸지 않고 `thinqapp`(`light.living`·`tv`)으로 넘어갑니다 — 응답에 `pending: true`와 `commandId`가 오고, 실제 상태는 링콩이 결과를 보내야 바뀝니다. (`docs/API.md` 8-C)
 
 ## 3. `GET /api/weather`
 
@@ -318,8 +325,10 @@
 | --- | --- |
 | 분유 타이머 시작해 / 수유 멈춰 / 수유 리셋 | `timer` start · pause · reset |
 | 방금 아기 낮잠 잤어 / 기저귀 갈았어 / 수유 80ml 먹였어 | `timer` log (`amountMl`) |
-| 거실 불 꺼 / 불 40퍼센트로 켜 | `ha` light `turn_off` · `turn_on` |
-| 티비 볼륨 20 / 음소거 / 넷플릭스 틀어줘 | `ha` media_player |
+| 거실 불 꺼 / 불 40퍼센트로 켜 / 침실2 불 켜 | `thinqapp` light `turn_off` · `turn_on` (LG ThinQ 앱 릴레이) |
+| 거실 난방 켜 / 침실1 난방 꺼 / 환기 켜 | `thinqapp` heat · vent |
+| 주방 가스밸브 잠가 | `thinqapp` gas `turn_off` (열기는 400으로 막음) |
+| 티비 볼륨 20 / 음소거 / 넷플릭스 틀어줘 | `ha` media_player (HA 없으면 `thinqapp` tv) |
 | 에어컨 24도로 해 줘 / 에어컨 제습 / 에어컨 꺼 | `thinq` climate |
 | 세탁기 돌려 / 세탁 멈춰 | `thinq` washer |
 | 컴퓨터 켜줘 | `wol` wake |
@@ -404,10 +413,43 @@
 { "id": "cmd_001", "ok": true, "message": "거실 에어컨을 켰습니다.", "state": { "online": true, "last": "2026-12-09T02:05:12.000Z" } }
 ```
 
-- `state`는 `vehicle.primary`면 `engine`·`locked`·`climate`·`temp`, 에이전트면 `online`·`last`로 반영됩니다. 없으면 `action`으로 추정합니다.
+- `state`는 `vehicle.primary`면 `engine`·`locked`·`climate`·`temp`, 에이전트면 `online`·`last`, TV·조명·난방·환기·가스밸브면 `on`으로 반영됩니다. 없으면 `action`으로 추정합니다.
 - 결과가 오면 큐에서 빠지고, 몬치치 대사·오피스 기록이 갱신됩니다.
 - 30분(`HOMEHUB_RELAY_TTL_MINUTES`) 동안 응답이 없으면 만료 처리합니다.
 - `GET /api/relay/pending?peek=1`은 전달 표시를 남기지 않습니다.
+
+### C. ThinQ 앱 기기 — LG ThinQ 앱을 대신 눌러 달라고 부탁한다
+
+LG ThinQ Connect 공식 API는 백색가전 10대만 내려줍니다. 사용자가 ThinQ 앱(`김태경 홈`)에 월패드로 묶은 아래 기기는 **앱 화면에만** 있어서, 홈허브는 명령을 릴레이 큐에 넣고 폰의 링콩이 LG ThinQ 앱을 열어 그 이름을 누릅니다.
+
+| target | 앱에서 누를 이름 | 되는 동작 |
+| --- | --- | --- |
+| `tv` | `TV` | 켜기·끄기·전환·볼륨·음소거·입력(HDMI/Netflix/YouTube) |
+| `light.living` | 거실1·2·3·4 일반조명 | 켜기·끄기·전환 (+ `brightness_pct` 힌트) |
+| `light.bedroom1` | 침실1-1·1-2 일반조명 | 같음 |
+| `light.bedroom2` | 침실2 일반조명 | 같음 |
+| `light.bedroom3` | 침실3-1·3-2 일반조명 | 같음 |
+| `heat.living` / `heat.bedroom1`~`3` | 거실 난방 / 침실1~3 난방 | 켜기·끄기·전환 |
+| `vent` | 세대 환기시스템 | 켜기·끄기·전환 |
+| `gas` | 주방 가스밸브 | **잠그기(닫기)만** — `turn_on`은 400 `unsafe_action` |
+
+**링콩 v4.4.4와의 계약** (`HomeHubRelay`·`HomeHubRelayClient`가 실제로 읽는 모양):
+
+```json
+{
+  "id": "cmd_012", "route": "agent", "target": "light.bedroom2", "action": "turn_on",
+  "params": {
+    "app": "LG ThinQ", "packageName": "com.lgeha.nuts",
+    "device": "침실2 일반조명", "names": ["침실2 일반조명"],
+    "text": "홈 화면에서 'LG ThinQ' 앱을 찾아 열고, '침실2 일반조명' 차례로 눌러 전원을 켜 줘."
+  }
+}
+```
+
+- 폰은 `params.text`(없으면 `params.speech`)를 그대로 `AgentEngine` 지시문으로 씁니다. 폰에는 앱을 코드로 여는 도구가 없어(`Tools.kt`) **홈 화면에서 아이콘을 찾아 누르는 말**까지 지시문에 적습니다(400자 이내).
+- `target`은 `tv`·`light.*`·`heat.*`·`vent`·`gas`이고, `action`은 `lock`·`unlock` 같은 폰의 안전 가드 대상이 아닙니다(가스도 `turn_off`).
+- 결과(`POST /api/relay/result`)가 `ok: true`일 때만 그 동작으로 상태를 추정해 카드에 반영합니다. 응답은 `"링콩 릴레이로 LG ThinQ 앱에 {기기} 제어 명령을 보냈어요. ({동작})"`입니다.
+- 음성: "침실2 불 켜"·"거실 불 꺼"·"거실 난방 켜"·"침실1 난방 꺼"·"환기 켜"·"주방 가스밸브 잠가"가 이 경로로 옵니다. "에어컨 난방"은 월패드 난방이 아니라 에어컨 모드(`thinq`)입니다.
 
 ## 9. 그 밖의 확장
 
@@ -415,7 +457,8 @@
 - `GET /api/health` — `{ ok, version, uptimeMs, time }`
 - `GET /api/config` — 연동 상태(비밀값 제외)와 타이머 항목·음성 예시·빠른 명령 칩(`voice.chips`)·야간 모드 시간대(`nightMode`)
 - `GET /api/devices` — 예전 초안 호환용 기기 목록
-- `GET /api/status` 확장 필드: `timers`, `timersById`, `timerAlerts`, `baby`, `mascot`, `relay.pending`, `standby`, `integrations`
+- `GET /api/app-devices` — ThinQ 앱에만 있는 기기 목록(이름·동작·지금 상태). `/api/status`의 `appDevices`와 같습니다.
+- `GET /api/status` 확장 필드: `timers`, `timersById`, `timerAlerts`, `baby`, `mascot`, `relay.pending`, `standby`, `integrations`, `appDevices`, `devices.app`
 - 정적 파일은 서버 루트에서 `index.html`, `style.css`, `app.js`, `assets/*`만 내보냅니다. `server.mjs`·`lib/`·`data/`·`docs/`는 노출되지 않습니다.
 
 ## 10. 대기 화면 — D-day · 오늘 일정 · 디지털 액자
@@ -667,6 +710,7 @@ curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/power \
 - 상태가 배열로 오는 기기(세탁기)는 첫 항목을 씁니다. 416 + `code 1222`("Not connected device")는 `offline`으로 표시하고 나머지 기기는 그대로 보여 줍니다.
 - 음성·`POST /api/command`도 `THINQ_TOKEN`이 있으면 같은 어댑터로 실기기에 보냅니다: `{"route":"thinq","target":"climate.living_aircon","action":"turn_off"}`, `target`에 `thinq.<deviceId>`나 기기 별칭(예: `건조기`)도 됩니다.
 - 캐시: 기기 목록 120초, 상태 스냅샷 20초(env로 조정). `/api/status`는 캐시만 돌려주고 뒤에서 새로 읽어 LG 쪽 요청이 몰리지 않게 합니다.
+- **TV·일반조명·난방·환기·가스밸브는 이 API에 없습니다**(실계정 10대 모두 백색가전). 앱에만 있는 기기는 8-C의 링콩 릴레이(`thinqapp`)로 조작합니다.
 
 ## 13. 환경변수
 

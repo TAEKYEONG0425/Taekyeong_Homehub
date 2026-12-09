@@ -31,6 +31,7 @@ node server.mjs
 | 빠른 모드 | 거실 · 안방 · 현관 · 외출 · 차량 (한 번에 씬 실행) |
 | **육아 타이머** | 수유·분유 · 수면·낮잠 · 기저귀 · 목욕 · 이유식·유축. 맨 위 **부모 요약 카드**(깬 지·마지막 수유·마지막 기저귀·오늘 분유량/수면/기저귀 횟수)와 `방금 취소` 버튼, 다음 예정까지 남은 시간과 경과 시간을 크게 표시, 시작/멈춤·계속/기록/리셋, 돌아가는 중 `5·10·15분 전부터` 보정 칩, 임박·도착·초과 색상과 몬치치 알림. 기록 시트에서 모유 좌/우, 분유·유축 ml, 기저귀 소변/대변/둘 다, 과거 시점(방금·5·10·15분 전)을 고릅니다 |
 | 직접 제어 | 거실 조명(밝기 슬라이더), LG webOS TV(전원/볼륨/음소거/입력), 거실 에어컨(전원/온도/모드), 세탁기(상태/진행률/시작·멈춤), 데스크톱 PC(WOL) |
+| **ThinQ 앱 기기** | 공식 API에 없는 TV·일반조명 9개(거실1~4, 침실1-1·1-2·2·3-1·3-2)·난방 4개(거실·침실1·2·3)·세대 환기시스템·주방 가스밸브. 누르면 **링콩이 폰의 LG ThinQ 앱을 열어 그 이름을 눌러** 조작하고, 결과가 와야 카드가 바뀝니다. 가스밸브는 잠그기만 됩니다 |
 | 링콩 대리 제어 | 현대차(시동/공조/문잠금), 홈브레인 · 이마주 · 노크타운(호출/상태 확인). 명령 후 결과가 올 때까지 카드에 `링콩 대기 중` 표시 |
 | 우측 패널 | 몬치치 마스코트 + 상태별 말풍선(대기·듣는 중·실행 중·알림·완료·오류), 태경비서방 최근 알림 |
 | 하단 | 마이크 버튼(ko-KR Web Speech API) + 텍스트 명령 입력 + 음성 안내(TTS) 음소거 토글. 인식 중간 결과와 **신뢰도**를 실시간 표시하고, 흐릿하게 들리면 실행 대신 `다시 말씀해 주세요 (들은 말: …)`로 되묻습니다. 마이크가 없는 브라우저(iOS Safari 등)에서도 누를 수 있는 **빠른 명령 칩**이 있습니다 |
@@ -45,7 +46,8 @@ node server.mjs
 마지막 수유 언제야? / 오늘 분유 몇 미리 먹었어? / 아기 얼마나 잤어? / 기저귀 몇 번 갈았어?
 방금 거 취소해 줘
 타이머 상태 알려줘
-거실 조명 켜줘 / 조명 꺼 / 조명 밝기 40%
+거실 조명 켜줘 / 조명 꺼 / 조명 밝기 40% / 침실2 불 켜
+거실 난방 켜 / 침실1 난방 꺼 / 환기 켜 / 주방 가스밸브 잠가
 TV 켜줘 / 티비 볼륨 20 / TV 볼륨 올려 / TV 음소거 / TV 넷플릭스
 에어컨 24도 / 에어컨 꺼줘 / 에어컨 제습 모드
 세탁기 돌려줘 / 세탁 멈춰
@@ -102,7 +104,7 @@ const CONFIG = {
 ```text
 server.mjs                 HTTP 서버 (포트 8787)
 lib/app.mjs                라우팅·정적 서빙·CORS
-lib/commands.mjs           /api/command 실행기 (ha·thinq·wol·agent·scene·timer)
+lib/commands.mjs           /api/command 실행기 (ha·thinq·thinqapp·wol·agent·scene·timer)
 lib/ha.mjs                 Home Assistant REST 어댑터 (미설정 시 시뮬레이션)
 lib/thinq.mjs              LG ThinQ Connect 공식 API 어댑터 — 기기 목록·상태·전원 제어(PAT는 서버 환경변수)
 lib/timers.mjs             육아 타이머 계산·기록
@@ -113,6 +115,7 @@ lib/timetree.mjs           타임트리(TimeTree) 동기화 — 웹 세션·ICS 
 lib/photos.mjs             디지털 액자 사진 저장·검증(data/frame-photos/, 0600)
 lib/voice-parser.mjs       한국어 음성·자연어 파서
 lib/relay.mjs              링콩 릴레이 큐 + NORR 방
+lib/thinq-app.mjs          ThinQ 앱 전용 기기(TV·조명·난방·환기·가스밸브) — 릴레이 명령·지시문·안전
 lib/office.mjs             NORR 방 읽기/쓰기 (없으면 홈허브 활동 기록)
 lib/mascot.mjs             몬치치 대사·상태
 monchhichi-responses.json  상황별 대사
@@ -136,6 +139,7 @@ docs/API.md                프론트 계약 + 확장 규격
 - **육아 타이머** — 수유·수면·기저귀·목욕·이유식. 시작·일시정지·리셋·기록, `nextDueAt`과 임박/도착/초과 알림, `data/state.json` 영속화. (`/api/timers`, `/api/timers/:id/start|pause|reset|log`, `/api/timers/alerts`)
 - **음성 명령** — `POST /api/voice { text }` 한 번으로 파싱+실행, 몬치치 TTS용 `speech` 반환. 웹 브라우저 Web Speech(`ko-KR`)와 링콩 「금콩아」가 같은 규격을 씁니다.
 - **링콩 릴레이** — 홈브레인·이마주·노크타운·현대차 명령을 큐에 넣고, NORR 방(`@링콩 [HOMEHUB_CMD] …`) 또는 `/api/relay/pending`·`/api/relay/result`로 주고받습니다.
+- **ThinQ 앱 기기 릴레이** — 공식 API에 없는 TV·조명·난방·환기·가스밸브는 `route: "thinqapp"`으로 큐에 넣고, 폰의 링콩(v4.4.4)이 `params.text` 지시문대로 LG ThinQ 앱을 열어 그 기기 이름을 누릅니다. HA를 연결하지 않았을 때 `ha`의 조명·TV도 이 길로 갑니다. 가스밸브 열기는 서버가 400으로 막습니다.
 - **몬치치** — `/api/mascot`과 `monchhichi-responses.json`(타이머 알림 대사 포함).
 - **정적 서빙** — `/` → `index.html`, `/style.css`, `/app.js`, `/assets/*`. 서버 코드·상태 파일은 노출하지 않습니다.
 
@@ -165,7 +169,7 @@ WEATHER_TEMP=3 WEATHER_COND=맑음 WEATHER_ICON=clear WEATHER_DUST=보통 node s
 node --test test/*.test.mjs
 ```
 
-상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동(SSRF 방어·캘린더 정리·양방향 쓰기 포함)·프론트 검사 **179개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인하고, 프론트는 가짜 DOM 하네스로 `app.js`를 실제로 실행합니다.
+상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동(SSRF 방어·캘린더 정리·양방향 쓰기 포함)·프론트 검사 **188개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인하고, 프론트는 가짜 DOM 하네스로 `app.js`를 실제로 실행합니다.
 
 ## 타임트리 일정 연동 (오라클 1회 설정)
 

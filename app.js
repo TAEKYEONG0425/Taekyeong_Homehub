@@ -196,6 +196,13 @@ const state = {
   timetree: null,
   /** LG ThinQ 실기기 — 서버가 정리한 카드 목록(토큰·원본 상태 없음). */
   thinq: { configured: false, known: false, connected: false, error: null, count: 0, onlineCount: 0, syncedAt: null, devices: [], busy: false },
+  /**
+   * ThinQ 앱에만 있는 기기(TV·조명·난방·환기·가스밸브). 공식 API에 없어
+   * 링콩(폰)이 LG ThinQ 앱을 눌러 조작한다. 서버가 설명+상태를 함께 보낸다.
+   */
+  appDevices: [],
+  /** Home Assistant 연결 여부 — 모르면 true로 두어 "이미 됐다"고 단정하지 않는다. */
+  haConfigured: true,
   slideshowSec: 12,
   frameIndex: 0,
   frameManageOpen: false,
@@ -342,6 +349,11 @@ function setBackend(kind) {
 
 function applyRemoteStatus(data, opts = {}) {
   const ignore = opts.ignore instanceof Set ? opts.ignore : new Set();
+  if (data.integrations && typeof data.integrations === 'object') {
+    const ha = data.integrations.ha;
+    if (ha && typeof ha.configured === 'boolean') state.haConfigured = ha.configured;
+  }
+  if (Array.isArray(data.appDevices)) applyAppDevices(data.appDevices, ignore);
   if (data.devices && typeof data.devices === 'object') applyRemoteDevices(data.devices, ignore);
   if (data.weather && typeof data.weather === 'object') applyWeather(data.weather);
   if (data.office) applyOffice(data.office);
@@ -391,11 +403,11 @@ function applyAgents(agents, ignore = new Set()) {
 
 function applyRemoteDevices(devices, ignore = new Set()) {
   if (!devices || typeof devices !== 'object') return;
-  if (devices.light) {
+  if (devices.light && !ignore.has('light')) {
     if (typeof devices.light.on === 'boolean') state.light.on = devices.light.on;
     if (Number.isFinite(devices.light.brightness)) state.light.brightness = clamp(Math.round(devices.light.brightness), 0, 100);
   }
-  if (devices.tv) {
+  if (devices.tv && !ignore.has('tv')) {
     if (typeof devices.tv.on === 'boolean') state.tv.on = devices.tv.on;
     if (Number.isFinite(devices.tv.volume)) state.tv.volume = clamp(Math.round(devices.tv.volume), 0, 100);
     if (typeof devices.tv.muted === 'boolean') state.tv.muted = devices.tv.muted;
@@ -587,6 +599,7 @@ function renderAll() {
   $('#grid-agent').innerHTML = [carCard(), ...AGENTS.map(agentCard)].join('');
   renderModes();
   renderTimers();
+  renderAppDevices();
   syncAll();
 }
 
@@ -602,7 +615,7 @@ function lightCard() {
       <span class="device-icon" aria-hidden="true">${ICONS.bulb}</span>
       <div class="device-titles">
         <h3>거실 조명</h3>
-        <p>Living Room · Home Assistant</p>
+        <p>Living Room · <span id="light-source">Home Assistant</span></p>
       </div>
       <button class="switch" type="button" role="switch" aria-checked="${s.on}" aria-label="거실 조명 전원" data-act="light:toggle">
         <span class="switch-knob"></span>
@@ -635,7 +648,7 @@ function tvCard() {
       <span class="device-icon" aria-hidden="true">${ICONS.tv}</span>
       <div class="device-titles">
         <h3>LG webOS TV</h3>
-        <p>거실 · webOS</p>
+        <p>거실 · <span id="tv-source">webOS</span></p>
       </div>
       <button class="switch" type="button" role="switch" aria-checked="${s.on}" aria-label="TV 전원" data-act="tv:toggle">
         <span class="switch-knob"></span>
@@ -829,6 +842,7 @@ function syncAll() {
   syncCar();
   AGENTS.forEach(syncAgent);
   syncModes();
+  syncAppDevices();
   applyPendingUI();
 }
 
@@ -855,6 +869,8 @@ function syncLight() {
   const el = deviceEl('light');
   if (!el) return;
   const s = state.light;
+  const source = $('#light-source');
+  if (source) source.textContent = state.haConfigured ? 'Home Assistant' : 'LG ThinQ 일반조명 4개';
   setDeviceStateClass(el, s.on);
   el.querySelector('.switch')?.setAttribute('aria-checked', String(s.on));
   const pct = $('#light-pct');
@@ -875,6 +891,8 @@ function syncTv() {
   const el = deviceEl('tv');
   if (!el) return;
   const s = state.tv;
+  const source = $('#tv-source');
+  if (source) source.textContent = state.haConfigured ? 'webOS' : 'LG ThinQ · 링콩 릴레이';
   setDeviceStateClass(el, s.on);
   el.querySelector('.switch')?.setAttribute('aria-checked', String(s.on));
   const vol = $('#tv-vol');
@@ -1064,14 +1082,18 @@ async function setBrightness(value) {
   }, `조명 밝기 ${pct}%`);
 }
 
-async function toggleTv() {
-  state.tv.on = !state.tv.on;
+async function setTvPower(on) {
+  state.tv.on = on;
   syncTv();
   await dispatch({
     route: 'ha',
     target: CONFIG.targets.tv,
-    action: state.tv.on ? 'turn_on' : 'turn_off',
-  }, state.tv.on ? 'TV 켜기' : 'TV 끄기');
+    action: on ? 'turn_on' : 'turn_off',
+  }, on ? 'TV 켜기' : 'TV 끄기');
+}
+
+async function toggleTv() {
+  return setTvPower(!state.tv.on);
 }
 
 function changeVolume(delta) {
@@ -1263,6 +1285,7 @@ async function handleAction(act, el) {
     case 'car:lock': return toggleCarLock();
     case 'agent:call': return callAgent(el.dataset.agent, 'call');
     case 'agent:status': return callAgent(el.dataset.agent, 'status');
+    case 'app:power': return appPower(el.dataset.id, el.dataset.on === 'true');
     case 'scene': return applyScene(el.dataset.scene);
     case 'timer:start': return timerAction(el.dataset.timer, 'start');
     case 'timer:pause': return timerAction(el.dataset.timer, 'pause');
@@ -3065,6 +3088,7 @@ async function loadThinq({ refresh = false, quiet = true } = {}) {
         devices: Array.isArray(body.cards) ? body.cards : [],
         busy: false,
       };
+      if (Array.isArray(body.appDevices)) applyAppDevices(body.appDevices);
     }
   } catch (_) {
     state.thinq = { ...state.thinq, known: true, connected: false, error: 'network', message: 'LG ThinQ 목록을 불러오지 못했어요.' };
@@ -3171,6 +3195,107 @@ async function thinqPower(id, on) {
   } finally {
     await loadThinq({ refresh: true, quiet: true });
   }
+}
+
+/* ---------------------------------------- ThinQ 앱 기기 (링콩 릴레이)
+   TV·조명·난방·환기·가스밸브는 LG ThinQ Connect 공식 API 목록에 없다.
+   누르면 홈허브가 릴레이 큐에 넣고, 폰의 링콩이 LG ThinQ 앱을 열어 그 이름을 눌러 준다.
+*/
+
+function applyAppDevices(list, ignore = new Set()) {
+  if (!Array.isArray(list)) return;
+  const prev = new Map((state.appDevices || []).map((d) => [d.id, d]));
+  state.appDevices = list.map((device) => {
+    const incoming = device && typeof device === 'object' ? device : {};
+    const before = prev.get(incoming.id);
+    const keep = before && ignore.has(incoming.id);
+    return {
+      ...incoming,
+      state: keep ? { ...before.state } : { ...(incoming.state || {}) },
+    };
+  });
+  renderAppDevices();
+}
+
+function appDeviceOf(id) {
+  return (state.appDevices || []).find((d) => d.id === id) || null;
+}
+
+function appDeviceCard(device) {
+  const on = Boolean(device.state && device.state.on);
+  const closeOnly = Boolean(device.closeOnly);
+  const stateText = closeOnly ? (on ? '열림' : '잠김') : on ? '켜짐' : '꺼짐';
+  const actions = closeOnly
+    ? `<button class="chip" type="button" data-act="app:power" data-id="${esc(device.id)}" data-on="false">잠그기</button>
+       <span class="app-safety">열기는 막혀 있어요</span>`
+    : `<button class="chip" type="button" data-act="app:power" data-id="${esc(device.id)}" data-on="true" aria-pressed="${on}">켜기</button>
+       <button class="chip" type="button" data-act="app:power" data-id="${esc(device.id)}" data-on="false" aria-pressed="${!on}">끄기</button>`;
+  return `
+  <article class="thinq-card app-card" role="listitem" data-device="${esc(device.id)}" data-on="${on}" data-kind="${esc(device.kind || 'etc')}">
+    <header class="thinq-head">
+      <span class="thinq-icon" aria-hidden="true">${esc(device.icon || '🔌')}</span>
+      <div class="thinq-titles">
+        <h3>${esc(device.label || 'ThinQ 기기')}</h3>
+        <p>${esc((device.names || []).join(' · '))}</p>
+      </div>
+      <span class="state-chip" data-on="${on}">${stateText}</span>
+    </header>
+    <div class="thinq-body">
+      <div class="chip-row thinq-actions">${actions}</div>
+    </div>
+  </article>`;
+}
+
+function renderAppDevices() {
+  const list = $('#app-list');
+  if (!list) return;
+  if (!state.appDevices.length) {
+    list.innerHTML = '<p class="thinq-empty">ThinQ 앱 기기를 불러오는 중…</p>';
+    return;
+  }
+  list.innerHTML = state.appDevices.map(appDeviceCard).join('');
+}
+
+/** 카드가 새로 그려지면 대기 표시를 다시 입힌다(다시 그리면 data-pending이 사라진다). */
+function syncAppDevices() {
+  const list = $('#app-list');
+  if (!list || !state.appDevices.length) return;
+  const rendered = list.querySelectorAll('[data-device]').length;
+  if (rendered !== state.appDevices.length) {
+    renderAppDevices();
+    return;
+  }
+  for (const device of state.appDevices) {
+    const el = list.querySelector(`[data-device="${device.id}"]`);
+    if (!el) continue;
+    const on = Boolean(device.state && device.state.on);
+    const closeOnly = Boolean(device.closeOnly);
+    el.dataset.on = String(on);
+    const chip = el.querySelector('.state-chip');
+    if (chip && !el.dataset.pending) {
+      chip.dataset.on = String(on);
+      chip.textContent = closeOnly ? (on ? '열림' : '잠김') : on ? '켜짐' : '꺼짐';
+    }
+    el.querySelectorAll('[data-act="app:power"]').forEach((btn) => {
+      if (btn.dataset.on === 'true') btn.setAttribute('aria-pressed', String(on));
+      if (btn.dataset.on === 'false') btn.setAttribute('aria-pressed', String(!on));
+    });
+  }
+}
+
+/** ThinQ 앱 기기 전원 — 서버가 릴레이 큐에 넣고, 폰이 LG ThinQ 앱에서 누른다. */
+async function appPower(id, on) {
+  const device = appDeviceOf(id);
+  const label = device ? device.label : 'ThinQ 기기';
+  const closeOnly = Boolean(device && device.closeOnly);
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 링콩에게 부탁할 수 있어요.', 'warn');
+    return;
+  }
+  await dispatch(
+    { route: 'thinqapp', target: id, action: on ? 'turn_on' : 'turn_off' },
+    closeOnly ? `${label} 잠그기` : `${label} ${on ? '켜기' : '끄기'}`,
+  );
 }
 
 function loadTimetreeStatus() {
@@ -3816,8 +3941,10 @@ async function runText(raw) {
       if (intent.action === 'level') return setBrightness(intent.value);
       return toggleLight();
     case 'tv':
-      if (intent.action === 'on') { if (!state.tv.on) return toggleTv(); toast('TV는 이미 켜져 있어요'); return; }
-      if (intent.action === 'off') { if (state.tv.on) return toggleTv(); toast('TV는 이미 꺼져 있어요'); return; }
+      // 가상 상태로 "이미 켜져/꺼져 있어요"라고 막지 않는다 — HA가 없으면 서버가
+      // 링콩 릴레이로 LG ThinQ 앱에 보내고, 실제 상태는 결과가 알려 준다.
+      if (intent.action === 'on') return setTvPower(true);
+      if (intent.action === 'off') return setTvPower(false);
       if (intent.action === 'toggle') return toggleTv();
       if (intent.action === 'mute') return toggleMute();
       if (intent.action === 'volume-up') return changeVolume(2);
@@ -4032,17 +4159,21 @@ let relayTimer = null;
 
 function pendingKeyForCommand(command) {
   if (!command) return null;
-  if (command.route && command.route !== 'agent' && command.route !== 'scene') return null;
   const target = command.target || command.agent || '';
   if (target === 'vehicle.primary' || target === 'car') return 'car';
+  if (target === 'media_player.living_tv' || target === 'tv') return 'tv';
+  if (target === 'light.living_room' || target === 'light.living') return 'light';
   if (target === 'homebrain' || target === 'imaju' || target === 'nocktown') return `agent-${target}`;
+  // 나머지 ThinQ 앱 기기(침실 조명·난방·환기·가스밸브)는 자기 카드를 그대로 잡는다.
+  if (/^(?:light|heat)\./.test(target) || target === 'vent' || target === 'gas') return target;
   return null;
 }
 
 function pendingCardEl(key) {
   if (key === 'car') return deviceEl('car');
   if (key && key.startsWith('agent-')) return document.querySelector(`.device[data-device="${key}"]`);
-  return null;
+  if (key === 'light' || key === 'tv') return deviceEl(key);
+  return document.querySelector(`[data-device="${key}"]`);
 }
 
 function markRelayPending(items) {
@@ -4062,7 +4193,7 @@ function markRelayPending(items) {
 }
 
 function applyPendingUI() {
-  $$('.device[data-pending="true"]').forEach((el) => {
+  $$('[data-pending="true"]').forEach((el) => {
     delete el.dataset.pending;
     el.removeAttribute('aria-busy');
     el.querySelector('.pending-note')?.remove();
@@ -4087,7 +4218,7 @@ function applyPendingUI() {
     if (body && !body.querySelector('.pending-note')) {
       const note = document.createElement('p');
       note.className = 'note pending-note';
-      note.textContent = '링콩이 실행하고 있어요. 결과가 오면 이 카드가 바로 바뀌어요.';
+      note.textContent = '링콩이 LG ThinQ 앱에서 실행하고 있어요. 결과가 오면 이 카드가 바로 바뀌어요.';
       body.appendChild(note);
     }
   }
@@ -4693,6 +4824,9 @@ window.HomeHub = {
   removeDdayItem,
   removeEventItem,
   resumeSync,
+  pendingKeyForCommand,
+  applyAppDevices,
+  appPower,
   get panel() { return state.panel; },
   get pendingRelayCount() { return relayPending.size; },
 };

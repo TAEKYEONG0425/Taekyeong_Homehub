@@ -55,19 +55,26 @@ test('음성 — 수유량과 일시정지·리셋', async (t) => {
   assert.equal(timerOf(reset.body, 'feeding').elapsedMs, 0);
 });
 
-test('음성 — 조명·TV·에어컨·PC', async (t) => {
+test('음성 — 조명·TV는 LG ThinQ 앱 릴레이로, 에어컨·PC·세탁기는 기존 경로로', async (t) => {
   const s = await startTestServer();
   t.after(() => s.close());
 
   const on = await voice(s, '거실 불 켜');
-  assert.equal(on.body.devices.light.on, true);
+  assert.equal(on.body.commands[0].route, 'thinqapp');
+  assert.equal(on.body.commands[0].target, 'light.living');
+  assert.equal(on.body.results[0].pending, true);
+  assert.match(on.body.results[0].message, /LG ThinQ 앱에 거실 조명/);
 
   const off = await voice(s, '거실 불 꺼');
-  assert.equal(off.body.devices.light.on, false);
+  assert.equal(off.body.commands[0].action, 'turn_off');
+  assert.equal(off.body.results[0].pending, true);
 
   const dim = await voice(s, '거실 불 40퍼센트로 켜');
-  assert.equal(dim.body.devices.light.on, true);
-  assert.equal(dim.body.devices.light.brightness, 40);
+  assert.equal(dim.body.commands[0].params.brightness_pct, 40);
+
+  const room = await voice(s, '침실2 불 켜');
+  assert.equal(room.body.commands[0].route, 'thinqapp');
+  assert.equal(room.body.commands[0].target, 'light.bedroom2');
 
   const temp = await voice(s, '에어컨 26도로 해 줘');
   assert.equal(temp.body.devices.ac.temp, 26);
@@ -77,11 +84,12 @@ test('음성 — 조명·TV·에어컨·PC', async (t) => {
   assert.equal(acOff.body.devices.ac.on, false);
 
   const vol = await voice(s, 'TV 볼륨 20으로');
-  assert.equal(vol.body.devices.tv.volume, 20);
+  assert.equal(vol.body.commands[0].target, 'media_player.living_tv');
+  assert.equal(vol.body.results[0].pending, true);
 
   const netflix = await voice(s, '넷플릭스 틀어줘');
-  assert.equal(netflix.body.devices.tv.on, true);
-  assert.equal(netflix.body.devices.tv.input, 'Netflix');
+  assert.equal(netflix.body.commands[0].action, 'select_source');
+  assert.equal(netflix.body.results[0].pending, true);
 
   const pc = await voice(s, '컴퓨터 켜줘');
   assert.equal(pc.body.devices.pc.status, 'booting');
@@ -90,24 +98,19 @@ test('음성 — 조명·TV·에어컨·PC', async (t) => {
   assert.equal(washer.body.devices.washer.status, 'running');
 });
 
-test('음성 — 씬은 취침(불 끄기)·안방(조명 30%)을 구분한다', async (t) => {
+test('음성 — 씬은 취침·안방을 구분하고, 조명·TV는 릴레이로 보낸다', async (t) => {
   const s = await startTestServer();
   t.after(() => s.close());
 
-  await voice(s, '거실 불 켜');
-  await voice(s, 'TV 켜');
-  await voice(s, '에어컨 켜');
-
   const sleep = await voice(s, '취침 모드');
   assert.equal(sleep.body.commands[0].params.scene, 'sleep');
-  assert.equal(sleep.body.devices.light.on, false);
-  assert.equal(sleep.body.devices.tv.on, false);
   assert.equal(sleep.body.devices.ac.on, false);
+  assert.equal(sleep.body.results[0].pending, true);
+  assert.match(sleep.body.results[0].message, /LG ThinQ 앱/);
 
   const bedroom = await voice(s, '안방 모드');
   assert.equal(bedroom.body.commands[0].params.scene, 'bedroom');
-  assert.equal(bedroom.body.devices.light.on, true);
-  assert.equal(bedroom.body.devices.light.brightness, 30);
+  assert.equal(bedroom.body.results[0].pending, true);
 });
 
 test('음성 — 차량 명령은 링콩 릴레이로 간다', async (t) => {
@@ -153,13 +156,12 @@ test('음성 — 여러 명령을 한 문장으로', async (t) => {
   const res = await voice(s, '거실 불 켜고 티비도 켜');
   assert.equal(res.body.ok, true);
   assert.equal(res.body.commands.length, 2);
-  assert.equal(res.body.devices.light.on, true);
-  assert.equal(res.body.devices.tv.on, true);
+  assert.deepEqual(res.body.commands.map((c) => c.target).sort(), ['light.living', 'media_player.living_tv']);
+  assert.ok(res.body.results.every((r) => r.pending));
 
   const off = await voice(s, '불 끄고 티비 꺼');
   assert.equal(off.body.commands.length, 2);
-  assert.equal(off.body.devices.light.on, false);
-  assert.equal(off.body.devices.tv.on, false);
+  assert.ok(off.body.commands.every((c) => c.action === 'turn_off'));
 });
 
 test('음성 — 못 알아들으면 데모로 넘어가지 않고 안내 문구를 준다', async (t) => {
