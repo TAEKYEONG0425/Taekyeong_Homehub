@@ -24,6 +24,7 @@ const CONFIG = {
     timerAlerts: '/api/timers/alerts',
     baby: '/api/baby',
     voice: '/api/voice',
+    tts: '/api/tts',
     mascot: '/api/mascot',
     standby: '/api/standby',
     dday: '/api/dday',
@@ -1311,6 +1312,7 @@ async function handleAction(act, el) {
     case 'timer:backdate': return backdateTimer(el.dataset.timer, Number(el.dataset.minutes));
     case 'night:toggle': return toggleNightMode();
     case 'voice:chip': return handleText(el.dataset.text);
+    case 'tts:test': return TTS.preview();
     case 'panel:control': return setPanel('control');
     case 'panel:standby': return setPanel('standby');
     case 'standby:tab': return setStandbyTab(el.dataset.tab);
@@ -4500,47 +4502,157 @@ async function setLightOnFixed(pct) {
 
 /* ---------------------------------------------------------------- 음성 인식 */
 
-/* 몬치치 TTS — 한국어 음성으로 짧은 안내를 읽어 준다. 음소거 토글은 localStorage에 기억. */
+/* 몬치치 TTS — 짧은 안내를 한국어로 읽어 준다.
+ *
+ * 1) 서버(/api/tts)가 만든 자연스러운 신경망 음성(MP3)을 먼저 재생하고,
+ * 2) 통신이 막히거나 서버가 503을 주면 브라우저 speechSynthesis로 조용히 내려간다.
+ * 목소리 선택과 음소거 토글은 localStorage에 기억한다. */
 const TTS = (() => {
-  const supported = typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+  const hasSynth = typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+  /** 서버가 지원하는 목소리 — index.html 선택 칸과 같은 값. */
+  const EDGE_VOICES = ['ko-KR-SunHiNeural', 'ko-KR-InJoonNeural'];
+  const VOICE_LABELS = { 'ko-KR-SunHiNeural': '선희(여성)', 'ko-KR-InJoonNeural': '인준(남성)', browser: '브라우저 기본' };
+  const DEFAULT_VOICE = 'ko-KR-SunHiNeural';
+  /** 한 번에 보낼 글자 수 — 서버 상한(300자)보다 조금 짧게. */
+  const MAX_CHARS = 300;
+  // iPad·아이패드에서 첫 터치에 오디오를 열어 두기 위한 20ms 무음 WAV.
+  const SILENT_WAV = 'data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YaAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA';
+
+  let audioEl = null;
+  if (typeof Audio !== 'undefined') {
+    try { audioEl = new Audio(); } catch (_) { audioEl = null; }
+  }
+  const supported = hasSynth || Boolean(audioEl);
+
   let muted = false;
   try { muted = localStorage.getItem('homehub.tts') === 'off'; } catch (_) { /* 저장소 없음 */ }
-  let voice = null;
+  let voice = normalizeVoice((() => { try { return localStorage.getItem('homehub.ttsVoice'); } catch (_) { return null; } })());
+  let browserVoice = null;
+  /** 연속 말하기에서 앞 재생을 끊었는지 구분하려고 매번 올린다. */
+  let token = 0;
+  let unlocked = false;
+
+  function normalizeVoice(value) {
+    const name = String(value == null ? '' : value).trim();
+    if (name === 'browser') return 'browser';
+    return EDGE_VOICES.includes(name) ? name : DEFAULT_VOICE;
+  }
 
   function pickVoice() {
-    if (!supported) return null;
+    if (!hasSynth) return null;
     const voices = window.speechSynthesis.getVoices() || [];
-    return voices.find((v) => /^ko([-_]KR)?$/i.test(v.lang || '') && /Yuna|Sora|Google|Samsung|Korean/i.test(v.name || ''))
-      || voices.find((v) => /^ko([-_]KR)?$/i.test(v.lang || ''))
+    const korean = (v) => /^ko([-_]KR)?$/i.test(v.lang || '');
+    return voices.find((v) => korean(v) && /Yuna|Sora|Google|Samsung|Natural|Neural|Premium|Korean/i.test(v.name || ''))
+      || voices.find(korean)
       || null;
   }
-  function refresh() { voice = pickVoice(); }
-  if (supported) {
+  function refresh() { browserVoice = pickVoice(); }
+  if (hasSynth) {
     refresh();
     try { window.speechSynthesis.addEventListener('voiceschanged', refresh); } catch (_) { /* noop */ }
   }
 
-  function speak(text) {
-    const clean = String(text == null ? '' : text).trim();
-    if (!supported || muted || !clean) return false;
+  function markSpeaking(on) {
+    const card = document.querySelector('.mascot-card');
+    if (card) card.classList[on ? 'add' : 'remove']('is-speaking');
+  }
+
+  function stopSpeech() {
+    if (!hasSynth) return;
+    try { window.speechSynthesis.cancel(); } catch (_) { /* noop */ }
+  }
+
+  function stopAudio() {
+    if (!audioEl) return;
+    audioEl.onplaying = null;
+    audioEl.onended = null;
+    audioEl.onerror = null;
+    try { audioEl.pause(); } catch (_) { /* noop */ }
     try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(clean.slice(0, 240));
+      if (typeof audioEl.removeAttribute === 'function') audioEl.removeAttribute('src');
+      if (typeof audioEl.load === 'function') audioEl.load();
+    } catch (_) { /* noop */ }
+  }
+
+  /** 지금 나오는 소리를 모두 끊는다(겹쳐 읽지 않게). */
+  function stop() {
+    token += 1;
+    stopAudio();
+    stopSpeech();
+    markSpeaking(false);
+  }
+
+  function speakBrowser(text) {
+    if (!hasSynth) return false;
+    try {
+      stopSpeech();
+      const utter = new SpeechSynthesisUtterance(String(text).slice(0, 240));
       utter.lang = 'ko-KR';
       utter.rate = 1.02;
       utter.pitch = 1.04;
-      if (!voice) refresh();
-      if (voice) utter.voice = voice;
-      const card = document.querySelector('.mascot-card');
-      const done = () => card && card.classList.remove('is-speaking');
-      utter.onstart = () => { if (card) card.classList.add('is-speaking'); };
-      utter.onend = done;
-      utter.onerror = done;
+      if (!browserVoice) refresh();
+      if (browserVoice) utter.voice = browserVoice;
+      utter.onstart = () => markSpeaking(true);
+      utter.onend = () => markSpeaking(false);
+      utter.onerror = () => markSpeaking(false);
       window.speechSynthesis.speak(utter);
       return true;
     } catch (_) {
       return false;
     }
+  }
+
+  function serverUrl(text) {
+    return `${CONFIG.apiBase}${CONFIG.endpoints.tts}?text=${encodeURIComponent(text.slice(0, MAX_CHARS))}`
+      + `&voice=${encodeURIComponent(voice)}`;
+  }
+
+  /** 서버 음성 재생. 실패하면(오류·거절·자동재생 차단) 브라우저 음성으로 넘어간다. */
+  function speakServer(text, mine) {
+    if (!audioEl) return speakBrowser(text);
+    let fellBack = false;
+    const fallback = () => {
+      if (fellBack || mine !== token) return;
+      fellBack = true;
+      stopAudio();
+      markSpeaking(false);
+      speakBrowser(text);
+    };
+    audioEl.onplaying = () => { if (mine === token) markSpeaking(true); };
+    audioEl.onended = () => { if (mine === token) markSpeaking(false); };
+    audioEl.onerror = fallback;
+    try {
+      audioEl.src = serverUrl(text);
+      const played = audioEl.play();
+      if (played && typeof played.catch === 'function') played.catch(fallback);
+      return true;
+    } catch (_) {
+      fallback();
+      return false;
+    }
+  }
+
+  function play(text) {
+    const clean = String(text == null ? '' : text).trim();
+    if (!clean) return false;
+    stop();
+    const mine = token;
+    if (voice === 'browser' || !audioEl) return speakBrowser(clean);
+    return speakServer(clean, mine);
+  }
+
+  function speak(text) {
+    if (muted) return false;
+    return play(text);
+  }
+
+  /** 설정의 ‘테스트’ — 음소거와 상관없이 지금 고른 목소리로 한 문장 읽어 준다. */
+  function preview() {
+    if (!supported) { toast('이 브라우저는 음성 읽기를 지원하지 않아요', 'warn'); return false; }
+    if (muted) setMuted(false);
+    const ok = play('안녕하세요. 이 목소리로 안내해 드릴게요.');
+    if (ok) toast(`${VOICE_LABELS[voice] || voice} 목소리로 읽어 볼게요`);
+    return ok;
   }
 
   function syncButton() {
@@ -4553,13 +4665,31 @@ const TTS = (() => {
     btn.title = muted ? '음성 안내 꺼짐 — 눌러서 켜기' : '음성 안내 켜짐 — 눌러서 끄기';
   }
 
+  /** 제어판의 목소리 선택 칸을 현재 값에 맞춘다. */
+  function syncSettings() {
+    const select = $('#tts-voice');
+    if (select) select.value = voice;
+    const hint = $('#tts-voice-state');
+    if (hint) {
+      hint.textContent = voice === 'browser'
+        ? '브라우저 기본 음성으로 읽어요. (서버 음성은 쓰지 않아요)'
+        : `${VOICE_LABELS[voice]} 신경망 음성으로 읽어요.`;
+    }
+    const test = $('#tts-test');
+    if (test) test.disabled = !supported;
+  }
+
+  function setVoice(next) {
+    voice = normalizeVoice(next);
+    try { localStorage.setItem('homehub.ttsVoice', voice); } catch (_) { /* noop */ }
+    syncSettings();
+    return voice;
+  }
+
   function setMuted(next) {
     muted = Boolean(next);
     try { localStorage.setItem('homehub.tts', muted ? 'off' : 'on'); } catch (_) { /* noop */ }
-    if (muted && supported) {
-      try { window.speechSynthesis.cancel(); } catch (_) { /* noop */ }
-      document.querySelector('.mascot-card')?.classList.remove('is-speaking');
-    }
+    if (muted) stop();
     syncButton();
   }
 
@@ -4569,18 +4699,40 @@ const TTS = (() => {
     toast(muted ? '음성 안내를 껐어요' : '음성 안내를 켰어요');
   }
 
-  /** iOS·iPadOS는 사용자 제스처 뒤에야 음성을 열어 줍니다. 첫 터치에서 미리 깨워 둡니다. */
+  /** iOS·iPadOS는 사용자 제스처 뒤에야 소리를 열어 줍니다. 첫 터치에서 미리 깨워 둡니다. */
   function unlock() {
-    if (!supported) return;
-    try {
-      const utter = new SpeechSynthesisUtterance(' ');
-      utter.volume = 0;
-      utter.lang = 'ko-KR';
-      window.speechSynthesis.speak(utter);
-    } catch (_) { /* noop */ }
+    if (hasSynth) {
+      try {
+        const utter = new SpeechSynthesisUtterance(' ');
+        utter.volume = 0;
+        utter.lang = 'ko-KR';
+        window.speechSynthesis.speak(utter);
+      } catch (_) { /* noop */ }
+    }
+    if (audioEl && !unlocked) {
+      unlocked = true;
+      try {
+        audioEl.src = SILENT_WAV;
+        const played = audioEl.play();
+        if (played && typeof played.catch === 'function') played.catch(() => { /* 다음 재생에서 다시 시도 */ });
+      } catch (_) { /* noop */ }
+    }
   }
 
-  return { supported, speak, toggle, syncButton, unlock, get muted() { return muted; } };
+  return {
+    supported,
+    speak,
+    play,
+    preview,
+    stop,
+    toggle,
+    syncButton,
+    syncSettings,
+    setVoice,
+    unlock,
+    get voice() { return voice; },
+    get muted() { return muted; },
+  };
 })();
 
 /** 말·글로 온 명령. 실기기 모드에서는 서버(/api/voice)가 파싱과 실행을 한 번에 맡습니다. */
@@ -4831,9 +4983,14 @@ function initVoice() {
   const mic = $('#mic-btn');
   const form = $('#voice-form');
   const input = $('#voice-input');
+  // 목소리 설정 칸은 마이크가 없어도 지금 값에 맞춰 두고 바로 쓸 수 있게 한다.
+  TTS.syncButton();
+  TTS.syncSettings();
+  $('#tts-voice')?.addEventListener('change', (event) => {
+    TTS.setVoice(event && event.target ? event.target.value : TTS.voice);
+  });
   if (!mic || !form || !input) return;
 
-  TTS.syncButton();
   renderVoiceChips();
   $('#tts-btn')?.addEventListener('click', () => TTS.toggle());
   document.addEventListener('pointerdown', () => TTS.unlock(), { once: true, passive: true });
@@ -5431,6 +5588,7 @@ async function boot() {
 window.HomeHub = {
   state,
   CONFIG,
+  TTS,
   runText,
   parseCommand,
   handleText,

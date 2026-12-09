@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="태경 홈허브">
 <meta name="description" content="거실 홈허브 — 대기 화면(디지털 액자·D-day·오늘 일정)과 육아 타이머·조명·TV·가전·차량 제어를 한 화면에서. 폰이나 태블릿에서 말로 부탁하세요.">
 <title>태경 홈허브 · HomeHub</title>
-<link rel="stylesheet" href="style.css?v=2026-12-10d">
+<link rel="stylesheet" href="style.css?v=2026-12-10e">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f7d6a'/%3E%3Cpath d='M8 17l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 8 25z' fill='%23fff'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -274,6 +274,27 @@
             <div class="timetree-actions">
               <button class="ghost-btn" id="timetree-sync" type="button" data-act="timetree:sync">지금 동기화</button>
               <button class="primary-btn" id="timetree-save" type="button" data-act="timetree:save">설정 저장</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="section tts-settings" id="tts-settings" aria-labelledby="sec-tts-title">
+          <div class="section-head">
+            <h2 id="sec-tts-title">음성 안내 목소리</h2>
+            <p class="section-sub" id="tts-voice-state">몬치치가 읽어 주는 목소리를 고릅니다.</p>
+          </div>
+
+          <div class="tts-card">
+            <label class="sheet-field" for="tts-voice">
+              <span>목소리</span>
+              <select id="tts-voice">
+                <option value="ko-KR-SunHiNeural">선희 · 여성 (밝고 자연스러운 기본)</option>
+                <option value="ko-KR-InJoonNeural">인준 · 남성 (차분)</option>
+                <option value="browser">브라우저 기본 음성</option>
+              </select>
+            </label>
+            <div class="tts-actions">
+              <button class="ghost-btn" id="tts-test" type="button" data-act="tts:test">테스트</button>
             </div>
           </div>
         </section>
