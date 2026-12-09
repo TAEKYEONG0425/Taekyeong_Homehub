@@ -328,6 +328,32 @@ test('음성 — 일정 추가가 아닌 말은 일정으로 알아듣지 않는
   }
 });
 
+test('일정 쓰기 — 보관 기간(180일)보다 오래된 타임트리 일정은 매 동기화마다 새로 세지 않는다', async (t) => {
+  const oldStart = Date.parse('2025-01-05T00:00:00Z');
+  const todayStart = Date.parse(`${TODAY}T00:00:00Z`);
+  const events = [
+    { id: 'old1', title: '작년 일정', all_day: true, start_at: oldStart, end_at: oldStart, deactivated_at: null },
+    { id: 'new1', title: '오늘 일정', all_day: true, start_at: todayStart, end_at: todayStart, deactivated_at: null },
+  ];
+  const fetchImpl = makeTimetreeFetch({ eventsByCalendar: { [LOVER]: events } });
+  const s = await startTestServer({ fetchImpl });
+  t.after(() => s.close());
+  await connectSession(s);
+
+  const first = await s.post('/api/timetree/sync');
+  assert.equal(first.status, 200);
+  assert.equal(first.body.counts.added, 1, '보관 기간 안의 일정만 셉니다.');
+  assert.equal(first.body.counts.total, 1);
+
+  const second = await s.post('/api/timetree/sync');
+  assert.equal(second.body.counts.added, 0, '두 번째 동기화는 새 일정이 없어야 합니다.');
+  assert.equal(second.body.counts.updated, 0);
+  assert.equal(second.body.counts.total, 1);
+
+  const day = await s.get(`/api/schedule?date=${TODAY}`);
+  assert.deepEqual(day.body.events.map((event) => event.title), ['오늘 일정']);
+});
+
 test('음성 파서 — 날짜 표현과 일정 이름을 갈라 낸다', () => {
   const nowMs = Date.parse(`${TODAY}T09:00:00+09:00`);
   const add = (n) => dayStamp(nowMs + n * 86_400_000, TZ);
