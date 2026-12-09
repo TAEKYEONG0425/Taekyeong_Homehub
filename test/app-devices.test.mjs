@@ -59,7 +59,8 @@ test('ThinQ 앱 기기 — 릴레이 명령이 링콩 v4.4.4 계약을 지킨다
     assert.equal(typeof plan.params.text, 'string');
     assert.ok(plan.params.text.length > 0);
     assert.ok(plan.params.text.length <= TEXT_LIMIT, `${device.id} 지시문이 ${TEXT_LIMIT}자를 넘습니다.`);
-    assert.ok(plan.params.text.startsWith('홈 화면에서'), '앱 여는 방법을 지시문에 적어야 합니다.');
+    assert.ok(plan.params.text.includes('홈 화면에서'), '앱 여는 방법을 지시문에 적어야 합니다.');
+    assert.ok(plan.params.text.includes('홈 버튼'), '링콩 앱이 떠 있으면 홈으로 나가야 합니다.');
     assert.match(plan.params.text, /LG ThinQ/);
     for (const name of device.names) {
       assert.ok(plan.params.text.includes(name), `${device.id} 지시문에 '${name}'이 없습니다.`);
