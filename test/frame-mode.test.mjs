@@ -481,3 +481,28 @@ test('몬치치 포즈 — 9장이 assets/poses에 있고 서버가 내보낸다
   const escape = await fetch(`${server.base}/assets/../lib/app.mjs`);
   assert.notEqual(escape.status, 200);
 });
+
+test('액자 사진 — 어떤 비율의 사진이든 액자 안에 잘리지 않고 다 보인다', () => {
+  const photoView = html.slice(html.indexOf('id="standby-photo"'), html.indexOf('<!-- ------------------------------------------------------------ 제어판 -->'));
+  // 사진 뒤에 같은 사진의 흐린 배경이 있어, 세로 사진을 가로 액자에 띄워도 양옆이 비지 않는다.
+  assert.ok(photoView.includes('id="frame-backdrop"'), '액자에 사진 배경(#frame-backdrop)이 없습니다.');
+  assert.ok(photoView.indexOf('id="frame-backdrop"') < photoView.indexOf('id="frame-photo"'), '사진 배경이 사진보다 뒤(먼저)에 있어야 합니다.');
+
+  // 사진은 액자에 absolute+inset:0 으로 딱 맞춘다.
+  //  - 액자 모드에서 .frame의 height가 auto라서(높이를 flex로 받는다) height:100%가 풀리지 않는다.
+  //    그대로 두면 세로 사진이 제 비율 높이(액자보다 몇 배 큼)로 커져 overflow: hidden에 위쪽만 남는다.
+  const at = css.indexOf('.frame-photo {');
+  assert.ok(at >= 0, 'style.css에 .frame-photo 규칙이 없습니다.');
+  const rule = css.slice(at, css.indexOf('}', at) + 1);
+  assert.match(rule, /position:\s*absolute/, '사진이 액자 안에서 absolute로 놓이지 않습니다.');
+  assert.match(rule, /inset:\s*0/, '사진이 액자에 inset:0으로 맞춰지지 않습니다.');
+  assert.match(rule, /object-fit:\s*contain/, '사진을 잘라내지 않고 다 보여 주려면 object-fit: contain이어야 합니다.');
+  assert.ok(!/object-fit:\s*cover/.test(rule), 'object-fit: cover는 세로 사진의 위·아래를 잘라 냅니다.');
+
+  // 사진 배경도 같은 자리를 채우고, 액자는 여전히 넘치는 부분을 자른다(둥근 모서리 유지).
+  assert.ok(css.includes('.frame-backdrop'), 'style.css에 .frame-backdrop 규칙이 없습니다.');
+  const frameAt = css.indexOf('.frame {');
+  const frameRule = css.slice(frameAt, css.indexOf('}', frameAt) + 1);
+  assert.match(frameRule, /overflow:\s*hidden/, '.frame이 넘치는 사진을 자르지 않습니다.');
+  assert.match(frameRule, /position:\s*relative/, '.frame이 사진의 기준(position: relative)이 아닙니다.');
+});

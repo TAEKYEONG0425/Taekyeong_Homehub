@@ -382,3 +382,50 @@ test('디지털 액자 — 사진 고르기는 여러 장을 받는다', () => {
   assert.ok(options.includes(12), `간격 선택지에 기본값 12초가 없습니다: ${options.join(', ')}`);
   assert.deepEqual(options, [10, 12, 15, 20, 30]);
 });
+
+test('디지털 액자 — 읽지 못한 사진은 건너 뛰고, 남는 자리는 같은 사진 배경으로 채운다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  const HH = sandbox.HomeHub;
+
+  HH.applyStandby({
+    dday: [],
+    schedule: { date: dayKey(0), events: [] },
+    photos: [
+      { id: 'p1', name: '가족사진', visible: true, src: '/api/photos/p1/file' },
+      { id: 'p2', name: '아기방', visible: true, src: '/api/photos/p2/file' },
+    ],
+    slideshow: { intervalSec: 10, count: 2 },
+  });
+
+  // 액자 뒤 배경도 같은 사진을 쓴다(세로 사진을 가로 액자에 띄울 때 양옆이 비지 않게).
+  const backdrop = byId.get('frame-backdrop');
+  assert.equal(backdrop.style.backgroundImage, 'url("/api/photos/p1/file")');
+  assert.equal(backdrop.classList.contains('is-on'), true);
+
+  // 파일이 지워졌거나 끊긴 업로드라 브라우저가 못 읽으면, 빈 칸 대신 다음 사진으로 넘어간다.
+  HH.framePhotoFailed('/api/photos/p1/file');
+  assert.equal(byId.get('frame-photo').getAttribute('src'), '/api/photos/p2/file');
+  assert.equal(backdrop.style.backgroundImage, 'url("/api/photos/p2/file")');
+  assert.equal(byId.get('frame-caption').textContent, '아기방');
+
+  // 남은 사진도 못 읽으면 그 사진을 그대로 둔다(빈 화면으로 돌지 않는다).
+  HH.framePhotoFailed('/api/photos/p2/file');
+  assert.equal(byId.get('frame-photo').getAttribute('src'), '/api/photos/p2/file');
+
+  // 다시 그려도 깨진 사진으로 돌아가지 않는다.
+  HH.applyStandby({ date: dayKey(0), photos: [
+    { id: 'p1', name: '가족사진', visible: true, src: '/api/photos/p1/file' },
+    { id: 'p2', name: '아기방', visible: true, src: '/api/photos/p2/file' },
+  ] });
+  assert.notEqual(byId.get('frame-photo').getAttribute('src'), '/api/photos/p1/file');
+});
+
+test('사진 올리기 — 화면에서 열 수 없는 HEIC는 무엇을 하면 되는지 알려 준다', async () => {
+  const { sandbox } = createHarness(html);
+  const HH = sandbox.HomeHub;
+  // 아이폰 HEIC: 브라우저가 열지 못해 그대로 보내면 서버가 415로 돌려보낸다.
+  // 그 전에 'JPG로 저장해서 올려 달라'고 알려 주고, 올린 척하지 않는다.
+  const uploaded = await HH.uploadPhotoFile({ name: 'IMG_0001.heic', type: 'image/heic', size: 4096 });
+  assert.equal(uploaded, null);
+  assert.equal(HH.state.photos.length, 0);
+});

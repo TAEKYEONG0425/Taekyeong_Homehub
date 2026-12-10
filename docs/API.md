@@ -634,8 +634,11 @@ LG ThinQ Connect 공식 API는 백색가전 10대만 내려줍니다. 사용자�
 - 예전 `data/frame/`에 있던 사진은 서버가 뜰 때 `data/frame-photos/`로 옮겨 이어서 씁니다(원본은 지우지 않음).
 - 사진이 여러 장이면 `slideshow.intervalSec`(기본 12초, 10~30초) 간격으로 부드럽게 넘어갑니다. 사진이 없으면 기본 액자(`assets/monchhichi.png`) 그대로입니다.
 - 매직 바이트로 JPG·PNG·WebP인지 확인하고(아니면 `415`), 기본 5MB(`HOMEHUB_PHOTO_MAX_KB`)를 넘으면 `413`, 최대 60장(`HOMEHUB_PHOTO_LIMIT`)을 넘으면 `400`입니다.
+- 업로드가 중간에 끊겨 **파일 끝이 없는 사진**은 저장하지 않습니다(`400 { code: "incomplete_image" }`). 저장되면 액자에 사진이 반쯤만 그려져 '로딩이 덜 된' 것처럼 보이기 때문입니다. JPEG는 마지막 `FFD9`, PNG는 `IEND`, WebP는 RIFF 길이로 확인합니다.
+- 저장할 때 사진 종류와 가로·세로를 함께 남깁니다(`width`·`height`). JPG·PNG·WebP 모두 읽습니다.
 - `visible: false`인 사진은 `GET /api/standby`의 `slideshow.count`에서 빠지고 화면 슬라이드쇼에도 나오지 않습니다.
-- 프론트엔드는 올리기 전에 긴 변 1600px·JPEG 품질 0.82로 줄여서 보냅니다(큰 태블릿 사진 대비).
+- 프론트엔드는 올리기 전에 긴 변 1600px·JPEG 품질 0.82로 줄여서 보냅니다(큰 태블릿 사진 대비). 화면에서 열지 못하는 사진(아이폰 HEIC 등)은 보내기 전에 'JPG로 저장해서 올려 달라'고 알려 줍니다.
+- 액자 화면은 사진을 **자르지 않고**(`object-fit: contain`) 액자 안에 다 보여 주고, 남는 자리는 같은 사진을 흐리게 깐 배경(`#frame-backdrop`)으로 채웁니다. 사진을 못 읽으면(지워졌거나 끊긴 파일) 그 사진을 건너뛰고 다음 사진을 보여 줍니다.
 
 ## 11. 타임트리(TimeTree) 일정 동기화
 

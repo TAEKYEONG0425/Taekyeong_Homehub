@@ -2643,10 +2643,71 @@ function currentPhoto() {
   return photos[index];
 }
 
+/**
+ * 이번에 읽지 못한 사진 주소 — 서버에서 파일이 지워졌거나 중간에 끊긴 사진은
+ * 액자에 빈 칸/깨진 그림으로 남기지 않고 다음 사진으로 넘어간다.
+ * 새로 올린 사진은 주소가 새로 생기므로 다시 시도된다.
+ */
+const brokenFrameSrcs = new Set();
+
+/** 깨진 사진을 빼고 다음에 보여 줄 사진 위치. 다 깨졌으면 지금 위치 그대로. */
+function nextUsablePhotoIndex(from, photos) {
+  const total = photos.length;
+  if (!total) return 0;
+  const start = Number(from) || 0;
+  for (let step = 1; step <= total; step += 1) {
+    const index = ((start + step) % total + total) % total;
+    if (!brokenFrameSrcs.has(String(photos[index] && photos[index].src || ''))) return index;
+  }
+  return ((start % total) + total) % total;
+}
+
+/** 다음 사진들을 미리 받아 둔다 — 넘길 때 빈 화면이나 반쯤 그려진 사진이 보이지 않게. */
+const preloadedFrameSrcs = new Set();
+function preloadFramePhotos(count = 2) {
+  if (typeof Image !== 'function') return;
+  const photos = framePhotos();
+  if (photos.length < 2) return;
+  const current = ((Number(state.frameIndex) || 0) % photos.length + photos.length) % photos.length;
+  for (let step = 1; step <= Math.min(count, photos.length - 1); step += 1) {
+    const photo = photos[(current + step) % photos.length];
+    const src = String(photo && photo.src || '');
+    if (!src || preloadedFrameSrcs.has(src) || brokenFrameSrcs.has(src)) continue;
+    preloadedFrameSrcs.add(src);
+    try {
+      const image = new Image();
+      image.src = src;
+    } catch (_) {
+      preloadedFrameSrcs.delete(src);
+    }
+  }
+}
+
+/** 액자 사진 한 장을 읽지 못했을 때(파일이 지워짐·끊긴 업로드) — 다음 사진으로 넘어간다. */
+function framePhotoFailed(src) {
+  const failed = String(src || ($('#frame-photo') && $('#frame-photo').getAttribute('src')) || '');
+  if (!failed) return undefined;
+  const first = !brokenFrameSrcs.has(failed);
+  brokenFrameSrcs.add(failed);
+  const photos = framePhotos();
+  if (photos.length > 1) {
+    state.frameIndex = nextUsablePhotoIndex(state.frameIndex, photos);
+  }
+  renderFrame();
+  if (first && photos.length > 1) toast('사진 한 장을 읽지 못해 건너뛰었어요. 그 사진은 다시 올려 주세요', 'warn');
+  return undefined;
+}
+
 function renderFrame() {
   const photos = framePhotos();
-  const photo = currentPhoto();
+  let photo = currentPhoto();
+  // 깨진 사진은 건너뛴다 — 사진이 한 장뿐이면 빈 액자 대신 그대로 둔다.
+  if (photo && photos.length > 1 && brokenFrameSrcs.has(String(photo.src || ''))) {
+    state.frameIndex = nextUsablePhotoIndex(state.frameIndex, photos);
+    photo = currentPhoto();
+  }
   const img = $('#frame-photo');
+  const backdrop = $('#frame-backdrop');
   const empty = $('#frame-empty');
   const caption = $('#frame-caption');
   const dots = $('#frame-dots');
@@ -2658,6 +2719,18 @@ function renderFrame() {
       img.alt = photo.name ? `${photo.name} 사진` : '디지털 액자 사진';
     } else {
       img.hidden = true;
+    }
+  }
+  // 남는 자리(세로 사진을 액자 모드에서 볼 때 양옆)를 같은 사진의 흐린 배경으로 채운다.
+  if (backdrop) {
+    const src = photo ? String(photo.src || '') : '';
+    if (src && backdrop.style) {
+      const wanted = `url("${src}")`;
+      if (backdrop.style.backgroundImage !== wanted) backdrop.style.backgroundImage = wanted;
+      if (backdrop.classList) backdrop.classList.add('is-on');
+    } else if (backdrop.style) {
+      backdrop.style.backgroundImage = 'none';
+      if (backdrop.classList) backdrop.classList.remove('is-on');
     }
   }
   if (empty) empty.hidden = Boolean(photo);
@@ -2672,6 +2745,8 @@ function renderFrame() {
   const next = $('#frame-next');
   if (prev) prev.hidden = photos.length < 2;
   if (next) next.hidden = photos.length < 2;
+  // 다음 사진을 미리 받아 두면 넘길 때 빈 화면 없이 바로 뜨다.
+  preloadFramePhotos();
 }
 
 /**
@@ -2743,7 +2818,7 @@ function renderFrameManage() {
     const visible = photo.visible !== false;
     return `
     <li class="frame-item" data-visible="${visible}">
-      <img class="frame-thumb" src="${esc(photo.src)}" alt="" loading="lazy">
+      <img class="frame-thumb" src="${esc(photo.src)}" alt="" loading="lazy" decoding="async">
       <span class="frame-item-name">${esc(photo.name || '사진')}</span>
       <button class="mini-btn" type="button" data-act="photo:visible" data-id="${esc(photo.id)}" data-visible="${visible}" aria-pressed="${visible}">${visible ? '보임' : '숨김'}</button>
       <button class="ghost-btn frame-delete" type="button" data-act="photo:delete" data-id="${esc(photo.id)}">삭제</button>
@@ -4591,7 +4666,8 @@ function shrinkPhoto(file) {
 
 async function uploadPhotoFile(file) {
   if (!file) return null;
-  const type = String(file.type || '');
+  const type = String(file.type || '').toLowerCase();
+  const name = String(file.name || '');
   if (type && !/^image\//.test(type)) {
     toast('사진 파일만 올릴 수 있어요', 'warn');
     return null;
@@ -4606,6 +4682,16 @@ async function uploadPhotoFile(file) {
     blob = await shrinkPhoto(file);
   } catch (_) {
     blob = file;
+  }
+
+  // 화면에서 열지 못한 사진(아이폰 HEIC 등)은 서버도 받지 못한다 — 무엇을 하면 되는지 알려 준다.
+  const outType = String(blob && blob.type || '').toLowerCase();
+  if (outType && !['image/jpeg', 'image/png', 'image/webp'].includes(outType)) {
+    const heic = /^image\/hei[cf]/.test(outType) || /^image\/hei[cf]/.test(type) || /\.(heic|heif)$/i.test(name);
+    toast(heic
+      ? '아이폰 HEIC 사진은 이 화면에서 열 수 없어요. 사진 앱에서 JPG로 저장(공유 → 사진 복사)한 뒤 올려 주세요'
+      : 'JPG · PNG · WebP 사진만 올릴 수 있어요', 'warn');
+    return null;
   }
 
   if (state.backend !== 'live') {
@@ -4707,6 +4793,8 @@ async function setPhotoVisible(id, visible) {
  */
 async function resumeSync() {
   const now = Date.now();
+  // 화면·네트워크가 돌아오면 못 읽었던 사진을 다시 시도한다(잠깐 끊겨서 실패한 경우).
+  brokenFrameSrcs.clear();
   updateStandbyClock(new Date(now));
   updateTimerTiles();
   syncAlertState(localAlerts(now));
@@ -5925,6 +6013,13 @@ function bindEvents() {
     if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
   });
 
+  // 사진을 못 읽었을 때(파일이 지워짐·끊긴 업로드) 빈 칸 대신 다음 사진으로 넘어간다.
+  $('#frame-photo')?.addEventListener('error', (event) => {
+    const target = event && event.target ? event.target : null;
+    const src = target && typeof target.getAttribute === 'function' ? target.getAttribute('src') : '';
+    framePhotoFailed(src);
+  });
+
   // 몬치치를 톡 치면 기본 포즈로 반응한다(5초 뒤 상황 포즈로 복귀).
   $('#mascot-card')?.addEventListener('click', () => mascotBoop());
 
@@ -6110,6 +6205,9 @@ window.HomeHub = {
   directCards,
   thinqHasDevices,
   framePhotos,
+  framePhotoFailed,
+  nextUsablePhotoIndex,
+  preloadFramePhotos,
   monchPoseFor,
   poseIdForHour,
   seoulClock,

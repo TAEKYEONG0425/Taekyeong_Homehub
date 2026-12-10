@@ -1784,13 +1784,43 @@ body.panel-standby .voicebar { display: none; }
 .frame-edit svg { width: 14px; height: 14px; flex: 0 0 auto; }
 .frame-edit[hidden] { display: none !important; }
 
+/*
+ * 액자 배경 — 사진이 액자 비율과 다를 때 남는 자리를 같은 사진을 흐리게 깔아 채운다.
+ * (사진을 cover로 잘라 채우지 않으면서도 액자가 비어 보이지 않는다)
+ */
+.frame-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  filter: blur(26px) saturate(1.05) brightness(.55);
+  transform: scale(1.08);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .45s ease;
+}
+.frame-backdrop.is-on { opacity: 1; }
+/*
+ * 액자 사진 — 액자(.frame) 안에 통째로 보인다.
+ * 1) position: absolute + inset: 0 으로 액자에 딱 맞춘다. 액자 높이가 flex로 정해지는
+ *    액자 모드에서는 .frame의 height가 auto라서 height: 100%가 풀리지 않고, 그러면
+ *    사진이 제 원래 비율 높이(세로 사진은 액자보다 몇 배 큰 높이)로 커져
+ *    overflow: hidden 에 위쪽만 잘려 보였다('사진이 안 보이고 밑에 조금만').
+ * 2) object-fit: cover 는 세로 사진의 위·아래를 잘라 낸다. 액자는 사진을 자르지 않고
+ *    다 보여 주는 자리라서 contain — 남는 자리는 액자 배경이 채운다.
+ */
 .frame-photo {
-  position: relative;
+  position: absolute;
+  inset: 0;
   z-index: 0;
   width: 100%;
   height: 100%;
   max-height: none;
-  object-fit: cover;
+  margin: auto;
+  object-fit: contain;
+  object-position: center;
   display: block;
   animation: frame-fade .8s ease;
 }
@@ -1875,6 +1905,7 @@ body.frame-photo .frame {
   max-height: none;
   border-radius: 0;
   box-shadow: none;
+  /* 사진이 액자보다 작게 들어와도(contain) 남는 자리가 사진처럼 보이도록 어두운 매트 */
   background: #221a12;
   cursor: pointer;
 }
