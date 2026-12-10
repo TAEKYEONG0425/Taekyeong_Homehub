@@ -250,7 +250,7 @@
 
 - `start` — 시작 또는 재개. 이미 돌고 있으면 `already: true`. 본문 `{ "backdateMinutes": 5 }`이면 5분 전부터 시작한 것으로 잡습니다.
 - `pause` — 일시정지. 흐른 시간은 `elapsedMs`에 남습니다.
-- `reset` — 리셋. 본문 `{ "record": true, "note": "...", "amountMl": 80 }`이면 지금까지의 시간을 기록으로 남기고 다음 예정 시각을 다시 잡습니다.
+- `reset` — 리셋. 본문 없이 부르면 **처음 상태**로 되돌립니다: `running=false`, `startedAt=null`, `elapsedMs=0`, `lastRecordedAt=null`(다음 예정·초과 알림도 함께 사라집니다). 남긴 `history`는 오늘 요약·타임라인이 쓰므로 지우지 않고, 응답의 `timer.undoable`로 되돌리기(`undo`)가 가능합니다. 본문 `{ "record": true, "note": "...", "amountMl": 80 }`이면 지금까지의 시간을 기록으로 남기고 다음 예정 시각을 새로 잡습니다(`clearedSchedule: false`).
 - `log` — 즉시 1회 기록. 본문은 모두 선택:
   - `note` (200자), `amountMl` (0 이상)
   - `mode`: `breast` | `formula` | `pumped`, `side`: `left` | `right`
@@ -265,7 +265,40 @@
 
 ### `GET /api/baby`
 
-지난 시간·깨시·오늘 합계만 따로 받습니다(부모 요약 객체).
+지난 시간·깨시·오늘 합계(부모 요약 객체)와 함께, 오늘 실행 기록의 축 데이터 `timeline`을 돌려줍니다. `/api/timers` 응답에도 같은 `timeline`이 실립니다.
+
+```json
+{
+  "timeline": {
+    "date": "2026-12-11",
+    "dayStartMs": 1796914800000,
+    "dayEndMs": 1797001200000,
+    "nowMs": 1796945400000,
+    "summary": "수유 3번 220ml · 수면 1시간 35분 · 기저귀 3번",
+    "empty": false,
+    "rows": [
+      {
+        "id": "feeding", "label": "수유·분유", "short": "수유", "icon": "🍼",
+        "count": 3, "totalMs": 0, "totalMl": 220, "breastCount": 1, "pee": 0, "poop": 0,
+        "detail": "3번 · 220ml · 모유 1",
+        "points": [{ "at": "2026-12-10T21:31:00.000Z", "ms": 1796938260000, "label": "06:31", "text": "수유 분유 120ml" }],
+        "spans": []
+      },
+      {
+        "id": "sleep", "label": "수면·낮잠", "short": "수면", "icon": "😴",
+        "count": 1, "totalMs": 5700000, "totalMl": 0, "detail": "1번 · 1시간 35분",
+        "points": [{ "at": "2026-12-10T16:52:00.000Z", "ms": 1796921520000, "label": "01:52", "text": "수면 1시간 35분" }],
+        "spans": [{ "startMs": 1796915820000, "endMs": 1796921520000, "ongoing": false, "text": "1시간 35분 · 00:17~01:52" }],
+        "lastMs": 1796921520000
+      }
+    ]
+  }
+}
+```
+
+- `rows[]`는 오늘 기록이 있는 항목만(수유·수면·기저귀·목욕·이유식 + 오늘 실행된 예약이 있으면 `routine`). 0~24시 축의 백분율 위치는 화면이 `dayStartMs`·`dayEndMs`로 계산합니다.
+- `points` — 순간 기록(점). `spans` — `durationMs`가 있는 기록(막대)과 돌아가는 타이머(`ongoing: true`, `endMs`=지금).
+- '오늘'은 홈허브 시간대 자정 기준이고, 리셋해도 이미 남긴 기록은 그래프에 그대로 남습니다.
 
 ### `GET /api/timers/alerts`
 

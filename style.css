@@ -23,6 +23,13 @@
   --danger-soft: #fdecea;
   --live: #2f9e6b;
 
+  /* 오늘의 실행 기록 — 항목별 색 */
+  --today-feeding: #2f7d6a;
+  --today-sleep: #5b7bd5;
+  --today-diaper: #c9843c;
+  --today-bath: #4a9dbd;
+  --today-solid: #8a6fc4;
+
   --radius: 24px;
   --radius-sm: 16px;
   --radius-xs: 12px;
@@ -886,7 +893,205 @@ body {
 .timer-btn:active { transform: scale(.96); }
 .timer-btn.is-primary { background: linear-gradient(150deg, #3a907a, var(--accent-ink)); border-color: var(--accent-ink); color: #fff; }
 .timer-tile[data-status="running"] .timer-btn.is-primary { background: #fff; border-color: var(--accent-line); color: var(--accent-ink); }
-.timer-btn.is-armed { background: var(--danger-soft); border-color: #f3cdca; color: #93332e; }
+
+/* ------------------------------------------------- 오늘의 실행 기록 (타임라인) */
+
+.baby-daylog { margin-top: 20px; }
+.baby-daylog-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 2px 10px;
+}
+.baby-daylog-head h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: -.02em;
+}
+.baby-daylog-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #fff;
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.baby-daylog-head p {
+  margin: 0 0 0 auto;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.daylog-card {
+  padding: 14px 16px 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  box-shadow: var(--shadow);
+}
+
+/* 축·행은 같은 3열 격자 — 왼쪽 항목, 가운데 24시간 트랙, 오른쪽 요약 */
+.daylog-axis,
+.daylog-row {
+  display: grid;
+  grid-template-columns: 66px minmax(0, 1fr) 126px;
+  align-items: center;
+  gap: 12px;
+}
+.daylog-axis { margin-bottom: 3px; }
+.daylog-axis-ticks {
+  display: flex;
+  justify-content: space-between;
+  /* 첫·마지막 눈금의 중심을 트랙 양 끝에 정확히 맞춘다(글자 폭의 절반만큼 바깥으로). */
+  margin: 0 -7px;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.daylog-axis-ticks span { width: 14px; text-align: center; }
+
+.daylog-rows { display: flex; flex-direction: column; gap: 5px; }
+.daylog-row { padding: 2px 0; }
+.daylog-row-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.daylog-icon { font-size: 14px; line-height: 1; flex: none; }
+.daylog-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.daylog-track {
+  position: relative;
+  height: 22px;
+  border-radius: 8px;
+  background: #f6f8fa;
+  border: 1px solid #eef1f5;
+  overflow: hidden;
+}
+.daylog-grid {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(to right, #e6ebf1 0 1px, transparent 1px 100%);
+  background-size: calc(100% / 24) 100%;
+  pointer-events: none;
+}
+.daylog-bar {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  min-width: 3px;
+  border-radius: 5px;
+  background: var(--row, var(--accent));
+  opacity: .88;
+}
+.daylog-bar.is-ongoing {
+  opacity: 1;
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, .45) 0 3px, transparent 3px 7px);
+}
+.daylog-dot {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border-radius: 50%;
+  background: var(--row, var(--accent));
+  box-shadow: 0 0 0 2px var(--card);
+}
+.daylog-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--danger);
+  opacity: .5;
+  pointer-events: none;
+}
+.daylog-row-meta {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.daylog-empty {
+  margin: 8px 2px 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.daylog-table {
+  width: 100%;
+  margin-top: 12px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+.daylog-table th,
+.daylog-table td {
+  padding: 8px 6px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  text-align: right;
+  vertical-align: middle;
+}
+.daylog-table thead th {
+  border-top: 0;
+  padding: 2px 6px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: .01em;
+}
+.daylog-table thead th:nth-child(1) { width: 32%; text-align: left; }
+.daylog-table thead th:nth-child(2) { width: 17%; }
+.daylog-table thead th:nth-child(3) { width: 29%; }
+.daylog-table thead th:nth-child(4) { width: 22%; }
+.daylog-table tbody th {
+  text-align: left;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.daylog-table-icon { margin-right: 5px; }
+.daylog-table td { color: var(--ink-2); }
+.daylog-table-last { color: var(--muted); }
+.daylog-table-empty { text-align: center !important; color: var(--muted); }
+
+/* 리셋 직후 '방금 취소'를 눈에 띄게 */
+.baby-summary-actions .mini-btn.is-fresh {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+  animation: undo-pulse 1.2s ease-in-out 3;
+}
+@keyframes undo-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(47, 125, 106, 0); }
+  50% { box-shadow: 0 0 0 4px rgba(47, 125, 106, .16); }
+}
+
+body.night .daylog-card { background: var(--card); }
+body.night .daylog-track { background: #10171c; border-color: #233038; }
+body.night .daylog-grid { background-image: repeating-linear-gradient(to right, #26343c 0 1px, transparent 1px 100%); }
+body.night .daylog-dot { box-shadow: 0 0 0 2px #141b20; }
+body.night .baby-daylog-badge { background: #1a232a; }
 
 /* ------------------------------------------------------- 기록 시트(모달) */
 
@@ -1131,6 +1336,8 @@ body.sheet-open { overflow: hidden; }
 @media (max-width: 900px) {
   .timer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .baby-hint { display: none; }
+  .daylog-axis,
+  .daylog-row { grid-template-columns: 56px minmax(0, 1fr) 92px; gap: 10px; }
 }
 
 @media (max-width: 1000px) {
@@ -1226,6 +1433,27 @@ body.sheet-open { overflow: hidden; }
   .sheet-backdrop { padding: 0; }
   .sheet { width: 100%; border-radius: 22px 22px 0 0; max-height: 88dvh; }
   .toast-stack { bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+}
+
+@media (max-width: 620px) {
+  .baby-daylog-head p { margin-left: 0; flex: 1 1 100%; }
+  /* 폰 폭: 오른쪽 요약은 아래 표가 대신하므로 트랙만 꽉 채운다. */
+  .daylog-axis,
+  .daylog-row { grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+  /* 폰에서는 6시간 눈금만(0·6·12·18·24) — 남은 다섯 칸이 정확히 6시간 간격이다. */
+  .daylog-axis-ticks span:nth-child(even),
+  .daylog-row-meta { display: none; }
+  .daylog-axis-ticks { font-size: 9.5px; margin: 0 -6px; }
+  .daylog-axis-ticks span { width: 12px; }
+  .daylog-icon { font-size: 12px; }
+  .daylog-row-head { gap: 4px; }
+  .daylog-label { font-size: 11.5px; }
+  .daylog-table thead th:nth-child(4),
+  .daylog-table td:nth-child(4) { display: none; }
+  .daylog-table thead th:nth-child(1) { width: 38%; }
+  .daylog-table thead th:nth-child(2) { width: 22%; }
+  .daylog-table thead th:nth-child(3) { width: 40%; }
+  .daylog-card { padding: 12px 12px 10px; }
 }
 
 @media (max-width: 480px) {

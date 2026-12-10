@@ -1347,7 +1347,7 @@ async function handleAction(act, el) {
     case 'timer:start': return timerAction(el.dataset.timer, 'start');
     case 'timer:pause': return timerAction(el.dataset.timer, 'pause');
     case 'timer:log': return logTimerNow(el.dataset.timer);
-    case 'timer:reset': return armTimerReset(el);
+    case 'timer:reset': return resetTimerNow(el);
     case 'timer:undo': return undoTimerNow(el && el.dataset ? el.dataset.timer : 'all');
     case 'timer:backdate': return backdateTimer(el.dataset.timer, Number(el.dataset.minutes));
     case 'night:toggle': return toggleNightMode();
@@ -1525,8 +1525,12 @@ function timerView(t, now = Date.now()) {
       const parts = dueParts(due);
       main = parts.main;
       unit = parts.unit;
+    } else {
+      // 리셋된 타이머 — 다음 예정이 없으니 경과 시간 0:00을 그대로 보여 준다.
+      main = '00:00';
+      unit = '경과';
     }
-    sub = `마지막 ${lastText}${t.nextDueAt ? ` · ${fmtClock(t.nextDueAt)} 예정` : ''}`;
+    sub = `마지막 ${lastText}${t.nextDueAt ? ` · ${fmtClock(t.nextDueAt)} 예정` : ' · 리셋됨'}`;
   }
 
   const interval = Math.max(1, Number(t.intervalMinutes) || 0) * MINUTE_MS;
@@ -1542,8 +1546,6 @@ function timerView(t, now = Date.now()) {
     pct: clampedPct,
   };
 }
-
-let resetArmed = { id: null, until: 0 };
 
 function timerTile(def) {
   const interval = state.timers[def.id] ? state.timers[def.id].intervalMinutes : def.intervalMinutes;
@@ -1625,12 +1627,10 @@ function updateTimerTiles() {
 
     const reset = document.getElementById(`timer-${def.id}-reset`);
     if (reset) {
-      const armed = resetArmed.id === def.id && resetArmed.until > now;
-      reset.textContent = armed ? '리셋?' : '리셋';
-      reset.classList.toggle('is-armed', armed);
-      reset.setAttribute('aria-label', armed ? `${def.label} 타이머 리셋 확인` : `${def.label} 타이머 리셋`);
+      reset.textContent = '리셋';
+      const dirty = Boolean(t.running) || Number(t.elapsedMs) > 0;
+      reset.setAttribute('aria-label', `${def.label} 타이머 리셋${dirty ? ' — 지금까지 시간을 지우고 0:00으로' : ''}`);
     }
-
     const backdate = document.getElementById(`timer-${def.id}-backdate`);
     if (backdate) backdate.hidden = !t.running;
   }
@@ -1749,6 +1749,8 @@ function applyTimers(payload) {
       nextDueAt: typeof item.nextDueAt === 'string' ? item.nextDueAt : null,
       undoable: Boolean(item.undoable),
       history: Array.isArray(item.history) ? item.history.slice(-10) : cur.history,
+      // 데모 모드의 리셋 되돌리기 스냅샷(서버 스냅샷에는 없는 값).
+      resetUndo: item.resetUndo ?? null,
     };
   }
 
@@ -1833,6 +1835,7 @@ function demoTimerAction(id, action, payload = {}) {
     }
     t.running = true;
     t.startedAt = at;
+    t.resetUndo = null;
     history.push({ kind: 'start', at, durationMs: null, note: null, amountMl: null });
     const base = t.lastRecordedAt ? Date.parse(t.lastRecordedAt) : now;
     t.nextDueAt = new Date(base + interval).toISOString();
@@ -1841,6 +1844,7 @@ function demoTimerAction(id, action, payload = {}) {
     t.elapsedMs = elapsed;
     t.running = false;
     t.startedAt = null;
+    t.resetUndo = null;
     history.push({ kind: 'pause', at, durationMs: elapsed, note: null, amountMl: null });
     message = `${t.label} 타이머를 잠깐 멈췄어요.`;
   } else if (action === 'log') {
@@ -1855,6 +1859,7 @@ function demoTimerAction(id, action, payload = {}) {
     t.lastRecordedAt = loggedIso;
     t.nextDueAt = new Date(loggedAt + interval).toISOString();
     t.undoable = true;
+    t.resetUndo = null;
     history.push({
       kind: 'log',
       at: loggedIso,
@@ -1870,6 +1875,18 @@ function demoTimerAction(id, action, payload = {}) {
     const diaperText = payload.diaper === 'pee' ? ' 소변' : payload.diaper === 'poop' ? ' 대변' : payload.diaper === 'both' ? ' 소변·대변' : '';
     message = `${t.label}${amountText || modeText}${diaperText} 기록을 남겼어요.${back ? ` (${back}분 전)` : ''}`;
   } else if (action === 'reset') {
+    // 되돌리기용 — 데모에는 서버 undo가 없으므로 리셋 직전 상태를 타이머에 남긴다.
+    t.resetUndo = {
+      ms: now,
+      prev: {
+        running: Boolean(t.running),
+        startedAt: t.startedAt || null,
+        elapsedMs: Math.max(0, Number(t.elapsedMs) || 0),
+        lastRecordedAt: t.lastRecordedAt || null,
+        nextDueAt: t.nextDueAt || null,
+      },
+      history: history.slice(),
+    };
     t.running = false;
     t.startedAt = null;
     t.elapsedMs = 0;
@@ -1877,9 +1894,12 @@ function demoTimerAction(id, action, payload = {}) {
       t.lastRecordedAt = at;
       t.nextDueAt = new Date(now + interval).toISOString();
     } else {
-      t.nextDueAt = t.lastRecordedAt ? new Date(Date.parse(t.lastRecordedAt) + interval).toISOString() : null;
+      // 실제 서버와 같은 규칙 — 기록 시각까지 지워야 초과·예정 알림이 되살아나지 않는다.
+      t.lastRecordedAt = null;
+      t.nextDueAt = null;
     }
-    message = `${t.label} 타이머를 리셋했어요.`;
+    t.undoable = true;
+    message = `${t.label} 타이머를 ${payload.record ? '기록하고 ' : ''}리셋했어요.`;
   } else {
     return null;
   }
@@ -1892,24 +1912,32 @@ function demoTimerAction(id, action, payload = {}) {
   return { ok: true, message };
 }
 
-function armTimerReset(el) {
+/**
+ * 리셋 — 이제 한 번만 누르면 바로 0:00으로 돌아간다.
+ * 예전에는 '리셋?' 확인을 위해 3.5초 안에 두 번 눌러야 해서, 한 번 누른 대표님은
+ * 리셋이 안 된 것으로 느꼈다(버튼 문구만 잠깐 바뀌고 타이머는 그대로).
+ * 실수로 눌렀을 때는 부모 요약의 `방금 취소`(서버 undo)로 그대로 되돌릴 수 있다.
+ */
+function resetTimerNow(el) {
   const id = el && el.dataset ? el.dataset.timer : null;
   if (!id) return undefined;
-  const now = Date.now();
-  if (resetArmed.id === id && resetArmed.until > now) {
-    resetArmed = { id: null, until: 0 };
-    return timerAction(id, 'reset', { record: false });
-  }
-  resetArmed = { id, until: now + 3500 };
-  updateTimerTiles();
-  toast('한 번 더 누르면 타이머를 리셋해요');
-  setTimeout(() => {
-    if (resetArmed.until <= Date.now()) {
-      resetArmed = { id: null, until: 0 };
-      updateTimerTiles();
-    }
-  }, 3600);
-  return undefined;
+  const t = state.timers[id];
+  const wasDirty = Boolean(t && (t.running || Number(t.elapsedMs) > 0));
+  const result = timerAction(id, 'reset', { record: false });
+  if (wasDirty) flagUndo();
+  return result;
+}
+
+/** 방금 리셋을 되돌릴 수 있다는 것을 버튼으로 보여 준다(6초). */
+let undoFlagTimer = null;
+function flagUndo() {
+  const btn = $('#baby-undo');
+  if (!btn || !btn.classList) return;
+  btn.classList.add('is-fresh');
+  btn.disabled = false;
+  btn.setAttribute('aria-disabled', 'false');
+  clearTimeout(undoFlagTimer);
+  undoFlagTimer = setTimeout(() => btn.classList.remove('is-fresh'), 6000);
 }
 
 let logTargetId = null;
@@ -2168,8 +2196,7 @@ function localBabyStats(now = Date.now()) {
 
 function renderBabySummary(now = Date.now()) {
   const b = localBabyStats(now);
-  state.baby = b;
-  const awake = $('#baby-awake');
+  state.baby = b;  const awake = $('#baby-awake');
   if (awake) awake.textContent = b.awake.text;
   const lastFeed = $('#baby-last-feeding');
   if (lastFeed) lastFeed.textContent = b.lastFeeding.at ? `마지막 수유 ${b.lastFeeding.text}` : '마지막 수유 기록 없어요';
@@ -2194,6 +2221,184 @@ function renderBabySummary(now = Date.now()) {
     undo.disabled = !any;
     undo.setAttribute('aria-disabled', String(!any));
   }
+
+  renderTodayTimeline(now);
+}
+
+/* ------------------------------------------------- 오늘의 실행 기록(타임라인) */
+
+/** '00:00' 형식의 시각 — 기록·눈금에 쓴다. */
+function hhmm(ms) {
+  const d = new Date(ms);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** 길이를 '1시간 30분'으로. */
+function durText(ms) {
+  const total = Math.floor(Math.max(0, Number(ms) || 0) / MINUTE_MS);
+  if (total <= 0) return '';
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h && m) return `${h}시간 ${m}분`;
+  if (h) return `${h}시간`;
+  return `${m}분`;
+}
+
+/**
+ * 오늘의 실행 기록 — 서버(lib/today-timeline.mjs)와 같은 모양·같은 규칙.
+ * 화면 기록(state.timers)만으로 그리므로 데모 모드에서도 그대로 보인다.
+ * 수면·목욕처럼 durationMs가 있는 기록은 막대, 나머지는 점으로 찍는다.
+ */
+function localTodayTimeline(now = Date.now()) {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const dayStartMs = start.getTime();
+  const dayEndMs = dayStartMs + 24 * 60 * MINUTE_MS;
+  const rows = [];
+
+  for (const def of TIMER_DEFS) {
+    const t = state.timers[def.id];
+    const history = Array.isArray(t && t.history) ? t.history : [];
+    const points = [];
+    const spans = [];
+    let totalMs = 0;
+    let totalMl = 0;
+    let breast = 0;
+    let pee = 0;
+    let poop = 0;
+
+    for (const entry of history) {
+      if (!entry || (entry.kind !== 'log' && entry.kind !== 'record') || typeof entry.at !== 'string') continue;
+      const ms = Date.parse(entry.at);
+      if (!Number.isFinite(ms) || ms < dayStartMs || ms >= dayEndMs) continue;
+      const durationMs = Number.isFinite(Number(entry.durationMs)) ? Math.max(0, Number(entry.durationMs)) : 0;
+      // entryShortText는 앞에 시각이 붙으므로 점 설명에는 내용만 쓴다.
+      const text = entryShortText(entry).replace(/^\d{1,2}:\d{2}\s*·?\s*/, '').trim() || def.short;
+      points.push({ ms, label: hhmm(ms), text });
+      if (durationMs > 0) {
+        totalMs += durationMs;
+        spans.push({
+          startMs: Math.max(dayStartMs, ms - durationMs),
+          endMs: Math.min(ms, dayEndMs),
+          ongoing: false,
+          text: `${durText(durationMs)} · ${hhmm(ms - durationMs)}~${hhmm(ms)}`,
+        });
+      }
+      if (entry.amountMl != null && Number.isFinite(Number(entry.amountMl))) totalMl += Number(entry.amountMl);
+      if (entry.mode === 'breast') breast += 1;
+      if (entry.diaper === 'pee' || entry.diaper === 'both') pee += 1;
+      if (entry.diaper === 'poop' || entry.diaper === 'both') poop += 1;
+    }
+
+    if (t && t.running && typeof t.startedAt === 'string') {
+      const startedMs = Date.parse(t.startedAt);
+      if (Number.isFinite(startedMs) && startedMs >= dayStartMs && startedMs < dayEndMs) {
+        spans.push({
+          startMs: startedMs,
+          endMs: Math.min(now, dayEndMs),
+          ongoing: true,
+          text: `${durText(now - startedMs) || '방금'}째 진행 중`,
+        });
+      }
+    }
+
+    if (!points.length && !spans.length) continue;
+    const count = points.length;
+    const parts = [];
+    if (count) parts.push(`${count}번`);
+    if (totalMl) parts.push(`${totalMl}ml`);
+    if (totalMs) parts.push(durText(totalMs));
+    if (def.id === 'feeding' && breast) parts.push(`모유 ${breast}`);
+    if (def.id === 'diaper' && count) parts.push(`소변 ${pee} · 대변 ${poop}`);
+    if (!parts.length && spans.length) parts.push('진행 중');
+    rows.push({
+      id: def.id,
+      label: def.label,
+      short: def.short,
+      icon: def.icon,
+      count,
+      totalMs,
+      totalMl,
+      detail: parts.join(' · '),
+      points,
+      spans,
+      lastMs: points.length ? points[points.length - 1].ms : null,
+    });
+  }
+
+  const count = rows.reduce((sum, row) => sum + row.count, 0);
+  return { dayStartMs, dayEndMs, nowMs: now, rows, count, empty: rows.length === 0 };
+}
+
+function pctOf(ms, start, end) {
+  const span = Math.max(1, end - start);
+  return clamp(((ms - start) / span) * 100, 0, 100);
+}
+
+function todayRowHtml(row, tl) {
+  const bars = row.spans.map((s) => {
+    const left = pctOf(s.startMs, tl.dayStartMs, tl.dayEndMs);
+    const width = Math.max(0.6, pctOf(s.endMs, tl.dayStartMs, tl.dayEndMs) - left);
+    return `<span class="daylog-bar${s.ongoing ? ' is-ongoing' : ''}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%" title="${esc(s.text)}"></span>`;
+  }).join('');
+  const dots = row.points.map((p) => {
+    const left = pctOf(p.ms, tl.dayStartMs, tl.dayEndMs);
+    return `<span class="daylog-dot" style="left:${left.toFixed(2)}%" title="${esc(p.label)} · ${esc(p.text)}"></span>`;
+  }).join('');
+  const nowPct = pctOf(tl.nowMs, tl.dayStartMs, tl.dayEndMs);
+  return `
+    <div class="daylog-row" data-id="${row.id}" style="--row: var(--today-${row.id}, var(--accent))">
+      <div class="daylog-row-head">
+        <span class="daylog-icon" aria-hidden="true">${row.icon}</span>
+        <span class="daylog-label">${esc(row.short)}</span>
+      </div>
+      <div class="daylog-track" role="img"
+           aria-label="${esc(row.label)} 오늘 ${esc(row.detail || `기록 ${row.count}건`)}">
+        <span class="daylog-grid" aria-hidden="true"></span>
+        ${bars}
+        ${dots}
+        <span class="daylog-now" style="left:${nowPct.toFixed(2)}%" aria-hidden="true"></span>
+      </div>
+      <div class="daylog-row-meta" title="${esc(row.detail || `${row.count}번`)}">${esc(row.detail || `${row.count}번`)}</div>
+    </div>`;
+}
+
+function renderTodayTimeline(now = Date.now()) {
+  const wrap = $('#daylog-rows');
+  if (!wrap) return null;
+  const tl = localTodayTimeline(now);
+  state.timeline = tl;
+
+  const badge = $('#baby-daylog-count');
+  if (badge) badge.textContent = `${tl.count}건`;
+
+  const sub = $('#baby-daylog-sub');
+  if (sub) {
+    if (tl.empty) sub.textContent = '오늘 기록이 아직 없어요';
+    else {
+      const parts = tl.rows.map((row) => `${row.short} ${row.count ? `${row.count}번` : durText(row.totalMs)}`);
+      sub.textContent = `오늘 ${parts.join(' · ')}`;
+    }
+  }
+
+  const empty = $('#daylog-empty');
+  if (empty) empty.hidden = !tl.empty;
+
+  wrap.innerHTML = tl.rows.map((row) => todayRowHtml(row, tl)).join('');
+
+  const tbody = $('#daylog-table-body');
+  if (tbody) {
+    tbody.innerHTML = tl.empty
+      ? '<tr><td colspan="4" class="daylog-table-empty">오늘 기록 없음</td></tr>'
+      : tl.rows.map((row) => `
+        <tr>
+          <th scope="row"><span class="daylog-table-icon" aria-hidden="true">${row.icon}</span>${esc(row.short)}</th>
+          <td>${row.count ? `${row.count}번` : '—'}</td>
+          <td>${esc(row.detail.replace(/^\d+번 ?·? ?/, '') || '—') || '—'}</td>
+          <td class="daylog-table-last">${row.lastMs ? hhmm(row.lastMs) : '—'}</td>
+        </tr>`).join('');
+  }
+  return tl;
 }
 
 const NIGHT_KEY = 'homehub.nightOverride';
@@ -2263,6 +2468,29 @@ async function undoTimerNow(id = 'all') {
 }
 
 function demoUndoTimer(id = 'all') {
+  // 방금 누른 리셋이 있으면 그것부터 되돌린다(서버 undo와 같은 순서).
+  const resetTarget = (id === 'all' ? timerList() : [state.timers[id]])
+    .filter((t) => t && t.resetUndo)
+    .sort((a, b) => (b.resetUndo.ms || 0) - (a.resetUndo.ms || 0))[0];
+  if (resetTarget) {
+    const t = resetTarget;
+    const snap = t.resetUndo;
+    t.running = Boolean(snap.prev.running);
+    t.startedAt = snap.prev.startedAt;
+    t.elapsedMs = Math.max(0, Number(snap.prev.elapsedMs) || 0);
+    t.lastRecordedAt = snap.prev.lastRecordedAt;
+    t.nextDueAt = snap.prev.nextDueAt;
+    if (Array.isArray(snap.history)) t.history = snap.history.slice(-10);
+    t.resetUndo = null;
+    t.undoable = false;
+    const message = `${t.label} 리셋을 되돌렸어요. (데모)`;
+    applyTimers({ timers: timerList() });
+    setBubble('done', message, 4800);
+    TTS.speak(message);
+    toast(message);
+    return { ok: true, message };
+  }
+
   const candidates = (id === 'all' ? timerList() : [state.timers[id]]).filter(Boolean)
     .map((t) => {
       const history = Array.isArray(t.history) ? t.history : [];
@@ -6161,6 +6389,8 @@ window.HomeHub = {
   applyBaby: renderBabySummary,
   localBabyStats,
   renderBabySummary,
+  localTodayTimeline,
+  renderTodayTimeline,
   nightModeOn,
   applyNightMode,
   toggleNightMode,
