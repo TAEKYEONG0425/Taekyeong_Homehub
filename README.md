@@ -142,6 +142,7 @@ lib/schedule-write.mjs     홈허브 일정 → 타임트리 종일 일정 쓰�
 lib/timetree.mjs           타임트리(TimeTree) 동기화 — 웹 세션·ICS 파싱·자동 주기·종일 일정 생성
 lib/photos.mjs             디지털 액자 사진 저장·검증(data/frame-photos/, 0600)
 lib/voice-parser.mjs       한국어 음성·자연어 파서
+lib/ai-chat.mjs            하이브리드 AI 대화 — 못 알아들은 자유 질문만 Gemini/OpenAI(키는 서버에만)
 lib/relay.mjs              링콩 릴레이 큐 + NORR 방
 lib/thinq-app.mjs          ThinQ 앱 전용 기기(TV·조명·난방·환기·가스밸브) — 릴레이 명령·지시문·안전
 lib/office.mjs             NORR 방 읽기/쓰기 (없으면 홈허브 활동 기록)
@@ -172,6 +173,7 @@ docs/API.md                프론트 계약 + 확장 규격
 - **링콩 pending 표시** — 차량·에이전트 명령이 큐에 들어가면 카드가 바로 되돌아가지 않고 `링콩 대기 중`으로 유지되며, `/api/status`와 오피스 알림으로 결과를 감지해 확정 상태로 바꿉니다.
 - **육아 타이머** — 수유·수면·기저귀·목욕·이유식. 시작·일시정지·리셋·기록, `nextDueAt`과 임박/도착/초과 알림, `data/state.json` 영속화. (`/api/timers`, `/api/timers/:id/start|pause|reset|log`, `/api/timers/alerts`)
 - **음성 명령** — `POST /api/voice { text }` 한 번으로 파싱+실행, 몬치치 TTS용 `speech` 반환. 웹 브라우저 Web Speech(`ko-KR`)와 링콩 「금콩아」가 같은 규격을 씁니다.
+- **하이브리드 AI 대화(Gemini · OpenAI 폴백)** — 정해진 명령(가전·타이머·일정·예약·모드)은 기존 파서·실행기가 그대로 처리해 **외부 AI 호출 0회(0원)**. 파서가 못 알아들은 자유 질문(`"오늘 비 오는데 아기랑 뭐 할까?"`)만 `HOMEHUB_GEMINI_API_KEY`(또는 `GEMINI_API_KEY`)·`HOMEHUB_OPENAI_API_KEY`(또는 `OPENAI_API_KEY`)가 있을 때 Gemini(`gemini-2.5-flash`)/OpenAI(`gpt-4o-mini`)에 묻고, 대구 날씨·오늘 일정 제목·켜진 가전·육아 타이머 요약을 곁들여 **1~3문장 한국어 답**을 `speech`로 돌려줍니다(`usedAi: true`). AI의 답은 말일 뿐이라 어떤 기기도 실행하지 않으며(가스밸브·차량 등 위험 동작 금지), 키 미설정·429·5xx·8초 초과면 기존 "못 알아들었어요" 안내로 매끄럽게 폴백합니다. 키는 응답·로그에 나가지 않고 `/api/config`·`/api/status`는 `{ configured, provider, model }`만 알립니다. (`lib/ai-chat.mjs`)
 - **링콩 릴레이** — 홈브레인·이마주·노크타운·현대차 명령을 큐에 넣고, NORR 방(`@링콩 [HOMEHUB_CMD] …`) 또는 `/api/relay/pending`·`/api/relay/result`로 주고받습니다.
 - **ThinQ 앱 기기 릴레이** — 공식 API에 없는 TV·조명·난방·환기·가스밸브는 `route: "thinqapp"`으로 큐에 넣고, 폰의 링콩(v4.4.4)이 `params.text` 지시문대로 LG ThinQ 앱을 열어 그 기기 이름을 누릅니다. HA를 연결하지 않았을 때 `ha`의 조명·TV도 이 길로 갑니다. 가스밸브 열기는 서버가 400으로 막습니다.
 - **몬치치** — `/api/mascot`과 `monchhichi-responses.json`(타이머 알림 대사 포함).
@@ -195,9 +197,13 @@ WOL_MAC=AA:BB:CC:DD:EE:FF node server.mjs
 WEATHER_LAT=35.887 WEATHER_LON=128.626 WEATHER_CACHE_TTL_MINUTES=20 node server.mjs
 # 통신 없이 값을 직접 지정하려면(수동 지정이면 외부 호출 안 함)
 WEATHER_TEMP=3 WEATHER_COND=맑음 WEATHER_ICON=clear WEATHER_DUST=보통 node server.mjs
+# 하이브리드 AI 대화 — 파서가 못 알아들은 자유 질문만 (정해진 명령은 호출 0회)
+# GEMINI_API_KEY=... (또는 HOMEHUB_GEMINI_API_KEY) · OPENAI_API_KEY=... (또는 HOMEHUB_OPENAI_API_KEY)
+# HOMEHUB_AI_PROVIDER=auto 셋 다 기본 — gemini | openai로 고정할 수도 있음
+# HOMEHUB_GEMINI_MODEL=gemini-2.5-flash HOMEHUB_OPENAI_MODEL=gpt-4o-mini HOMEHUB_AI_TIMEOUT_MS=8000
 ```
 
-전체 목록은 [`docs/API.md`](docs/API.md) 10절 참고. 비밀값은 `.env`(커밋 금지)나 실행 환경에만 둡니다.
+전체 목록은 [`docs/API.md`](docs/API.md) 14절 참고. 비밀값은 `.env`(커밋 금지)나 실행 환경에만 둡니다.
 
 ### 테스트
 
@@ -205,7 +211,7 @@ WEATHER_TEMP=3 WEATHER_COND=맑음 WEATHER_ICON=clear WEATHER_DUST=보통 node s
 node --test test/*.test.mjs
 ```
 
-상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진·액자 모드)·타임트리 연동(SSRF 방어·캘린더 정리·양방향 쓰기 포함)·프론트 검사 **200개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인하고, 프론트는 가짜 DOM 하네스로 `app.js`를 실제로 실행합니다.
+상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진·액자 모드)·타임트리 연동(SSRF 방어·캘린더 정리·양방향 쓰기 포함)·프론트 검사 **292개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인하고, 프론트는 가짜 DOM 하네스로 `app.js`를 실제로 실행합니다.
 
 ## 타임트리 일정 연동 (오라클 1회 설정)
 

@@ -42,6 +42,7 @@
   "weather": {
     "place": "대구", "temp": 3, "cond": "맑음", "icon": "clear", "dust": "보통"
   },
+  "ai": { "configured": true, "provider": "gemini", "model": "gemini-2.5-flash" },
   "office": {
     "messages": [
       { "text": "현관 센서 배터리 교체 필요", "time": "22:10" }
@@ -56,6 +57,7 @@
 - `weather.icon`: `clear` | `partly` | `cloudy` | `rain` | `snow` (없으면 `cond` 한글 문구로 추론)
 - `office.messages`는 문자열 배열도 허용합니다.
 - `devices.app`·`appDevices`는 ThinQ 앱에만 있는 기기(TV·조명·난방·환기·가스밸브)의 **마지막 확인된** 상태입니다. 링콩이 결과를 보내기 전에는 바뀌지 않습니다.
+- `ai`는 하이브리드 AI 대화 설정 상태입니다. **키 값은 절대 나가지 않고** `configured`(키가 있는지) · `provider`(`gemini` \| `openai` \| `null`) · `model`만 담깁니다. `/api/config`의 `ai`도 같은 모양입니다.
 
 ## 2. `POST /api/command`
 
@@ -77,6 +79,8 @@
 ```
 
 `devices`(또는 `state`)를 돌려주면 화면이 그 값으로 보정됩니다.
+
+- 정해진 명령의 응답에는 `usedAi: false`가 늘 붙습니다 — 외부 AI를 부르지 않았다는 표시입니다.
 
 ### route 별 요청
 
@@ -341,6 +345,56 @@
 | 내일 병원 일정 추가해줘 / 모레 회의 일정 등록 / 12월 25일 성탄절 일정 넣어줘 | `schedule` add (타임트리에 종일 일정) |
 
 - 일정은 `일정`·`스케줄`·`캘린더`·`달력` 같은 말과 `추가`·`등록`·`넣어`·`잡아` 같은 동사를 **둘 다** 말했을 때만 받습니다(`"오늘 일정 알려줘"`·`"일정 지워줘"`는 일정 추가가 아닙니다). 날짜는 `오늘·내일·모레·글피·N일 뒤·M월 D일·D일·(다음 주) X요일`을 알아듣고, `"오후 3시"` 같은 시각은 일정 이름에서 빼고 **종일**로 넣습니다.
+
+### 자유 질문 — 하이브리드 AI 대화(Gemini · OpenAI 폴백)
+
+정해진 명령(가전 제어, 남은 시간·온도 조회, 일정 추가, 육아 타이머, 시간 예약, 모드 전환)은 위 표대로 **파서·실행기가 그대로 처리하고 외부 AI를 부르지 않습니다(호출 0회, 0원)**. 파서가 알아듣지 못한 자유 질문·복합 문장만 서버가 Gemini 또는 OpenAI에 묻습니다.
+
+```json
+{ "text": "오늘 비 오는데 아기랑 뭐 할까?" }
+```
+
+```json
+{
+  "ok": true,
+  "handled": true,
+  "usedAi": true,
+  "ai": { "provider": "gemini", "model": "gemini-2.5-flash" },
+  "text": "오늘 비 오는데 아기랑 뭐 할까?",
+  "intents": ["ai.chat"],
+  "commands": [],
+  "results": [],
+  "speech": "비 오는 날엔 아기랑 거실에서 그림책을 보는 게 어때요? 창밖 빗소리도 들려 줘요.",
+  "devices": { ... }, "timers": [ ... ], "timerAlerts": [ ... ], "mascot": { ... }
+}
+```
+
+- 모델에는 **안전한 요약만** 함께 보냅니다: 지금 시각, 대구 현재 날씨(기온·하늘·최저/최고·미세먼지), 오늘 일정 제목(최대 8개), 켜져 있는 가전 이름, 육아 타이머 경과(최대 4개). 기기 토큰·API 키·전화번호·저장된 사진은 보내지 않습니다.
+- 답은 몬치치 말투의 **한국어 1~3문장, TTS용 한 줄, 최대 240자**로 다듬어 `speech`에 담습니다(줄바꿈·마크다운·이모지 제거).
+- **AI의 답은 말일 뿐입니다.** 응답에 명령이 섞여도 `commands`는 늘 비어 있고 아무 기기도 움직이지 않습니다. 가스밸브·차량·도어락 같은 위험 동작은 어떤 경우에도 자동 실행하지 않습니다.
+- 키가 없거나 실패하면 기존 안내로 폴백합니다: `{ "ok": false, "handled": false, "usedAi": false, "aiCode": "ai_timeout", "speech": "무슨 말인지 못 알아들었어요…" }` — 화면은 이 `speech`를 읽고 데모 모드로 내려가지 않습니다.
+
+| 환경변수 | 기본 | 설명 |
+| --- | --- | --- |
+| `HOMEHUB_AI_PROVIDER` | `auto` | `auto`는 설정된 키로 자동 선택(Gemini 먼저, 없으면 OpenAI). `gemini`·`openai`로 고정할 수 있고, 고정한 키가 없으면 다른 쪽으로 넘어가지 않고 `configured: false`입니다. |
+| `HOMEHUB_GEMINI_API_KEY` / `GEMINI_API_KEY` | – | Gemini 키. `HOMEHUB_` 쪽이 우선 |
+| `HOMEHUB_OPENAI_API_KEY` / `OPENAI_API_KEY` | – | OpenAI 키. `HOMEHUB_` 쪽이 우선 |
+| `HOMEHUB_GEMINI_MODEL` | `gemini-2.5-flash` | Gemini 모델(`thinkingBudget: 0`으로 8초 안에 답하게) |
+| `HOMEHUB_OPENAI_MODEL` | `gpt-4o-mini` | OpenAI 모델 |
+| `HOMEHUB_AI_TIMEOUT_MS` | `8000` | 한 질문의 제한 시간(200ms~20초) |
+| `HOMEHUB_AI_CHAT` | `1` | `0`이면 키가 있어도 AI 대화를 쓰지 않음 |
+
+| `aiCode` | 뜻 |
+| --- | --- |
+| `ai_not_configured` | 키가 없거나 `HOMEHUB_AI_CHAT=0` — 호출 자체를 하지 않음 |
+| `ai_timeout` | 제한 시간(기본 8초) 초과 |
+| `ai_rate_limited` | `429` — 잠시 뒤 다시 |
+| `ai_unavailable` | `5xx`·네트워크 오류·fetch 불가 |
+| `ai_rejected` | `401`·`403`·`400` — 키·모델 설정 확인 필요 |
+| `ai_bad_response` / `ai_empty` | 응답을 읽지 못함 / 빈 답 |
+
+- Gemini는 `x-goog-api-key` 헤더로, OpenAI는 `Authorization: Bearer` 헤더로 키를 보냅니다(주소 창·쿼리에 키를 넣지 않음). 키는 응답·로그·에러 문구에 나가지 않고, 모델이 답에 키를 섞어 보내면 `••••`로 지웁니다. `GET /api/config`·`/api/status`의 `ai`는 `{ configured, provider, model }` 세 값뿐입니다.
+- 검증: `test/ai-chat.test.mjs` — 정해진 명령 AI 0회, 자유 질문만 호출, 키 미설정·429·5xx·타임아웃·네트워크 오류 폴백, 위험 답변 미실행, 키 미노출, Gemini/OpenAI 선택.
 
 ### `GET /api/tts?text=…&voice=…` · `POST /api/tts` — 읽어 주는 목소리(MP3)
 
@@ -867,6 +921,12 @@ curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
 | `HOMEHUB_TTS_RATE_PER_MINUTE` | `60` | 한 클라이언트 분당 요청 상한(0이면 제한 없음) |
 | `HOMEHUB_TTS_ENDPOINT` | Edge 읽기 API | 테스트·자체 프록시용 주소 재정의 |
 | `HOMEHUB_TTS_GEC_VERSION` | `2-143.0.3650.75` | Edge 토큰 형식·클라이언트 버전. 앞의 `2-`가 Sec-MS-GEC v2를 뜻한다(2026-10부터 v2만 허용, `1-`이면 403) |
+| `HOMEHUB_AI_CHAT` | `1` | `0`이면 자유 질문 AI 대화를 끔(`/api/voice`는 기존 안내로) |
+| `HOMEHUB_AI_PROVIDER` | `auto` | `auto` \| `gemini` \| `openai` — 하이브리드 AI 대화 프로바이더 |
+| `HOMEHUB_GEMINI_API_KEY` / `GEMINI_API_KEY` | – | Gemini 키(서버에만). 있으면 자유 질문을 Gemini로 |
+| `HOMEHUB_OPENAI_API_KEY` / `OPENAI_API_KEY` | – | OpenAI 키(서버에만). Gemini 키가 없으면 자유 질문을 OpenAI로 |
+| `HOMEHUB_GEMINI_MODEL` / `HOMEHUB_OPENAI_MODEL` | `gemini-2.5-flash` / `gpt-4o-mini` | AI 모델 이름 |
+| `HOMEHUB_AI_TIMEOUT_MS` | `8000` | 자유 질문 한 건의 제한 시간(200~20000ms) |
 
 ## 15. 테스트
 
@@ -874,4 +934,4 @@ curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
 node --test test/*.test.mjs
 ```
 
-`test/`에는 상태·명령·타이머·음성·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·시간 예약(루틴)·TTS·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API·Edge TTS는 가짜 서버(목업 fetch·가짜 WebSocket 서버)로 검증합니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
+`test/`에는 상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·시간 예약(루틴)·TTS·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API·Edge TTS·AI 대화는 가짜 서버(목업 fetch·가짜 WebSocket 서버)로 검증합니다 — 테스트는 실제 Gemini/OpenAI에 붙지 않습니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
