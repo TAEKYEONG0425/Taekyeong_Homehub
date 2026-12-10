@@ -1341,6 +1341,7 @@ async function handleAction(act, el) {
     case 'frame:prev': return stepFrame(-1);
     case 'frame:next': return stepFrame(1);
     case 'frame:open-control': return setPanel('control');
+    case 'frame:edit': return openFrameEditor();
     case 'frame:view': return openFrameView();
     case 'photo:visible': return setPhotoVisible(el.dataset.id, el.dataset.visible !== 'true');
     case 'photo:delete': return removePhoto(el.dataset.id);
@@ -2800,6 +2801,26 @@ function openFrameView() {
   state.standbyTab = 'photo';
   setPanel('standby');
   setStandbyTab('photo');
+  return undefined;
+}
+
+/**
+ * 액자 화면 왼쪽 위의 '사진 수정' — 제어판의 액자 사진 섹션으로 데려간다.
+ * 사진 올리기·보임/숨김·삭제·넘기는 간격이 모두 그 섹션에 있어서, 액자를 보다가
+ * 한 번 눌러 바로 사진을 더하거나 뺄 수 있다. 버튼은 사진 전체를 덮은
+ * .frame-open(z-index: 1)보다 위(z-index: 3)에 있고 형제라서 사진 터치와 겹치지 않는다.
+ */
+function openFrameEditor() {
+  setPanel('control');
+  const section = $('#frame-control');
+  if (!section) return undefined;
+  if (typeof section.scrollIntoView === 'function') {
+    section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  // 바로 사진을 올릴 수 있게 '사진 올리기'에 초점을 준다
+  // (preventScroll — 초점 이동이 부드러운 스크롤을 끊지 않게).
+  const target = $('#frame-add') || section;
+  if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
   return undefined;
 }
 

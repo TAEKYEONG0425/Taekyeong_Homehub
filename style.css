@@ -1749,6 +1749,40 @@ body.panel-standby .voicebar { display: none; }
 }
 .frame-open:focus-visible { outline: 3px solid rgba(255, 255, 255, .8); outline-offset: -6px; }
 
+/* 사진 왼쪽 위의 작은 '사진 수정' — 사진을 가리지 않게 반투명 알약으로 두고,
+   사진이 없을 때(#frame-empty)에도 구석에 조용히 놓인다. */
+.frame-edit {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  /* 사진 전체를 덮은 .frame-open(z-index: 1)보다 위 — 사진 터치 대신 이 버튼이 잡힌다 */
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 6px 11px 6px 9px;
+  background: rgba(20, 24, 28, .42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #fff;
+  font-family: inherit;
+  font-size: clamp(11px, .95vw, 13px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: .86;
+  transition: background .18s ease, opacity .18s ease;
+}
+.frame-edit:hover, .frame-edit:focus-visible { opacity: 1; background: rgba(20, 24, 28, .6); }
+.frame-edit:focus-visible { outline: 2px solid rgba(255, 255, 255, .85); outline-offset: 2px; }
+.frame-edit svg { width: 14px; height: 14px; flex: 0 0 auto; }
+.frame-edit[hidden] { display: none !important; }
+
 .frame-photo {
   position: relative;
   z-index: 0;

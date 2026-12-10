@@ -105,6 +105,68 @@ test('사진 액자 모드 — 사진이 화면을 다 쓰고 관리 버튼은 �
   }
 });
 
+test('사진 액자 모드 — 왼쪽 위 “사진 수정” 버튼이 사진을 가리지 않고 #frame-open보다 위에 있다', () => {
+  const photoView = html.slice(html.indexOf('id="standby-photo"'), html.indexOf('<!-- ------------------------------------------------------------ 제어판 -->'));
+  const editAt = photoView.indexOf('id="frame-edit-btn"');
+  assert.ok(editAt > photoView.indexOf('id="frame"'), '#frame-edit-btn이 #frame 안에 없습니다.');
+  assert.ok(editAt < photoView.indexOf('id="frame-footer"'), '#frame-edit-btn이 사진(#frame) 밖에 있습니다.');
+  assert.ok(/id="frame-edit-btn"[^>]*data-act="frame:edit"/.test(photoView), '#frame-edit-btn이 data-act="frame:edit"로 연결되지 않았습니다.');
+  assert.ok(photoView.includes('사진 수정'), '버튼 글자 “사진 수정”이 없습니다.');
+
+  // 스타일 — 왼쪽 위·작은 반투명 알약·흰 글씨, 그리고 사진을 덮은 #frame-open(z-index: 1)보다 위.
+  const cssAt = css.indexOf('.frame-edit {');
+  assert.ok(cssAt >= 0, 'style.css에 .frame-edit 규칙이 없습니다.');
+  const editCss = css.slice(cssAt, css.indexOf('}', cssAt) + 1);
+  const openAt = css.indexOf('.frame-open {');
+  const openCss = css.slice(openAt, css.indexOf('}', openAt) + 1);
+  assert.match(openCss, /z-index:\s*1/, '#frame-open의 z-index가 1이 아니게 바뀌었습니다.');
+  for (const [pattern, why] of [
+    [/top:\s*14px/, '왼쪽 위(top:14px)에 있지 않습니다.'],
+    [/left:\s*14px/, '왼쪽 위(left:14px)에 있지 않습니다.'],
+    [/z-index:\s*3/, 'z-index: 3이 아니라 #frame-open과 겹칩니다.'],
+    [/position:\s*absolute/, '사진 위에 겹쳐 놓이지 않습니다.'],
+    [/rgba\(20, 24, 28, \.42\)/, '반투명 배경(rgba(20, 24, 28, .42))이 아닙니다.'],
+    [/backdrop-filter:\s*blur\(8px\)/, 'backdrop-filter: blur(8px)가 없습니다.'],
+    [/color:\s*#fff/, '흰 글씨가 아닙니다.'],
+    [/border-radius:\s*999px/, '알약 모양이 아닙니다.'],
+  ]) {
+    assert.match(editCss, pattern, why);
+  }
+  // 접근성 — 터치 영역이 작아도 무엇을 하는지 읽을 수 있어야 한다.
+  const editTag = photoView.slice(editAt, photoView.indexOf('>', editAt) + 1);
+  assert.match(editTag, /aria-label="[^"]+"/, '버튼에 aria-label이 없습니다.');
+});
+
+test('사진 액자 모드 — “사진 수정”을 누르면 제어판의 액자 사진으로 부드럽게 이동한다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const HH = sandbox.HomeHub;
+
+  // 액자를 보던 중에 누르는 버튼이다.
+  HH.setPanel('standby');
+  HH.setStandbyTab('photo');
+
+  const scrolled = [];
+  byId.get('frame-control').scrollIntoView = (options) => scrolled.push(options);
+  let focused = 0;
+  byId.get('frame-add').focus = () => { focused += 1; };
+
+  await HH.handleAction('frame:edit', byId.get('frame-edit-btn'));
+
+  assert.equal(HH.panel, 'control', '제어판으로 전환되지 않았습니다.');
+  assert.equal(byId.get('control').hidden, false, '#control이 보이지 않습니다.');
+  assert.equal(byId.get('standby').hidden, true, '#standby가 그대로 남아 있습니다.');
+  assert.equal(scrolled.length, 1, '#frame-control로 스크롤하지 않았습니다.');
+  assert.equal(scrolled[0].behavior, 'smooth', '부드러운 스크롤이 아닙니다.');
+  assert.equal(scrolled[0].block, 'start', '섹션 처음으로 맞추지 않았습니다.');
+  assert.equal(focused, 1, '사진 올리기 버튼에 초점을 주지 않았습니다.');
+
+  // 스크롤 위치가 없는 환경(가짜 DOM·구형 브라우저)에서도 터지지 않는다.
+  delete byId.get('frame-control').scrollIntoView;
+  await HH.handleAction('frame:edit', byId.get('frame-edit-btn'));
+  assert.equal(HH.panel, 'control');
+});
+
 test('사진 액자 모드 — 터치 전파 가드가 살아 있다(제어판으로 튀지 않게)', () => {
   // 파일 input의 click()이 #standby-left까지 올라가 제어판을 열던 문제
   assert.ok(appjs.includes("$('#frame-file')?.addEventListener('click'"), '파일 input click 전파 차단이 없습니다.');
@@ -114,7 +176,7 @@ test('사진 액자 모드 — 터치 전파 가드가 살아 있다(제어판�
   assert.match(guardBody, /closest\('\.frame-footer'\)/, '하단 바 가드가 없습니다.');
   assert.match(guardBody, /state\.standbyTab === 'photo'/, '사진 모드 빈 곳 가드가 없습니다.');
   // 모드 전환·이전/다음은 data-act로 처리되어 handleAction에서 끝난다(제어판으로 가지 않는다).
-  for (const act of ['standby:tab', 'frame:prev', 'frame:next', 'frame:add']) {
+  for (const act of ['standby:tab', 'frame:prev', 'frame:next', 'frame:add', 'frame:edit']) {
     assert.ok(appjs.includes(`case '${act}':`), `handleAction에 '${act}' 분기가 없습니다.`);
   }
 });
