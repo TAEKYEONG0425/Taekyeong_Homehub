@@ -5303,6 +5303,9 @@ const TTS = (() => {
   /** 연속 말하기에서 앞 재생을 끊었는지 구분하려고 매번 올린다. */
   let token = 0;
   let unlocked = false;
+  /** 지금 실제로 소리를 내고 있는지 — 상시 호출이 내 목소리를 다시 듣지 않게 알린다. */
+  let speakingActive = false;
+  const speakingListeners = new Set();
 
   function normalizeVoice(value) {
     const name = String(value == null ? '' : value).trim();
@@ -5327,6 +5330,12 @@ const TTS = (() => {
   function markSpeaking(on) {
     const card = document.querySelector('.mascot-card');
     if (card) card.classList[on ? 'add' : 'remove']('is-speaking');
+    // play()가 앞 소리를 끊을 때 오는 false는 알리지 않는다(실제 발화가 시작되기 전).
+    if (on === speakingActive) return;
+    speakingActive = on;
+    for (const fn of speakingListeners) {
+      try { fn(on); } catch (_) { /* 구독자 오류는 음성 안내를 막지 않는다 */ }
+    }
   }
 
   function stopSpeech() {
@@ -5491,6 +5500,13 @@ const TTS = (() => {
     }
   }
 
+  /** 발화 시작/끝을 구독한다(상시 호출의 에코 방지). 해지 함수를 돌려준다. */
+  function onSpeaking(fn) {
+    if (typeof fn !== 'function') return () => {};
+    speakingListeners.add(fn);
+    return () => speakingListeners.delete(fn);
+  }
+
   return {
     supported,
     speak,
@@ -5498,6 +5514,7 @@ const TTS = (() => {
     preview,
     stop,
     toggle,
+    onSpeaking,
     syncButton,
     syncSettings,
     setVoice,
@@ -5866,6 +5883,8 @@ function initVoice() {
       if ($('#bubble') && $('#bubble').dataset.state === 'listening') setBubble('idle');
       const box = $('#voice-live');
       if (box && !box.hidden && /듣고 있어요/.test($('#voice-live-text')?.textContent || '')) hideVoiceLive(1200);
+      // 직접 누른 듣기가 끝났으니 "금콩아" 상시 호출로 돌아간다.
+      Wake.resume('manual');
     };
 
     mic.addEventListener('click', () => {
@@ -5874,10 +5893,13 @@ function initVoice() {
         stopListening();
         return;
       }
+      // 마이크를 직접 누르면 상시 호출은 잠깐 쉬고, 이 듣기가 끝나면 다시 켜진다.
+      Wake.pause('manual');
       try {
         input.value = '';
         recognition.start();
       } catch (_) {
+        Wake.resume('manual');
         toast('음성 인식을 시작하지 못했어요. 잠시 후 다시 시도해 주세요', 'warn');
       }
     });
@@ -5904,6 +5926,509 @@ function stopListening() {
       /* noop */
     }
   }
+}
+
+/* ------------------------------------------------ "금콩아" 상시 호출 */
+
+/**
+ * 상시 듣기 엔진 — "금콩아"라고 부르면 "네, 말씀하세요"로 답하고, 이어지는 말을
+ * 명령(또는 AI 대화)으로 바로 넘긴다. 호출어와 명령을 한 번에 말해도 된다.
+ *
+ * 브라우저 정책 때문에 다음을 지킨다.
+ *  - 첫 터치(pointerdown) 전에는 마이크를 켜지 않는다(iOS·iPadOS Safari는 제스처가 필요).
+ *  - 홈허브가 말하는 동안(TTS)에는 내 목소리를 다시 듣지 않도록 인식을 잠깐 끊는다.
+ *  - 수동 마이크 버튼을 누르면 잠깐 멈추고, 그 듣기가 끝나면 다시 켠다.
+ *  - 권한 거부·미지원은 스스로 되살리지 않고 안내만 남긴다(무한 재시작 금지).
+ *  - 화면을 벗어나면 멈추고, 돌아오면 다시 켠다.
+ *
+ * 호출어 판별은 lib/wake.mjs(window.HomehubWake)가 맡는다 — 단위 테스트하는 그 규칙 그대로.
+ */
+const Wake = (() => {
+  const core = (typeof window !== 'undefined' && window.HomehubWake) || null;
+  const Rec = typeof window !== 'undefined'
+    ? (window.SpeechRecognition || window.webkitSpeechRecognition)
+    : null;
+  const STORE_KEY = 'homehub.wake';
+  const ANSWER = (core && core.WAKE_ANSWER) || '네, 말씀하세요.';
+  const TIMEOUT_MS = (core && core.WAKE_TIMEOUT_MS) || 11000;
+  const RESTART_MS = 700;
+  const MAX_RESTART_MS = 15000;
+  /** TTS가 끝났다는 신호를 못 받아도 이 시간이 지나면 다시 듣는다. */
+  const TTS_GUARD_MS = 20000;
+
+  const LABELS = {
+    off: '금콩아 꺼짐',
+    starting: '금콩아 켜는 중…',
+    idle: '금콩아 대기',
+    awake: '듣는 중…',
+    paused: '잠깐 멈춤',
+    blocked: '마이크 권한 필요',
+    unsupported: '음성 인식 없음',
+  };
+
+  const HINTS = {
+    off: '켜 두면 "금콩아"라고 부를 때 "네, 말씀하세요" 하고 이어서 명령을 듣습니다.',
+    starting: '마이크를 준비하고 있어요. 첫 화면을 한 번 터치하면 바로 들을 수 있어요.',
+    idle: '"금콩아"라고 부르면 대답하고, 이어서 말하는 명령을 바로 실행해요.',
+    awake: '듣고 있어요. 하고 싶은 말을 이어서 해 주세요.',
+    paused: '음성 안내를 읽거나 직접 마이크를 쓰는 동안 잠깐 멈춰 있어요.',
+    blocked: '마이크 권한이 막혀 있어요. 브라우저 주소창의 마이크를 허용한 뒤 다시 켜 주세요.',
+    unsupported: '이 브라우저는 음성 인식을 지원하지 않아요. 아래 빠른 명령이나 글로 입력해 주세요.',
+  };
+
+  let rec = null;
+  let on = readStoredOn();
+  let wakeState = 'off';
+  let running = false;
+  let starting = false;
+  let blocked = false;
+  let awaiting = false;
+  let sessionText = '';
+  let handledAt = 0;
+  let backoff = RESTART_MS;
+  let restartTimer = null;
+  let awaitTimer = null;
+  let guardTimer = null;
+  let pendingAfterSpeech = null;
+  let touched = false;
+  let visible = true;
+  const pauseReasons = new Set();
+  let lastCommand = '';
+
+  function supported() {
+    return Boolean(Rec && core);
+  }
+
+  function readStoredOn() {
+    try {
+      return window.localStorage.getItem(STORE_KEY) !== 'off';
+    } catch (_) {
+      return true; // 저장소가 없어도 기본은 켜 두려고 시도한다.
+    }
+  }
+
+  function store(next) {
+    try { window.localStorage.setItem(STORE_KEY, next ? 'on' : 'off'); } catch (_) { /* noop */ }
+  }
+
+  function el(id) {
+    return document.getElementById ? document.getElementById(id) : null;
+  }
+
+  function render() {
+    const badge = el('wake-badge');
+    const badgeText = el('wake-badge-text');
+    const toggle = el('wake-toggle');
+    const hint = el('wake-state');
+    const live = Boolean(on && !blocked);
+    if (badge) {
+      badge.hidden = !supported();
+      badge.dataset.state = wakeState;
+      badge.setAttribute('aria-pressed', String(live));
+      if (badgeText) badgeText.textContent = LABELS[wakeState] || LABELS.off;
+      badge.setAttribute('aria-label', `${LABELS[wakeState] || LABELS.off} — 눌러서 "금콩아" 상시 호출을 켜고 끕니다`);
+    }
+    if (toggle) {
+      toggle.setAttribute('aria-checked', String(live));
+      toggle.dataset.state = wakeState;
+    }
+    if (hint) hint.textContent = HINTS[wakeState] || HINTS.off;
+  }
+
+  function setState(next) {
+    if (wakeState === next) return;
+    wakeState = next;
+    render();
+  }
+
+  function clearRestart() {
+    if (!restartTimer) return;
+    clearTimeout(restartTimer);
+    restartTimer = null;
+  }
+
+  function clearAwaitTimer() {
+    if (!awaitTimer) return;
+    clearTimeout(awaitTimer);
+    awaitTimer = null;
+  }
+
+  function clearGuard() {
+    if (!guardTimer) return;
+    clearTimeout(guardTimer);
+    guardTimer = null;
+  }
+
+  /** 끝나면 잠시 뒤 다시 켠다. 실패가 거듭되면 간격을 늘려 브라우저를 괴롭히지 않는다. */
+  function armRestart(delay) {
+    if (!on || blocked || pauseReasons.size || restartTimer) return;
+    if (!visible) return; // 화면을 벗어나 있으면 돌아올 때 한 번에 켠다.
+    const wait = Math.max(250, Math.min(MAX_RESTART_MS, Number(delay) || backoff));
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      start();
+    }, wait);
+    backoff = Math.min(MAX_RESTART_MS, Math.max(RESTART_MS, wait * 2));
+  }
+
+  function start() {
+    if (!on || !rec || running || starting || blocked || pauseReasons.size) return;
+    if (!visible) return;
+    clearRestart();
+    starting = true;
+    sessionText = '';
+    try {
+      rec.start();
+    } catch (_) {
+      starting = false;
+      armRestart();
+    }
+  }
+
+  function abort() {
+    if (!rec) return;
+    const was = running || starting;
+    running = false;
+    starting = false;
+    sessionText = '';
+    if (!was) return;
+    try { rec.abort(); } catch (_) { /* noop */ }
+  }
+
+  function onStart() {
+    starting = false;
+    running = true;
+    backoff = RESTART_MS;
+    setState(awaiting ? 'awake' : 'idle');
+  }
+
+  function onEnd() {
+    running = false;
+    starting = false;
+    if (!on || blocked || pauseReasons.size) return;
+    setState(awaiting ? 'awake' : 'idle');
+    armRestart(awaiting ? 300 : RESTART_MS);
+  }
+
+  function onError(event) {
+    const code = (event && event.error) || 'unknown';
+    starting = false;
+    running = false;
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      // 권한은 스스로 풀 수 없다 — 켜 두었다고 계속 재시작하지 않는다.
+      blocked = true;
+      on = false;
+      store(false);
+      clearRestart();
+      setState('blocked');
+      setBubble('error', '마이크 권한이 필요해요. 브라우저 주소창의 마이크를 허용한 뒤 설정에서 다시 켜 주세요.');
+      toast('마이크 권한을 허용한 뒤 "금콩아" 상시 호출을 다시 켜 주세요', 'warn');
+      return;
+    }
+    if (code === 'audio-capture') {
+      blocked = true;
+      on = false;
+      store(false);
+      clearRestart();
+      setState('blocked');
+      toast('마이크를 찾지 못했어요. 기기 마이크를 확인한 뒤 다시 켜 주세요', 'warn');
+      return;
+    }
+    if (code === 'aborted') {
+      if (on && !blocked && !pauseReasons.size) armRestart(awaiting ? 200 : 400);
+      return;
+    }
+    if (code === 'no-speech') {
+      armRestart(awaiting ? 200 : 900);
+      return;
+    }
+    if (code === 'network') {
+      armRestart(4000);
+      return;
+    }
+    if (code === 'not-supported') {
+      blocked = true;
+      on = false;
+      store(false);
+      clearRestart();
+      setState('unsupported');
+      return;
+    }
+    armRestart();
+  }
+
+  /** 인식 결과 — 확정된 문장을 이어 붙여 호출어를 본다. */
+  function onResult(event) {
+    if (!event || !event.results) return;
+    let finalText = '';
+    let interim = '';
+    for (let i = event.resultIndex || 0; i < event.results.length; i += 1) {
+      const result = event.results[i];
+      if (!result) continue;
+      const alternative = result[0] || {};
+      const transcript = alternative.transcript || '';
+      if (result.isFinal) finalText += transcript;
+      else interim += transcript;
+    }
+    if (interim && awaiting) showVoiceLive(interim.trim(), null);
+    if (!finalText.trim()) return;
+    backoff = RESTART_MS;
+    sessionText = `${sessionText} ${finalText.trim()}`.trim();
+    decide(sessionText);
+  }
+
+  function decide(text) {
+    const found = core ? core.detectWake(text) : { woken: false, command: '' };
+    if (awaiting) {
+      // 명령 대기 중 — 다음 말은 호출어 없이도 그대로 명령으로 본다.
+      const command = found.woken ? found.command : String(text || '').trim();
+      if (!command) {
+        armAwaitTimer(); // 또 "금콩아"만 부르면 대기 시간만 늘린다.
+        return;
+      }
+      finishAwait();
+      runCommand(command);
+      return;
+    }
+    if (!found.woken) return;
+    if (Date.now() - handledAt < 400) return;
+    if (found.command) {
+      runCommand(found.command);
+      return;
+    }
+    beginAwait();
+  }
+
+  function runCommand(command) {
+    const clean = String(command || '').trim();
+    if (!clean) return;
+    handledAt = Date.now();
+    lastCommand = clean;
+    sessionText = '';
+    setState('idle');
+    setBubble('running', '말씀하신 내용을 확인하고 있어요…');
+    showVoiceLive(clean, null);
+    abort();
+    armRestart(400);
+    try {
+      Promise.resolve(handleText(clean)).catch(() => { /* handleText가 안에서 안내한다 */ });
+    } catch (_) {
+      toast('말씀하신 내용을 실행하지 못했어요', 'warn');
+    }
+  }
+
+  function beginAwait() {
+    handledAt = Date.now();
+    awaiting = true;
+    setState('awake');
+    setBubble('listening', '네, 말씀하세요');
+    showVoiceLive('네, 말씀하세요', null);
+    sayAnswer(armAwaitTimer);
+  }
+
+  function finishAwait() {
+    awaiting = false;
+    clearAwaitTimer();
+    hideVoiceLive(1600);
+  }
+
+  function armAwaitTimer() {
+    clearAwaitTimer();
+    awaitTimer = setTimeout(() => {
+      awaitTimer = null;
+      if (!awaiting) return;
+      awaiting = false;
+      hideVoiceLive(1200);
+      setState(on ? 'idle' : 'off');
+      setBubble('idle', '"금콩아"라고 부르면 바로 받을게요', 5000);
+    }, TIMEOUT_MS);
+  }
+
+  /**
+   * "네, 말씀하세요"를 읽는다. 읽는 동안에는 인식을 끊어(에코 방지)
+   * 발화가 끝나면 다시 듣고, 그때 `after`(명령 대기 타이머)를 건다.
+   */
+  function sayAnswer(after) {
+    pause('answer');
+    pendingAfterSpeech = typeof after === 'function' ? after : null;
+    const spoke = TTS.speak(ANSWER);
+    if (!spoke) {
+      // 음소거·미지원이면 소리 없이 바로 다음 말을 듣는다.
+      resume('answer');
+      return;
+    }
+    armGuard();
+  }
+
+  /** TTS가 끝났다는 신호를 못 받아도 이 시간이 지나면 다시 듣는다(무한 대기 방지). */
+  function armGuard() {
+    clearGuard();
+    guardTimer = setTimeout(() => {
+      guardTimer = null;
+      pauseReasons.delete('answer');
+      resume('tts');
+    }, TTS_GUARD_MS);
+  }
+
+  function pause(reason) {
+    pauseReasons.add(reason || 'manual');
+    if (wakeState !== 'off' && wakeState !== 'blocked' && wakeState !== 'unsupported') setState('paused');
+    abort();
+  }
+
+  function resume(reason) {
+    const key = reason || 'manual';
+    if (!pauseReasons.has(key)) return;
+    pauseReasons.delete(key);
+    if (pauseReasons.size) return;
+    clearGuard();
+    if (!on || blocked) return;
+    const after = pendingAfterSpeech;
+    pendingAfterSpeech = null;
+    start();
+    setState(awaiting ? 'awake' : 'idle');
+    if (typeof after === 'function') after();
+  }
+
+  function enable() {
+    if (!supported()) {
+      on = false;
+      blocked = true;
+      store(false);
+      setState('unsupported');
+      toast(core
+        ? '이 브라우저는 음성 인식을 지원하지 않아 "금콩아" 상시 호출을 켤 수 없어요'
+        : '상시 호출 준비를 못 했어요. 화면을 새로 고친 뒤 다시 시도해 주세요', 'warn');
+      return false;
+    }
+    blocked = false;
+    on = true;
+    store(true);
+    setState('starting');
+    start();
+    toast('"금콩아"라고 부르면 대답할게요');
+    return true;
+  }
+
+  function disable() {
+    on = false;
+    store(false);
+    awaiting = false;
+    clearAwaitTimer();
+    clearRestart();
+    clearGuard();
+    abort();
+    setState('off');
+    hideVoiceLive(400);
+    toast('"금콩아" 상시 호출을 껐어요');
+  }
+
+  function toggle() {
+    const next = !on;
+    if (next) enable();
+    else disable();
+    return next;
+  }
+
+  /** 첫 화면 터치 — 브라우저가 허락하는 바로 그 순간에 마이크를 연다. */
+  function firstTouch() {
+    if (touched) return;
+    touched = true;
+    if (!on || blocked) {
+      render();
+      return;
+    }
+    start();
+  }
+
+  function handleVisibility(hidden) {
+    visible = !hidden;
+    if (hidden) {
+      clearRestart();
+      abort();
+      if (on && !blocked) setState('paused');
+      return;
+    }
+    if (!on || blocked) return;
+    if (pauseReasons.size) return;
+    start();
+    setState(awaiting ? 'awake' : 'starting');
+  }
+
+  function bind() {
+    el('wake-toggle')?.addEventListener('click', () => { toggle(); });
+    el('wake-badge')?.addEventListener('click', () => { toggle(); });
+  }
+
+  function init() {
+    bind();
+    // 홈허브가 말하는 동안에는 내 목소리를 다시 듣지 않는다.
+    if (TTS && typeof TTS.onSpeaking === 'function') {
+      TTS.onSpeaking((speaking) => {
+        if (speaking) {
+          pause('tts');
+          armGuard();
+          return;
+        }
+        // "네, 말씀하세요"를 마쳤다 — 그 사이에 걸어 둔 대기 타이머를 건다.
+        pauseReasons.delete('answer');
+        resume('tts');
+      });
+    }
+    if (!supported()) {
+      on = false;
+      blocked = true;
+      setState('unsupported');
+      return;
+    }
+    try {
+      rec = new Rec();
+      rec.lang = 'ko-KR';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.onstart = onStart;
+      rec.onresult = onResult;
+      rec.onerror = onError;
+      rec.onend = onEnd;
+    } catch (_) {
+      rec = null;
+      blocked = true;
+      on = false;
+      setState('unsupported');
+      return;
+    }
+    visible = !document.hidden;
+    document.addEventListener('pointerdown', firstTouch, { once: true, passive: true });
+    // iOS Safari는 앱을 다녀오면 visibilitychange 없이 pageshow·focus만 오는 경우가 있다.
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      for (const name of ['pageshow', 'focus']) {
+        window.addEventListener(name, () => handleVisibility(false));
+      }
+    }
+    setState(on ? 'starting' : 'off');
+    render();
+  }
+
+  return {
+    init,
+    enable,
+    disable,
+    toggle,
+    pause,
+    resume,
+    handleVisibility,
+    firstTouch,
+    get on() { return on; },
+    get state() { return wakeState; },
+    get awaiting() { return awaiting; },
+    get lastCommand() { return lastCommand; },
+    get supported() { return supported(); },
+  };
+})();
+
+function initWake() {
+  Wake.init();
 }
 
 /* ---------------------------------------------------------------- 시계/날씨/알림 */
@@ -6204,8 +6729,10 @@ function bindEvents() {
     if (document.hidden) {
       stopListening();
       stopFrameRotation();
+      Wake.handleVisibility(true);
       return;
     }
+    Wake.handleVisibility(false);
     resumeSync();
   });
 
@@ -6314,6 +6841,7 @@ async function boot() {
   startClock();
   initMascot();
   initVoice();
+  initWake();
   initLogSheet();
   initStandbyForm();
   bindEvents();
@@ -6378,6 +6906,7 @@ window.HomeHub = {
   state,
   CONFIG,
   TTS,
+  Wake,
   runText,
   parseCommand,
   handleText,

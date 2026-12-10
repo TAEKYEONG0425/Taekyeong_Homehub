@@ -420,6 +420,14 @@
               <button class="ghost-btn" id="tts-test" type="button" data-act="tts:test">테스트</button>
             </div>
           </div>
+
+          <div class="wake-card" id="wake-card">
+            <button class="wake-toggle" id="wake-toggle" type="button" role="switch" aria-checked="false">
+              <span class="wake-toggle-track" aria-hidden="true"><span class="wake-toggle-knob"></span></span>
+              <span class="wake-toggle-text">"금콩아" 상시 호출</span>
+            </button>
+            <p class="wake-hint" id="wake-state">켜 두면 "금콩아"라고 부를 때 "네, 말씀하세요" 하고 이어서 명령을 듣습니다.</p>
+          </div>
         </section>
 
         <main class="layout">
@@ -568,6 +576,11 @@
   </div>
 </div>
 
+<button class="wake-badge" id="wake-badge" type="button" hidden aria-pressed="false" aria-label="금콩아 상시 호출 상태">
+  <span class="wake-badge-dot" aria-hidden="true"></span>
+  <span class="wake-badge-text" id="wake-badge-text">금콩아 대기</span>
+</button>
+
 <div class="voicebar">
   <div class="voicebar-inner">
     <button class="mic-btn" id="mic-btn" type="button" aria-pressed="false" aria-label="음성 명령 말하기">
@@ -706,6 +719,7 @@
      .click()으로 파일 선택창을 열어 주지 않는다(제어판의 '사진 올리기'가 안 열리던 원인). -->
 <input class="sr-only" id="frame-file" type="file" accept="image/jpeg,image/png,image/webp" multiple aria-label="액자 사진 고르기(여러 장 가능)">
 
+<script type="module" src="lib/wake.mjs?v=2026-12-11a"></script>
 <script src="app.js?v=2026-12-11a"></script>
 </body>
 </html>
