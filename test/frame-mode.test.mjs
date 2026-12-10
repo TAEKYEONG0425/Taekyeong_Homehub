@@ -138,7 +138,7 @@ test('사진 액자 모드 — 왼쪽 위 “사진 수정” 버튼이 사진�
 });
 
 test('사진 액자 모드 — “사진 수정”을 누르면 제어판의 액자 사진으로 부드럽게 이동한다', async () => {
-  const { sandbox, byId } = createHarness(html);
+  const { sandbox, document, byId } = createHarness(html);
   await new Promise((resolve) => setTimeout(resolve, 20));
   const HH = sandbox.HomeHub;
 
@@ -160,6 +160,17 @@ test('사진 액자 모드 — “사진 수정”을 누르면 제어판의 액
   assert.equal(scrolled[0].behavior, 'smooth', '부드러운 스크롤이 아닙니다.');
   assert.equal(scrolled[0].block, 'start', '섹션 처음으로 맞추지 않았습니다.');
   assert.equal(focused, 1, '사진 올리기 버튼에 초점을 주지 않았습니다.');
+
+  // 제어판 위에 붙은 상단 바(.topbar)가 섹션 제목·'사진 올리기'를 가리지 않게 그 높이만큼 띄운다.
+  const originalQuerySelector = document.querySelector;
+  document.querySelector = (selector) => (
+    selector === '.topbar'
+      ? { getBoundingClientRect: () => ({ height: 106.2 }) }
+      : originalQuerySelector.call(document, selector)
+  );
+  await HH.handleAction('frame:edit', byId.get('frame-edit-btn'));
+  document.querySelector = originalQuerySelector;
+  assert.equal(byId.get('frame-control').style.scrollMarginTop, '120px', '상단 바 높이만큼 섹션을 띄우지 않았습니다.');
 
   // 스크롤 위치가 없는 환경(가짜 DOM·구형 브라우저)에서도 터지지 않는다.
   delete byId.get('frame-control').scrollIntoView;

@@ -2815,6 +2815,14 @@ function openFrameEditor() {
   const section = $('#frame-control');
   if (!section) return undefined;
   if (typeof section.scrollIntoView === 'function') {
+    // 제어판 위에는 상단 바(.topbar)가 붙어 있어(scroll-margin-top: 20px만으로는 모자란다)
+    // 섹션 제목과 '사진 올리기'가 그 뒤로 숨어 버린다. 상단 바 높이는 화면 폭에 따라
+    // 달라지므로(좁은 폭에서 두 줄) 지금 높이를 재어 그만큼 띄우고 스크롤한다.
+    const topbar = $('.topbar');
+    const barHeight = topbar && typeof topbar.getBoundingClientRect === 'function'
+      ? Number(topbar.getBoundingClientRect().height) || 0
+      : 0;
+    if (barHeight > 0 && section.style) section.style.scrollMarginTop = `${Math.round(barHeight + 14)}px`;
     section.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   // 바로 사진을 올릴 수 있게 '사진 올리기'에 초점을 준다
