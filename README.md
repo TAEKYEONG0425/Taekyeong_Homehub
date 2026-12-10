@@ -212,7 +212,7 @@ WEATHER_TEMP=3 WEATHER_COND=맑음 WEATHER_ICON=clear WEATHER_DUST=보통 node s
 node --test test/*.test.mjs
 ```
 
-상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진·액자 모드)·타임트리 연동(SSRF 방어·캘린더 정리·양방향 쓰기 포함)·프론트 검사 **292개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인하고, 프론트는 가짜 DOM 하네스로 `app.js`를 실제로 실행합니다.
+상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진·액자 모드)·타임트리 연동(SSRF 방어·캘린더 정리·양방향 쓰기 포함)·프론트 검사 **297개 테스트**. 실제 HTTP 서버를 임의 포트로 띄워 확인하고, 프론트는 가짜 DOM 하네스로 `app.js`를 실제로 실행합니다.
 
 ## 타임트리 일정 연동 (오라클 1회 설정)
 
