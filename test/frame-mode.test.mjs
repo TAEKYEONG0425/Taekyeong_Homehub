@@ -34,6 +34,49 @@ function dayKey(offsetDays = 0) {
 
 const POSES = ['water', 'read', 'lunch', 'workout', 'dinner', 'relax', 'sleep', 'cold', 'rain'];
 
+/* ---------------------------------------------------- HTML 중첩 검사(의존성 없이) */
+
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+
+/**
+ * index.html에서 id로 요소 하나를 찾아 그 요소와 조상 목록을 돌려준다.
+ * 조상의 hidden은 "이 요소가 [hidden] 안에 있는가"를 정적으로 보기 위한 것이다.
+ * 반환: { tag, id, hidden, ancestors: [{ tag, id, hidden }] } 또는 null
+ */
+function locateElement(source, id) {
+  const cleaned = source.replace(/<!--[\s\S]*?-->/g, '');
+  const stack = [];
+  const tagRe = /<(\/?)([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+  let match;
+  while ((match = tagRe.exec(cleaned))) {
+    const [, closing, rawName, rawAttrs] = match;
+    const tag = rawName.toLowerCase();
+    if (closing) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].tag === tag) { stack.length = i; break; }
+      }
+      continue;
+    }
+    const idMatch = /\bid\s*=\s*"([^"]+)"/.exec(rawAttrs);
+    const element = {
+      tag,
+      id: idMatch ? idMatch[1] : '',
+      hidden: /\shidden(?=[\s/>=]|$)/.test(` ${rawAttrs}`),
+    };
+    if (element.id === id) return { ...element, ancestors: stack.slice() };
+    if (!/\/\s*$/.test(rawAttrs) && !VOID_TAGS.has(tag)) stack.push(element);
+  }
+  return null;
+}
+
+/** index.html의 모든 <input type="file"> id */
+function fileInputIds(source) {
+  return [...source.matchAll(/<input\b((?:"[^"]*"|[^>])*)>/g)]
+    .filter((m) => /\btype\s*=\s*"file"/.test(m[1]))
+    .map((m) => (/\bid\s*=\s*"([^"]+)"/.exec(m[1]) || [])[1])
+    .filter(Boolean);
+}
+
 /* ------------------------------------------------------------ 화면 구조 */
 
 test('사진 액자 모드 — 사진이 화면을 다 쓰고 관리 버튼은 제어판 안에 있다', () => {
@@ -73,6 +116,61 @@ test('사진 액자 모드 — 터치 전파 가드가 살아 있다(제어판�
   // 모드 전환·이전/다음은 data-act로 처리되어 handleAction에서 끝난다(제어판으로 가지 않는다).
   for (const act of ['standby:tab', 'frame:prev', 'frame:next', 'frame:add']) {
     assert.ok(appjs.includes(`case '${act}':`), `handleAction에 '${act}' 분기가 없습니다.`);
+  }
+});
+
+test('사진 올리기 — #frame-file이 [hidden] 조상 밖에 있다(제어판에서 창이 열린다)', () => {
+  const frameFile = locateElement(html, 'frame-file');
+  assert.ok(frameFile, 'index.html에 #frame-file이 없습니다.');
+  assert.equal(frameFile.tag, 'input', '#frame-file은 <input>이어야 합니다.');
+
+  // display:none인 조상 안에 있으면 iOS Safari·Android WebView가 .click()으로 파일 선택창을 열지 않는다.
+  const hiddenAncestors = frameFile.ancestors.filter((a) => a.hidden).map((a) => a.id || a.tag);
+  assert.deepEqual(hiddenAncestors, [], `#frame-file이 [hidden] 조상(${hiddenAncestors.join(', ')}) 안에 있어 사진 고르기 창이 열리지 않습니다.`);
+
+  // 제어판(#control)에서도 대기 화면(#standby)에서도 숨김 조상이 되지 않도록 몸통 바깥에 둔다.
+  for (const id of ['standby-photo', 'standby', 'control', 'app']) {
+    assert.ok(!frameFile.ancestors.some((a) => a.id === id), `#frame-file이 #${id} 안에 있습니다 — ${id} 바깥으로 옮겨야 합니다.`);
+  }
+
+  // .sr-only는 display:none/visibility:hidden이 아니라 1px 클립이어야 .click()이 산다.
+  const srOnlyAt = css.indexOf('.sr-only');
+  assert.ok(srOnlyAt >= 0, 'style.css에 .sr-only 규칙이 없습니다.');
+  const srOnly = css.slice(srOnlyAt, css.indexOf('}', srOnlyAt) + 1);
+  assert.ok(!/display\s*:\s*none/.test(srOnly), '.sr-only가 display:none이면 iOS Safari가 파일 선택창을 열지 않습니다.');
+  assert.ok(!/visibility\s*:\s*hidden/.test(srOnly), '.sr-only가 visibility:hidden이면 파일 선택창이 열리지 않습니다.');
+});
+
+test('사진 올리기 — 제어판의 사진 올리기가 #frame-file을 연다', async () => {
+  const { sandbox, byId } = createHarness(html);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const HH = sandbox.HomeHub;
+  const file = byId.get('frame-file');
+  const opened = [];
+  // 터치로 여는 창은 .click() 한 번 — 숨은 조상 없이 input이 살아 있으면 이 호출이 창을 연다.
+  file.click = () => opened.push('click');
+  await HH.handleAction('frame:add', byId.get('frame-add'));
+  assert.deepEqual(opened, ['click'], '제어판의 사진 올리기가 파일 선택창을 열지 않았습니다.');
+});
+
+test('파일 input 감사 — 화면에서 여는 파일 input이 숨은 조상 안에 있지 않다', () => {
+  const ids = fileInputIds(html);
+  assert.ok(ids.includes('frame-file'), 'index.html에서 #frame-file을 찾지 못했습니다.');
+  assert.ok(ids.includes('timetree-ics-file'), 'index.html에서 #timetree-ics-file을 찾지 못했습니다.');
+
+  // 제어판(#control)은 열 때 app.js가 hidden을 풀고, 타임트리 .ics 입력은 모드를 'ics'로 고를 때
+  // #timetree-pane-ics의 hidden을 푼다(사용자가 보이는 입력을 직접 누르므로 문제 없음).
+  // 그 밖의 숨은 조상은 회귀로 본다 — 영구히 숨은 컨테이너에 넣으면 파일 선택창이 열리지 않는다.
+  const runtimeToggled = {
+    control: /control\.hidden\s*=\s*next/, // if (control) control.hidden = next !== 'control'
+    'timetree-pane-ics': /ics\.hidden\s*=\s*mode/, // if (ics) ics.hidden = mode !== 'ics'
+  };
+  for (const id of ids) {
+    const info = locateElement(html, id);
+    assert.ok(info, `#${id}를 index.html에서 찾지 못했습니다.`);
+    const hiddenAncestors = info.ancestors.filter((a) => a.hidden).map((a) => a.id || a.tag);
+    const unexpected = hiddenAncestors.filter((name) => !(runtimeToggled[name] && runtimeToggled[name].test(appjs)));
+    assert.deepEqual(unexpected, [], `#${id}이 [hidden] 조상(${unexpected.join(', ')}) 안에 있습니다 — 파일 선택창이 열리지 않습니다.`);
   }
 });
 
