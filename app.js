@@ -622,8 +622,7 @@ function toast(message, kind) {
 /* ---------------------------------------------------------------- 렌더 */
 
 function renderAll() {
-  const direct = [lightCard(), tvCard(), acCard(), washerCard(), pcCard()];
-  $('#grid-direct').innerHTML = direct.join('');
+  renderDirectGrid();
   $('#grid-agent').innerHTML = [carCard(), ...AGENTS.map(agentCard)].join('');
   renderModes();
   renderTimers();
@@ -631,6 +630,30 @@ function renderAll() {
   renderRoutineDevices();
   renderRoutines();
   syncAll();
+}
+
+/**
+ * LG ThinQ 실기기가 연결돼 있는지 — 이때는 '직접 제어'의 가상 에어컨·세탁기 카드와
+ * 실제 가전 카드가 같은 기기를 두 번 보여 주므로 가상 카드를 뺸다.
+ * 데모 모드·ThinQ 미연결에서는 예전과 똑같이 다 보여 준다.
+ */
+function thinqHasDevices() {
+  const t = state.thinq;
+  return Boolean(t && t.configured && Array.isArray(t.devices) && t.devices.length > 0);
+}
+
+/** '직접 제어' 그리드에 깔 카드 — 조명·TV·PC는 늘, 가상 에어컨·세탁기는 ThinQ 미연결 때만. */
+function directCards() {
+  return thinqHasDevices()
+    ? [lightCard(), tvCard(), pcCard()]
+    : [lightCard(), tvCard(), acCard(), washerCard(), pcCard()];
+}
+
+function renderDirectGrid() {
+  const grid = $('#grid-direct');
+  if (!grid) return;
+  grid.innerHTML = directCards().join('');
+  grid.dataset.layer = thinqHasDevices() ? 'thinq' : 'virtual';
 }
 
 function deviceOn(id, on) {
@@ -1352,6 +1375,7 @@ async function handleAction(act, el) {
     case 'thinq:temp-set': return thinqTemperatureSet(el);
     case 'thinq:mode': return thinqMode(el.dataset.id, el.dataset.mode);
     case 'thinq:wind': return thinqWind(el.dataset.id, el.dataset.wind);
+    case 'thinq:course': return thinqCourse(el.dataset.id);
     case 'thinq:fridge': return thinqFridgeTemperature(el.dataset.id, el.dataset.location, Number(el.dataset.delta));
     case 'thinq:energy': return loadThinqEnergy({ refresh: true, quiet: false });
     case 'thinq:banner-close': return hideThinqBanner();
@@ -3244,6 +3268,7 @@ const THINQ_BADGE = {
 async function loadThinq({ refresh = false, quiet = true } = {}) {
   if (state.thinq.busy) return false;
   state.thinq.busy = true;
+  const hadDevices = thinqHasDevices();
   try {
     const path = refresh ? `${CONFIG.endpoints.thinq}?refresh=1` : CONFIG.endpoints.thinq;
     const res = await request('GET', path, null, 12000);
@@ -3275,6 +3300,8 @@ async function loadThinq({ refresh = false, quiet = true } = {}) {
     state.thinq.busy = false;
   }
   renderThinq();
+  // ThinQ 연결 여부가 바뀌면 '직접 제어'에서 가상 에어컨·세탁기를 빼거나 되돌립니다.
+  if (thinqHasDevices() !== hadDevices) renderDirectGrid();
   if (refresh && !quiet) toast(state.thinq.message || 'LG ThinQ 상태를 새로 읽었어요');
   return state.thinq.connected;
 }
@@ -3353,6 +3380,8 @@ const THINQ_WIND_CHOICES = [
   { value: 'AUTO', label: '자동' },
 ];
 const THINQ_LAUNDRY_KINDS = new Set(['washer', 'dryer', 'dishwasher', 'styler']);
+/** 코스 드롭다운을 다는 기기 — 스타일러·세탁기·건조기. */
+const THINQ_COURSE_KINDS = new Set(['washer', 'dryer', 'styler']);
 const THINQ_AC_MIN = 18;
 const THINQ_AC_MAX = 30;
 const THINQ_FRIDGE_RANGE = { 냉장실: { min: 1, max: 7 }, 냉동실: { min: -23, max: -15 } };
@@ -3424,8 +3453,78 @@ function thinqLaundryDetail(device, summary) {
   if (summary.courseLabel) bits.push(`<span class="thinq-course">${esc(summary.courseLabel)}</span>`);
   if (summary.doorOpen) bits.push('<span class="thinq-door-warn">문 열림</span>');
   const remain = thinqRemainBlock(summary, state.thinq.syncedAt);
-  if (!bits.length && !remain) return '';
-  return `<div class="thinq-detail thinq-laundry">${bits.join('')}${remain}</div>`;
+  const picker = thinqCoursePicker(device, summary);
+  if (!bits.length && !remain && !picker) return '';
+  return `<div class="thinq-detail thinq-laundry">${bits.join('')}${remain}</div>${picker}`;
+}
+
+/**
+ * 코스 드롭다운 + 적용 버튼 한 쌍.
+ * 지원 코스가 없거나 원격 제어가 꺼져 있으면 드롭다운을 늘이지 않고 상태 문구만 남긴다.
+ */
+function thinqCoursePicker(device, summary) {
+  if (!THINQ_COURSE_KINDS.has(String(device.kind || ''))) return '';
+  if (!device.online) return '';
+  const courses = Array.isArray(device.courses) ? device.courses : [];
+  if (!courses.length) return '';
+  if (summary && summary.remoteEnabled === false) {
+    return '<p class="thinq-course-off">원격 제어가 꺼져 있어요 · LG ThinQ 앱에서 켜 주세요</p>';
+  }
+  const current = String(summary && summary.course ? summary.course : '').toUpperCase();
+  const seen = new Set();
+  const options = [];
+  for (const course of courses) {
+    if (!course || typeof course.group !== 'string' || typeof course.key !== 'string' || typeof course.value !== 'string') continue;
+    const token = `${course.group}|${course.key}|${course.value}`;
+    if (seen.has(token)) continue;
+    seen.add(token);
+    const selected = current && String(course.value).toUpperCase() === current ? ' selected' : '';
+    options.push(`<option value="${esc(token)}"${selected}>${esc(course.label || course.value)}</option>`);
+  }
+  if (!options.length) return '';
+  const action = device.courseStart ? '시작' : '적용';
+  return `
+    <div class="thinq-course-pick">
+      <label class="thinq-course-pick-label" for="course-sel-${esc(device.id)}">코스</label>
+      <select class="thinq-select" id="course-sel-${esc(device.id)}" aria-label="${esc(device.alias || '가전')} 코스 선택">${options.join('')}</select>
+      <button class="chip thinq-apply" type="button" data-act="thinq:course" data-id="${esc(device.id)}">${action}</button>
+    </div>`;
+}
+
+/** 드롭다운에서 고른 코스를 서버로 보낸다 — 서버가 프로필과 대조해 확인된 값만 LG로 넘긴다. */
+async function thinqCourse(id) {
+  const device = state.thinq.devices.find((d) => d.id === id);
+  const label = device ? device.alias : 'LG 가전';
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 실제 가전으로 보낼 수 있어요.', 'warn');
+    return;
+  }
+  const select = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    ? document.getElementById('course-sel-' + id)
+    : null;
+  const raw = select && typeof select.value === 'string' ? select.value : '';
+  const [group, key, value] = raw.split('|');
+  if (!group || !key || !value) {
+    toast('코스를 골라 주세요.', 'warn');
+    return;
+  }
+  setBubble('running', `${label} 코스를 보내는 중이에요…`);
+  try {
+    const res = await request('POST', `${CONFIG.endpoints.thinq}/devices/${encodeURIComponent(id)}/course`, { group, key, value }, 12000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok || body.ok === false) {
+      setBubble('error', body.message || '코스를 보내지 못했어요.');
+      toast(body.message || '코스를 보내지 못했어요.', 'warn');
+      return;
+    }
+    setBubble('done', body.message || `${label} 코스를 보냈어요.`);
+    toast(body.message || `${label} 코스를 보냈어요.`);
+  } catch (_) {
+    setBubble('error', '코스를 보내지 못했어요.');
+    toast('코스를 보내지 못했어요. 연결을 확인해 주세요.', 'warn');
+  } finally {
+    await loadThinq({ refresh: true, quiet: true });
+  }
 }
 
 function thinqFridgePart(deviceId, label, location, current, target) {
@@ -6004,8 +6103,12 @@ window.HomeHub = {
   thinqTemperature,
   thinqMode,
   thinqWind,
+  thinqCourse,
   thinqFridgeTemperature,
   thinqPower,
+  renderDirect: renderDirectGrid,
+  directCards,
+  thinqHasDevices,
   framePhotos,
   monchPoseFor,
   poseIdForHour,

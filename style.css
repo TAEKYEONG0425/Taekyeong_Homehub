@@ -299,7 +299,7 @@ body {
   50% { opacity: .55; }
 }
 
-.device-head { display: flex; align-items: center; gap: 11px; }
+.device-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .device-icon {
   display: grid;
   place-items: center;
@@ -314,6 +314,7 @@ body {
 .device.is-on .device-icon { background: var(--accent-soft); color: var(--accent-ink); }
 
 .device-titles { min-width: 0; flex: 1; }
+.device-head .state-chip { flex: 0 0 auto; min-width: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; }
 .device-titles h3 {
   margin: 0;
   font-size: 17px;
@@ -2624,11 +2625,12 @@ body.night .voice-live-conf { background: #202a31; color: var(--ink-2); }
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 16px 18px;
+  padding: 15px 16px;
   border-radius: var(--radius-sm);
   background: var(--card);
   border: 1px solid var(--line);
   box-shadow: 0 8px 20px rgba(20, 26, 33, .04);
+  min-width: 0;
 }
 .thinq-card[data-online="false"] { background: #f7f8fa; border-style: dashed; }
 .thinq-card[data-online="false"] .thinq-titles h3 { color: var(--muted); }
@@ -2636,16 +2638,28 @@ body.night .voice-live-conf { background: #202a31; color: var(--ink-2); }
 .thinq-head {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 9px;
+  min-width: 0;
 }
-.thinq-head .state-chip { flex: 0 0 auto; max-width: 62%; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.thinq-icon { font-size: 22px; line-height: 1.2; }
+.thinq-head .state-chip {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 58%;
+  font-size: 11.5px;
+  line-height: 1.35;
+  padding: 4px 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+}
+.thinq-icon { font-size: 21px; line-height: 1.25; flex: none; }
 .thinq-titles { min-width: 0; flex: 1; }
-.thinq-titles h3 { margin: 0 0 2px; font-size: 15px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.thinq-titles p { margin: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thinq-titles h3 { margin: 0 0 2px; font-size: 15px; line-height: 1.3; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thinq-titles p { margin: 0; font-size: 11.5px; line-height: 1.35; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.thinq-body { display: flex; align-items: center; justify-content: flex-end; min-height: 34px; }
-.thinq-actions .chip { min-height: 34px; }
+.thinq-body { display: flex; align-items: center; justify-content: flex-end; min-height: 34px; min-width: 0; }
+.thinq-actions .chip { min-height: 38px; padding: 0 14px; font-size: 13.5px; }
 .thinq-readonly { font-size: 11.5px; color: var(--muted); }
 .thinq-empty { grid-column: 1 / -1; margin: 0; padding: 14px 4px; font-size: 13px; color: var(--muted); }
 
@@ -2769,6 +2783,57 @@ body.night .thinq-refresh { background: #1d2b28; border-color: #2c443d; color: #
   color: var(--accent-ink);
   font-variant-numeric: tabular-nums;
 }
+
+/* 코스 드롭다운 + 적용/시작 한 쌍 — 버튼을 늘어놓지 않고 한 줄로 */
+.thinq-course-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.thinq-course-pick-label {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.thinq-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 28px 0 12px;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  background-color: #fff;
+  background-image: linear-gradient(45deg, transparent 50%, #7b8794 50%), linear-gradient(135deg, #7b8794 50%, transparent 50%);
+  background-position: right 14px center, right 9px center;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  text-overflow: ellipsis;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.thinq-select:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
+.thinq-apply {
+  flex: none;
+  min-height: 40px;
+  padding: 0 16px;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.thinq-course-off { margin: 0; font-size: 11.5px; color: var(--muted); }
+body.night .thinq-select { color: var(--ink); background-color: #1b232b; border-color: #2c3742; }
+body.night .thinq-apply { background: #1d2b28; border-color: #2c443d; color: #cbe6dd; }
 .thinq-door-warn {
   margin: 0;
   font-size: 12px;
@@ -2972,3 +3037,29 @@ body.night .routine-what { color: #c8d2da; }
   .tts-actions .ghost-btn { width: 100%; }
 }
 body.night .tts-card { background: #1b232b; border-color: #2c3742; }
+
+/* ------------------------------------- 가전 카드 다듬기 (iPad·폰·PC 공통) */
+
+.thinq-course-pick { flex-wrap: nowrap; }
+.thinq-select:hover { border-color: var(--accent-line); }
+
+@media (max-width: 900px) {
+  .thinq-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+}
+
+@media (max-width: 620px) {
+  .thinq-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .thinq-card { padding: 14px; gap: 9px; }
+  .thinq-head .state-chip { max-width: 52%; }
+  .thinq-course-pick { flex-wrap: wrap; }
+  .thinq-select { flex: 1 1 132px; }
+  .thinq-apply { flex: 1 1 auto; }
+  .thinq-temp-set { margin-left: 0; }
+}
+
+@media (max-width: 480px) {
+  .device-head { gap: 9px; }
+  .device-head .state-chip { max-width: 42%; font-size: 11.5px; }
+  .thinq-course-pick-label { display: none; }
+  .thinq-chip { min-height: 36px; }
+}

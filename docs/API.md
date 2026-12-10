@@ -94,7 +94,7 @@
 | `thinq` | `climate.living_aircon` | `turn_on` / `turn_off` | `temperature`, `mode` |
 | `thinq` | `climate.living_aircon` | `set_temperature` | `temperature` 16–30 |
 | `thinq` | `climate.living_aircon` | `set_hvac_mode` | `mode` (`냉방`/`제습`/`송풍`/`자동`) |
-| `thinq` | `sensor.living_washer` | `start` / `pause` | – |
+| `thinq` | `sensor.living_washer` | `start` / `pause` | `course`(코스 이름·값, 없으면 지금 코스로 START) |
 | `wol` | `switch.desk_pc` | `wake` | – |
 | `agent` | `vehicle.primary` | `engine_start` / `engine_stop` | – |
 | `agent` | `vehicle.primary` | `climate_on` / `climate_off` | `temperature` |
@@ -102,6 +102,8 @@
 | `agent` | `homebrain` / `imaju` / `nocktown` | `call` / `status` | – |
 | `thinqapp` | `tv` · `light.living` / `light.bedroom1`~`3` · `heat.living` / `heat.bedroom1`~`3` · `vent` · `gas` | `turn_on` / `turn_off` (`gas`는 `turn_off`만) | TV만 `volume_set`·`volume_step`·`volume_mute`·`select_source`, 조명은 `brightness_pct` |
 | `scene` | – | – | `scene`: `living` / `bedroom` / `entry` / `away` / `car` |
+| `system` | `weather` | `get` | – |
+| `system` | `clock` | `now` / `today` | – (서버 시계 `Asia/Seoul`, 외부 API·AI 0회) |
 
 씬(`scene`)은 백엔드가 기기 그룹으로 확장하는 것을 전제로 합니다. 프론트엔드도 미리 로컬 상태를 맞춰 두지만, 최종 권위는 백엔드 응답입니다.
 
@@ -335,6 +337,9 @@
 | 티비 볼륨 20 / 음소거 / 넷플릭스 틀어줘 | `ha` media_player (HA 없으면 `thinqapp` tv) |
 | 에어컨 24도로 해 줘 / 에어컨 제습 / 에어컨 꺼 | `thinq` climate |
 | 세탁기 돌려 / 세탁 멈춰 | `thinq` washer |
+| 세탁기 울로 돌려 / 건조기 열풍 건조로 시작 | `thinq` washer · dryer `start` (`course`) — 프로필에서 확인한 코스만 |
+| 지금 몇 시야 / 몇 시야 / 지금 시간 알려줘 | `system` clock `time.now` (서버 시계, 외부 API 0회) |
+| 오늘 며칠이야 / 무슨 요일이야 / 날짜 알려줘 | `system` clock `date.today` (서버 시계, 외부 API 0회) |
 | 컴퓨터 켜줘 | `wol` wake |
 | 차 시동 걸어 / 차 문 잠가 / 차 공조 22도 | `agent` vehicle (링콩) |
 | 홈브레인 불러 / 노크타운 상태 | `agent` call · status |
@@ -792,6 +797,8 @@ LG ThinQ Connect의 공식 REST API(`https://api-kic.lgthinq.com`)를 그대로 
 | `POST /api/thinq/devices/{deviceId}/wind` | `{"wind": "LOW"}` — 바람 세기 `LOW`(약)·`MID`(중)·`HIGH`(강)·`AUTO`(자동) |
 | `POST /api/thinq/devices/{deviceId}/refrigeration` | `{"location": "냉장실", "temperature": 3}` — 냉장 1~7℃·냉동 -23~-15℃ |
 | `POST /api/thinq/devices/{deviceId}/control` | `{"operation": {"airConOperationMode": "POWER_ON"}}` 같은 원본 제어(허용 그룹만, 냉장고 `temperature`는 배열 허용) |
+| `GET /api/thinq/devices/{deviceId}/profile` | 그 기기 프로필에서 읽은 **지원 코스** `courses: [{ key, group, value, label }]` + `canStart`. 프로필이 없거나 실패하면 빈 배열(오류 아님) |
+| `POST /api/thinq/devices/{deviceId}/course` | `{"group":"washerCourse","key":"currentCourse","value":"WOOL"}` 또는 `{"value":"울"}` — 프로필과 대조해 확인된 코스만 LG로 보냄(START 가능 기기는 `operation`도 함께) |
 
 ```bash
 curl -s http://127.0.0.1:8787/api/thinq | jq '.count, .onlineCount, .devices[] | {alias, typeLabel, stateText, power}'
@@ -800,7 +807,8 @@ curl -X POST http://127.0.0.1:8787/api/thinq/devices/<deviceId>/temperature \
   -H 'Content-Type: application/json' -d '{"temperature": 24}'
 ```
 
-- 기기 종류별 전원 지원(실계정 프로필로 확인): 에어컨·스타일러 켜기/끄기, 세탁기·건조기 끄기만, 식기세척기·냉장고 조회만. 켜기가 없는 기기는 앱에서 코스를 골라야 합니다.
+- 기기 종류별 전원 지원(실계정 프로필로 확인): 에어컨·스타일러 켜기/끄기, 세탁기·건조기 끄기만, 식기세척기·냉장고 조회만. 켜기가 없는 기기는 코스로 시작합니다.
+- **코스 드롭다운(스타일러·세탁기·건조기)**: `GET /devices/{id}/profile`의 `property`에서 **쓰기 가능(`mode`에 `w`)한 enum 중 코스·모드 성격**(그룹/키에 `course`·`jobMode`)만 골라 `device.courses`로 내려 줍니다. 응답 모양 세 가지(기본·칸별 리스트·기기별 리스트)를 모두 펼쳐 읽고, 프로필은 기기별 **30분 캐시**합니다. 프로필 조회가 실패하면 코스만 빈 배열이고 나머지 화면은 그대로입니다. 화면은 코스가 있을 때만 `<select>` + `적용`(START를 지원하면 `시작`) 한 쌍을 보여 주고, 코스가 없거나 `remoteControlEnabled: false`면 상태 문구만 남깁니다.
 - **에어컨(5대)**: 현재 온도·목표 온도(`temperature.currentTemperature/targetTemperature`), 모드(`airConJobMode.currentJobMode`), 바람 세기(`airFlow.windStrength`)를 읽고 바꿉니다. 전원을 켜면서 모드·온도를 함께 보낼 수 있습니다(음성 "안방 에어컨 제습으로 틀어 줘").
 - **세탁기·건조기·식기세척기·스타일러**: `runState.currentState`, 코스(`jobMode.currentJobMode` 등), 남은 시간(`timer.remainHour/remainMinute`), 문 상태를 읽습니다. 이전 폴링에서 **작동 중**이었다가 **완료(`END`·`COMPLETE`·`POWER_OFF`)**로 바뀌면 완료 이벤트를 한 번 남기고, 홈허브가 배너·알림음·TTS로 알립니다. 연결이 끊긴 기기(416/1222)는 완료로 오인하지 않습니다.
 - **냉장고**: `temperature[]`의 칸별 현재·목표 온도와 `doorStatus`(문 열림)를 읽고, 냉장 1~7℃·냉동 -23~-15℃ 범위에서 칸별 목표 온도를 바꿉니다.
