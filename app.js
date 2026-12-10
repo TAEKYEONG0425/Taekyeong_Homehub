@@ -49,6 +49,8 @@ const CONFIG = {
     car: 'vehicle.primary',
   },
   timeoutMs: 4500,
+  /** 음성 명령 — 서버가 못 알아들은 자유 질문을 AI에 물으면 8초까지 걸릴 수 있어 조금 더 기다린다. */
+  voiceTimeoutMs: 9000,
   statusPollMs: 60000,
   /** ThinQ 가전 상태·완료 감지 — 남은 시간과 완료 알림이 빨리 뜨도록 더 자주 읽는다. */
   thinqPollMs: 30000,
@@ -5075,7 +5077,7 @@ async function sendVoice(text) {
   setBubble('running', '말씀하신 내용을 확인하고 있어요…');
 
   try {
-    const res = await request('POST', CONFIG.endpoints.voice, { text });
+    const res = await request('POST', CONFIG.endpoints.voice, { text }, CONFIG.voiceTimeoutMs);
     const body = res.data || {};
     if (!res.ok && !body.speech) throw new Error(body.message || `HTTP ${res.status}`);
 

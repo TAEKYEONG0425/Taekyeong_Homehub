@@ -19,6 +19,9 @@ server.listen(config.port, config.host, () => {
   console.log(`[homehub] ${where}`);
   console.log(`[homehub] Home Assistant: ${app.ha.configured ? '연결' : '시뮬레이션'} · ThinQ: ${config.thinq.url ? '연결' : '시뮬레이션'} · WOL: ${app.wol.configured ? '연결' : '시뮬레이션'} · NORR: ${app.relay.norrEnabled ? '연결' : '로컬'}`);
   console.log(`[homehub] 상태 파일: ${config.stateFile}`);
+  // 하이브리드 AI 대화 — 키가 없으면 이 줄만 '꺼짐'으로 남고, 정해진 명령은 그대로 돈다.
+  const ai = app.aiChat.publicInfo();
+  console.log(`[homehub] AI 대화: ${ai.configured ? `${ai.provider}/${ai.model}` : '꺼짐 (키 없음 — 정해진 명령만)'}`);
   if (app.store.loadError) console.warn(`[homehub] 상태 파일을 읽지 못해 새로 시작합니다: ${app.store.loadError}`);
 
   // 타임트리 일정 자동 동기화 — 설정이 켜져 있을 때만(기본 15분 주기, setInterval().unref()).
