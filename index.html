@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="태경 홈허브">
 <meta name="description" content="거실 홈허브 — 대기 화면(디지털 액자·D-day·오늘 일정)과 육아 타이머·조명·TV·가전·차량 제어를 한 화면에서. 폰이나 태블릿에서 말로 부탁하세요.">
 <title>태경 홈허브 · HomeHub</title>
-<link rel="stylesheet" href="style.css?v=2026-12-10f">
+<link rel="stylesheet" href="style.css?v=2026-12-11a">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f7d6a'/%3E%3Cpath d='M8 17l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 8 25z' fill='%23fff'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -222,6 +222,31 @@
           </div>
 
           <div class="timer-grid" id="timer-grid"></div>
+
+          <div class="baby-daylog" id="baby-daylog">
+            <div class="baby-daylog-head">
+              <h3>오늘의 실행 기록 <span class="baby-daylog-badge" id="baby-daylog-count">0건</span></h3>
+              <p id="baby-daylog-sub" role="status" aria-live="polite">오늘 기록을 그리는 중…</p>
+            </div>
+            <div class="daylog-card">
+              <div class="daylog-axis" id="daylog-axis" aria-hidden="true">
+                <span class="daylog-axis-label"></span>
+                <span class="daylog-axis-ticks">
+                  <span>0</span><span>3</span><span>6</span><span>9</span><span>12</span><span>15</span><span>18</span><span>21</span><span>24</span>
+                </span>
+                <span class="daylog-axis-label"></span>
+              </div>
+              <div class="daylog-rows" id="daylog-rows"></div>
+              <p class="daylog-empty" id="daylog-empty" hidden>오늘 기록이 아직 없어요. 위 타이머에서 <strong>기록</strong>을 누르면 여기에 그래프로 쌓여요.</p>
+              <table class="daylog-table" id="daylog-table">
+                <caption class="sr-only">오늘 실행한 육아 기록 요약 — 항목별 횟수·총 시간·마지막 기록</caption>
+                <thead>
+                  <tr><th scope="col">항목</th><th scope="col">횟수</th><th scope="col">시간·분량</th><th scope="col">마지막</th></tr>
+                </thead>
+                <tbody id="daylog-table-body"></tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         <section class="section timetree" id="timetree" aria-labelledby="sec-timetree-title">
@@ -681,6 +706,6 @@
      .click()으로 파일 선택창을 열어 주지 않는다(제어판의 '사진 올리기'가 안 열리던 원인). -->
 <input class="sr-only" id="frame-file" type="file" accept="image/jpeg,image/png,image/webp" multiple aria-label="액자 사진 고르기(여러 장 가능)">
 
-<script src="app.js?v=2026-12-10f"></script>
+<script src="app.js?v=2026-12-11a"></script>
 </body>
 </html>
