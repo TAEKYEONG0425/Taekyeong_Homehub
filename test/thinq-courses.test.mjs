@@ -479,6 +479,13 @@ test('시계 — "몇 시야·오늘 며칠·무슨 요일"은 외부 호출 없
   assert.notEqual(parseVoice('오늘 날짜로 일정 잡아줘').commands[0].route, 'system');
   const timerQuestion = parseVoice('타이머 몇 시야');
   assert.ok(!timerQuestion.ok || timerQuestion.commands[0].route !== 'system', '타이머 이야기는 시계 질문으로 가로채지 않는다.');
+  // 기기·타이머 조회에 섞인 '시간'을 시계로 가로채지 않는다(기존 동작 유지).
+  assert.equal(parseVoice('세탁기 남은 시간 알려줘').intents[0], 'washer.query');
+  assert.equal(parseVoice('건조기 남은 시간 알려줘').intents[0], 'dryer.query');
+  assert.equal(parseVoice('식기세척기 남은 시간 알려줘').intents[0], 'dishwasher.query');
+  assert.equal(parseVoice('수유 시간 알려줘').intents[0], 'timer.status');
+  assert.equal(parseVoice('분유 먹은 시간 알려줘').intents[0], 'timer.status');
+  assert.equal(parseVoice('지금 시간에 세탁기 돌려').intents[0], 'washer.start');
 });
 
 test('시계 — 서버가 Asia/Seoul 시계로 한국어 문장을 만든다(API·AI 없음)', async (t) => {
