@@ -107,7 +107,7 @@ function fakeWithCounter() {
 
 test('자유 질문만 AI로 — usedAi:true, 답변·상황 요약·모델이 함께 온다', async (t) => {
   const fetchImpl = fakeAi();
-  const s = await startTestServer({ env: { GEMINI_API_KEY: GEMINI_KEY, HOMEHUB_GEMINI_MODEL: 'gemini-2.5-flash' }, fetchImpl });
+  const s = await startTestServer({ env: { GEMINI_API_KEY: GEMINI_KEY, HOMEHUB_GEMINI_MODEL: 'gemini-3.5-flash-lite' }, fetchImpl });
   t.after(() => s.close());
 
   // 상황 요약에 들어갈 것들 — 오늘 일정 하나, 돌고 있는 수유 타이머.
@@ -122,10 +122,10 @@ test('자유 질문만 AI로 — usedAi:true, 답변·상황 요약·모델이 �
   assert.deepEqual(res.body.commands, []);
   assert.deepEqual(res.body.intents, ['ai.chat']);
   assert.equal(res.body.speech, GEMINI_ANSWER);
-  assert.deepEqual(res.body.ai, { provider: 'gemini', model: 'gemini-2.5-flash' });
+  assert.deepEqual(res.body.ai, { provider: 'gemini', model: 'gemini-3.5-flash-lite' });
 
   const call = fetchImpl.calls[0];
-  assert.match(call.url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent$/);
+  assert.match(call.url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent$/);
   assert.equal(call.headers['x-goog-api-key'], GEMINI_KEY);
   assert.equal(call.init.method, 'POST');
 
@@ -138,6 +138,19 @@ test('자유 질문만 AI로 — usedAi:true, 답변·상황 요약·모델이 �
   assert.match(sent, /오늘 비 오는데 아기랑 뭐 할까/);
   // 키는 응답 어디에도 없다.
   assert.ok(!JSON.stringify(res.body).includes(GEMINI_KEY));
+});
+
+test('Gemini 요청 본문에는 thinkingConfig를 넣지 않는다 (3.5-flash-lite가 400으로 거절)', async (t) => {
+  const fetchImpl = fakeAi();
+  const s = await startTestServer({ env: { GEMINI_API_KEY: GEMINI_KEY }, fetchImpl });
+  t.after(() => s.close());
+
+  const res = await s.post('/api/voice', { text: UNKNOWN });
+  assert.equal(res.body.usedAi, true);
+  const sent = JSON.stringify(fetchImpl.calls[0].payload);
+  assert.ok(!sent.includes('thinkingConfig'));
+  assert.ok(!sent.includes('thinkingBudget'));
+  assert.equal(fetchImpl.calls[0].payload.generationConfig.thinkingConfig, undefined);
 });
 
 test('키가 없으면 AI를 부르지 않고 기존 안내로 답한다', async (t) => {
@@ -230,7 +243,7 @@ test('프로바이더를 강제했는데 그 키가 없으면 다른 쪽으로 �
   t.after(() => s.close());
 
   const config = await s.get('/api/config');
-  assert.deepEqual(config.body.ai, { configured: false, provider: 'gemini', model: 'gemini-2.5-flash' });
+  assert.deepEqual(config.body.ai, { configured: false, provider: 'gemini', model: 'gemini-3.5-flash-lite' });
   const res = await s.post('/api/voice', { text: UNKNOWN });
   assert.equal(res.body.usedAi, false);
   assert.equal(fetchImpl.calls.length, 0);
@@ -249,14 +262,14 @@ test('HOMEHUB_AI_CHAT=0이면 키가 있어도 AI를 부르지 않는다', async
 });
 
 test('/api/config · /api/status는 { configured, provider, model }만 알려 주고 키는 없다', async (t) => {
-  const s = await startTestServer({ env: { GEMINI_API_KEY: GEMINI_KEY, HOMEHUB_GEMINI_MODEL: 'gemini-2.5-flash' } });
+  const s = await startTestServer({ env: { GEMINI_API_KEY: GEMINI_KEY, HOMEHUB_GEMINI_MODEL: 'gemini-3.5-flash-lite' } });
   t.after(() => s.close());
 
   const config = await s.get('/api/config');
-  assert.deepEqual(config.body.ai, { configured: true, provider: 'gemini', model: 'gemini-2.5-flash' });
+  assert.deepEqual(config.body.ai, { configured: true, provider: 'gemini', model: 'gemini-3.5-flash-lite' });
 
   const status = await s.get('/api/status');
-  assert.deepEqual(status.body.ai, { configured: true, provider: 'gemini', model: 'gemini-2.5-flash' });
+  assert.deepEqual(status.body.ai, { configured: true, provider: 'gemini', model: 'gemini-3.5-flash-lite' });
 
   for (const body of [config.body, status.body]) {
     const raw = JSON.stringify(body);
@@ -330,5 +343,5 @@ test('도우미 함수 — 상황 요약·한 줄 다듬기·비밀 지우기·�
   assert.deepEqual(resolveProvider({ ai: { provider: 'auto' } }), { enabled: true, provider: null, key: '', model: '' });
   assert.deepEqual(publicAiInfo({ ai: { provider: 'auto', openaiKey: OPENAI_KEY } }), { configured: true, provider: 'openai', model: 'gpt-4o-mini' });
   // 모델 이름에 이상한 글자가 오면 기본값으로 되돌린다(헤더·URL에 그대로 들어가므로).
-  assert.deepEqual(publicAiInfo({ ai: { provider: 'gemini', geminiKey: GEMINI_KEY, geminiModel: '../../evil' } }), { configured: true, provider: 'gemini', model: 'gemini-2.5-flash' });
+  assert.deepEqual(publicAiInfo({ ai: { provider: 'gemini', geminiKey: GEMINI_KEY, geminiModel: '../../evil' } }), { configured: true, provider: 'gemini', model: 'gemini-3.5-flash-lite' });
 });

@@ -42,7 +42,7 @@
   "weather": {
     "place": "대구", "temp": 3, "cond": "맑음", "icon": "clear", "dust": "보통"
   },
-  "ai": { "configured": true, "provider": "gemini", "model": "gemini-2.5-flash" },
+  "ai": { "configured": true, "provider": "gemini", "model": "gemini-3.5-flash-lite" },
   "office": {
     "messages": [
       { "text": "현관 센서 배터리 교체 필요", "time": "22:10" }
@@ -364,7 +364,7 @@
   "ok": true,
   "handled": true,
   "usedAi": true,
-  "ai": { "provider": "gemini", "model": "gemini-2.5-flash" },
+  "ai": { "provider": "gemini", "model": "gemini-3.5-flash-lite" },
   "text": "오늘 비 오는데 아기랑 뭐 할까?",
   "intents": ["ai.chat"],
   "commands": [],
@@ -384,7 +384,7 @@
 | `HOMEHUB_AI_PROVIDER` | `auto` | `auto`는 설정된 키로 자동 선택(Gemini 먼저, 없으면 OpenAI). `gemini`·`openai`로 고정할 수 있고, 고정한 키가 없으면 다른 쪽으로 넘어가지 않고 `configured: false`입니다. |
 | `HOMEHUB_GEMINI_API_KEY` / `GEMINI_API_KEY` | – | Gemini 키. `HOMEHUB_` 쪽이 우선 |
 | `HOMEHUB_OPENAI_API_KEY` / `OPENAI_API_KEY` | – | OpenAI 키. `HOMEHUB_` 쪽이 우선 |
-| `HOMEHUB_GEMINI_MODEL` | `gemini-2.5-flash` | Gemini 모델(`thinkingBudget: 0`으로 8초 안에 답하게) |
+| `HOMEHUB_GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini 모델. 요청 본문에 `thinkingConfig`는 넣지 않음(`3.5-flash-lite`가 400 INVALID_ARGUMENT로 거절) |
 | `HOMEHUB_OPENAI_MODEL` | `gpt-4o-mini` | OpenAI 모델 |
 | `HOMEHUB_AI_TIMEOUT_MS` | `8000` | 한 질문의 제한 시간(200ms~20초) |
 | `HOMEHUB_AI_CHAT` | `1` | `0`이면 키가 있어도 AI 대화를 쓰지 않음 |
@@ -936,7 +936,7 @@ curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
 | `HOMEHUB_AI_PROVIDER` | `auto` | `auto` \| `gemini` \| `openai` — 하이브리드 AI 대화 프로바이더 |
 | `HOMEHUB_GEMINI_API_KEY` / `GEMINI_API_KEY` | – | Gemini 키(서버에만). 있으면 자유 질문을 Gemini로 |
 | `HOMEHUB_OPENAI_API_KEY` / `OPENAI_API_KEY` | – | OpenAI 키(서버에만). Gemini 키가 없으면 자유 질문을 OpenAI로 |
-| `HOMEHUB_GEMINI_MODEL` / `HOMEHUB_OPENAI_MODEL` | `gemini-2.5-flash` / `gpt-4o-mini` | AI 모델 이름 |
+| `HOMEHUB_GEMINI_MODEL` / `HOMEHUB_OPENAI_MODEL` | `gemini-3.5-flash-lite` / `gpt-4o-mini` | AI 모델 이름 |
 | `HOMEHUB_AI_TIMEOUT_MS` | `8000` | 자유 질문 한 건의 제한 시간(200~20000ms) |
 
 ## 15. 테스트
