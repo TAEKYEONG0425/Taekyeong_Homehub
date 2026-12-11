@@ -198,13 +198,48 @@ test('연장 칩은 손가락으로 잡기 넉넉한 높이·여백을 갖는다
 });
 
 test('연장 바에 빨간 [입실 취소] 칩이 연장 취소 바로 옆에 있다', () => {
-  assert.match(html, /class="ext-chip cancel" data-ext="cancel" draggable="true">연장 취소<\/button>\s*<button type="button" class="ext-chip vacate" data-ext="vacate" draggable="true">입실 취소<\/button>/);
+  assert.match(html, /class="ext-chip cancel" data-ext="cancel" draggable="true"><span class="ext-lbl">연장 취소<\/span><\/button>\s*<button type="button" class="ext-chip vacate" data-ext="vacate"><span class="ext-lbl">입실 취소<\/span><\/button>/);
   assert.match(rule('.ext-chip.vacate'), /background:#F3B8B8/);
   assert.match(rule('.ext-chip.vacate'), /color:#5C1010/);
   assert.match(rule('.ext-chip.vacate.selected'), /background:#E48484/);
   // 보드에서 입실 취소 칩을 끌고 올 때/칩을 먼저 눌렀을 때 빨간 표시
   assert.match(css, /#roomBoard \.room-card\.drop-vacate\{/);
   assert.match(css, /#roomBoard\.vacate-mode \.room-card\.occupied::after\{content:'입실 취소'/);
+});
+
+test('[입실 취소] 칩은 끌기가 아니라 누르기 전용 (연장 칩 드래그는 유지)', () => {
+  // 칩 자체가 draggable 이 아니다 — 길게 눌러도 드래그 고스트가 생기지 않는다
+  assert.doesNotMatch(html, /class="ext-chip vacate"[^>]*draggable="true"/, '입실 취소 칩이 아직 draggable=true');
+  assert.match(rule('.ext-chip.vacate'), /cursor:pointer/, '손가락/마우스 커서가 끌기(grab)가 아니라 누르기(pointer)여야 함');
+  // 터치 길게 누르기 드래그 대상에서도 빠진다
+  assert.match(app, /el\.dataset\.ext === 'vacate'\) return null;/, 'draggableCardFrom 이 입실 취소 칩을 걸러 내지 않음');
+  // 끌기 payload 로도 잡히지 않는다(연장 시간 칩은 그대로 끌 수 있다)
+  assert.match(app, /el\.dataset\.ext !== 'vacate'\) return \{ kind: 'ext', id: el\.dataset\.ext \};/);
+  // 기존 드래그 경로(방 카드 → 미배정 칸)는 남아 있다
+  assert.match(app, /function touchDropTargetAt\(x, y\)[\s\S]{0,300}closest\('#unassignedCard'\)/);
+  assert.match(html, /id="unDropHint"/);
+});
+
+test('연장 바 정돈 — 윗줄 연장 3칸(균등 3열) · 아랫줄 취소 2칸(균등 2열)', () => {
+  // 마크업: 시간 칩 3개가 한 줄, 연장 취소·입실 취소가 다음 줄
+  assert.match(html, /class="extend-row extend-row-time">\s*<button[^>]*data-ext="90"[\s\S]*?data-ext="180"[\s\S]*?data-ext="300"[\s\S]*?<\/div>\s*<div class="extend-row extend-row-manage">/);
+  // 칩이 뒤죽박죽 줄바꿈되지 않게 격자로 균등 배분
+  assert.match(rule('.extend-bar'), /display:grid/);
+  assert.doesNotMatch(rule('.extend-bar'), /flex-wrap:wrap/);
+  assert.match(rule('.extend-row-time'), /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
+  assert.match(rule('.extend-row-manage'), /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  // 칸 폭을 꽉 채워 세 칸·두 칸이 같은 폭으로 서고, 긴 글씨는 말줄임
+  assert.match(rule('.ext-chip'), /width:100%/);
+  assert.match(rule('.ext-chip'), /flex-direction:column/);
+  assert.match(rule('.ext-lbl'), /text-overflow:ellipsis/);
+  // 안내 문구는 격자 전체 폭 한 줄
+  assert.match(rule('.extend-hint'), /grid-column:1\/-1/);
+  // 마크업이 바뀐 만큼 CSS·JS 캐시도 함께 새로 받아야 한다(폰/웹뷰 캐시 버스트)
+  const cssV = /style\.css\?v=([0-9a-z]+)/.exec(html);
+  const appV = /app\.js\?v=([0-9a-z]+)/.exec(html);
+  assert.ok(cssV && appV, 'style.css/app.js 버전 쿼리가 없음');
+  assert.equal(cssV[1], appV[1], 'style.css 와 app.js 캐시 버전이 어긋나면 옛 CSS + 새 마크업으로 깨짐');
+  assert.notEqual(cssV[1], '20261212d', '연장 바를 바꿨는데 캐시 버전이 그대로');
 });
 
 test('입실 취소는 호실을 비우고 미배정으로 되돌린다 (서버·화면 배선)', () => {
@@ -231,4 +266,35 @@ test('입실 취소는 호실을 비우고 미배정으로 되돌린다 (서버�
   assert.equal(CalendarLib.removeRoomNumber('305미니-차유미(때)차 3257. 미리주차'), '미니-차유미(때)차 3257. 미리주차');
   assert.equal(CalendarLib.removeRoomNumber('디럭스-김(현)도'), '디럭스-김(현)도');
   assert.equal(CalendarLib.removeRoomNumber('307대실-전혜수(현)도 15-20'), '대실-전혜수(현)도 15-20');
+});
+
+test('연장 바 칩 클릭 — [입실 취소](data-ext="vacate")가 NaN이 아니라 \'vacate\'로 선택된다', () => {
+  // app.js 의 chip.onclick 본문을 그대로 떼어 내 mock으로 실행한다(글자만 보는 검사가 아니라 실제 동작 검사).
+  const m = /chip\.onclick = \(e\) => \{([\s\S]*?)\n    \};/.exec(app);
+  assert.ok(m, 'chip.onclick 핸들러를 app.js에서 찾지 못함');
+  const body = m[1];
+  // 예전 버그 모양(Number(chip.dataset.ext) 하나로 뭉뚱그리기)이 남아 있지 않다
+  assert.doesNotMatch(body, /const v = chip\.dataset\.ext === 'cancel' \? 'cancel' : Number\(chip\.dataset\.ext\);/);
+
+  const click = (ext, selected) => {
+    const picked = [];
+    const fn = new Function('e', 'chip', 'suppressClickUntil', 'selectedExtend', 'setExtendSelection', body);
+    fn({ preventDefault() {} }, { dataset: { ext } }, 0, selected, v => picked.push(v));
+    return picked;
+  };
+
+  // 입실 취소: 'vacate' 글자가 그대로 선택된다(NaN이면 아무것도 선택되지 않던 버그)
+  assert.deepEqual(click('vacate', null), ['vacate'], '입실 취소 칩이 vacate로 선택되지 않음');
+  // 이미 선택된 입실 취소를 다시 누르면 해제
+  assert.deepEqual(click('vacate', 'vacate'), [null], '입실 취소 칩 재클릭 시 해제되지 않음');
+  // 연장 취소도 글자 그대로
+  assert.deepEqual(click('cancel', null), ['cancel']);
+  // 연장 시간 칩은 숫자로 (문자열 '90'과 숫자 90이 섞이지 않게)
+  assert.deepEqual(click('90', null), [90]);
+  assert.deepEqual(click('180', null), [180]);
+  assert.deepEqual(click('300', null), [300]);
+  // 이미 선택된 연장 시간을 다시 누르면 해제(String/Number 혼용 비교로 어긋나지 않게)
+  assert.deepEqual(click('90', 90), [null]);
+  // 모르는 값은 조용히 NaN이 되지 않고 숫자 변환을 거친다(방어)
+  assert.deepEqual(click('120', null), [120]);
 });

@@ -674,9 +674,12 @@ function showAssignMsg(text, isErr) {
 }
 
 // ---- 호실 연장 (태경님 2026-12-11) ------------------------------------------
-// 미배정 위 칩 바: 1시간 30분(12:30) · 3시간(14:00) · 5시간(16:00) · 연장 취소 · 입실 취소.
-// 칩을 투숙 중인 호실 카드에 끌어다 놓거나(마우스·터치), 칩을 누른 뒤 방을 누르면
-// 결제필요/결제완료를 묻는 창이 뜨고, '연장 취소' 칩은 바로 해제한다.
+// 미배정 위 칩 바: 윗줄 연장 3칸(1시간 30분(12:30) · 3시간(14:00) · 5시간(16:00)),
+// 아랫줄 취소 2칸(연장 취소 · 입실 취소) — 균등 3열/2열로 정돈(태경님 2026-12-12).
+// **기본은 탭**: 칩을 누른 뒤 호실 카드를 누른다(칩 클릭 → setExtendSelection → 방 클릭).
+// 연장 시간 칩은 투숙 중인 호실 카드에 끌어다 놓아도 된다(마우스·터치).
+// '입실 취소'는 탭 전용(끌기 없음) — 방 카드를 미배정 칸으로 직접 끌어 빼는 길은 그대로 둔다.
+// 연장은 결제필요/결제완료를 묻는 창이 뜨고, '연장 취소' 칩은 바로 해제한다.
 // '입실 취소' 칩은 그 예약의 호실을 비워 미배정으로 되돌리고 방을 빈 방으로 초기화한다
 // (구글 캘린더 제목에서도 호실 번호를 뗀다 — 실행취소로 되돌릴 수 있다. 태경님 2026-12-12).
 let selectedExtend = null;   // null | 90 | 180 | 300 | 'cancel' | 'vacate'
@@ -766,7 +769,9 @@ function initExtendBar() {
     chip.onclick = (e) => {
       e.preventDefault();
       if (Date.now() < suppressClickUntil) return;
-      const v = chip.dataset.ext === 'cancel' ? 'cancel' : Number(chip.dataset.ext);
+      // 'cancel'(연장 취소)·'vacate'(입실 취소)는 글자 그대로, 연장 시간(90/180/300)만 숫자로
+      const raw = chip.dataset.ext;
+      const v = (raw === 'cancel' || raw === 'vacate') ? raw : Number(raw);
       setExtendSelection(String(selectedExtend) === String(v) ? null : v);
     };
     // PC 마우스: 칩을 끌어서 투숙 카드에 놓기
@@ -2137,8 +2142,9 @@ let press = null; // 지금 꾹 누르고 있는 카드 { el, x, y, startedAt, m
 function dragPayloadOf(el) {
   if (el.classList.contains('un-card')) return { kind: 'u', id: el.dataset.uid };
   if (el.dataset.bookingId) return { kind: 'b', id: el.dataset.bookingId };
-  // 호실 연장 칩(1시간 30분·3시간·5시간·연장 취소·입실 취소)도 끌 수 있다
-  if (el.classList.contains('ext-chip') && el.dataset.ext) return { kind: 'ext', id: el.dataset.ext };
+  // 호실 연장 칩(1시간 30분·3시간·5시간·연장 취소)도 끌 수 있다
+  // 단, [입실 취소]는 태경님 요청(2026-12-12)대로 '누르기' 전용 — 끌기 대상에서 뺀다.
+  if (el.classList.contains('ext-chip') && el.dataset.ext && el.dataset.ext !== 'vacate') return { kind: 'ext', id: el.dataset.ext };
   return null;
 }
 function clearDropHighlight() {
@@ -2272,7 +2278,10 @@ function resetDragArtifacts() {
 //   바뀌어 손가락 이벤트를 놓치는 일이 있었다(특히 안드로이드 WebView).
 function draggableCardFrom(target) {
   if (!target || !target.closest) return null;
-  return target.closest('.un-card, #roomBoard .room-card.occupied, #extendBar .ext-chip');
+  const el = target.closest('.un-card, #roomBoard .room-card.occupied, #extendBar .ext-chip');
+  // [입실 취소] 칩은 끌지 않는다 — 길게 눌러도 드래그가 시작되지 않고 그냥 탭(선택)으로 끝난다.
+  if (el && el.classList.contains('ext-chip') && el.dataset.ext === 'vacate') return null;
+  return el;
 }
 function cancelPress() {
   if (!press) return;
