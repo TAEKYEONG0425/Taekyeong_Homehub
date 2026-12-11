@@ -1,0 +1,4 @@
+# StayOps runtime state — sample data + user edits, do not commit.
+data/state.json
+data/state.json.corrupt-*
+data/state.json.tmp-*

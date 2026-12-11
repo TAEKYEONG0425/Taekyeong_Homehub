@@ -67,7 +67,7 @@ function renderRules() {
 }
 
 function renderComps() {
-  const ours = types[0] ? types[0].basePrice : 55000;
+  const ours = types.find(t => t.id === 'DLX')?.basePrice || 85000;
   const inR = comps.filter(c => c.inRadius);
   const avg = inR.length ? Math.round(inR.reduce((s, c) => s + c.prices.weekday, 0) / inR.length) : 0;
   const rec = Math.round(avg * 1.0);
@@ -76,7 +76,7 @@ function renderComps() {
     return `<tr><td>${c.name}${c.inRadius ? '' : ' (반경 밖)'}</td><td>${c.distanceKm}km</td><td>${fmt(c.prices.weekday)}</td><td>${fmt(c.prices.weekend)}</td><td>${fmt(c.prices.sameDay)}</td><td>${diff > 0 ? '+' : ''}${fmt(diff)}</td><td>${c.inRadius ? fmt(rec) : '—'}</td></tr>`;
   }).join('');
   const max = Math.max(ours, ...comps.map(c => c.prices.weekday));
-  $('#compChart').innerHTML = `<div class="bar ours"><i style="height:${ours / max * 120}px"></i>우리(스탠다드)<br>${fmt(ours)}</div>` + comps.filter(c => c.inRadius).map(c => `<div class="bar"><i style="height:${c.prices.weekday / max * 120}px"></i>${c.name}<br>${fmt(c.prices.weekday)}</div>`).join('') + `<div class="summary">반경 ${radiusKm}km 내 경쟁가 평일 평균 ${fmt(avg)} · 추천 평일가 ${fmt(rec)} (평균 기준, 최종 가격은 사장 결정)</div>`;
+  $('#compChart').innerHTML = `<div class="bar ours"><i style="height:${ours / max * 120}px"></i>우리(디럭스)<br>${fmt(ours)}</div>` + comps.filter(c => c.inRadius).map(c => `<div class="bar"><i style="height:${c.prices.weekday / max * 120}px"></i>${c.name}<br>${fmt(c.prices.weekday)}</div>`).join('') + `<div class="summary">반경 ${radiusKm}km 내 경쟁가 평일 평균 ${fmt(avg)} · 추천 평일가 ${fmt(rec)} (평균 기준, 최종 가격은 사장 결정)</div>`;
 }
 
 $('#viewSel').onchange = renderCalendar; $('#typeFilter').onchange = renderCalendar; $('#channelFilter').onchange = renderCalendar; $('#baseDate').onchange = renderCalendar;
