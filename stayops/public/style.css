@@ -131,11 +131,11 @@ button.kpi{cursor:pointer}
 .ch-chip.unknown{opacity:.75}
 .ch-chip .ch-name{font-weight:700}
 /* 브랜드별 서체 느낌 — 별도 웹폰트 없이 굵기·기울기·자간으로 구분 */
-.ch-chip.ch-agoda .ch-name{font-family:'Poppins','Nunito','Noto Sans KR',system-ui,sans-serif;font-weight:800;letter-spacing:-.01em}
-.ch-chip.ch-yeogi .ch-name{font-weight:900;font-style:italic;letter-spacing:-.04em}
-.ch-chip.ch-nol .ch-name{font-weight:900;letter-spacing:.04em}
-.ch-chip.ch-kkulstay .ch-name{font-weight:800;letter-spacing:.01em}
-.ch-chip.ch-naver .ch-name{font-weight:800;letter-spacing:-.03em}
+.ch-chip.ch-agoda .ch-name,.ch-card.ch-agoda .ch-name{font-family:'Poppins','Nunito','Noto Sans KR',system-ui,sans-serif;font-weight:800;letter-spacing:-.01em}
+.ch-chip.ch-yeogi .ch-name,.ch-card.ch-yeogi .ch-name{font-weight:900;font-style:italic;letter-spacing:-.04em}
+.ch-chip.ch-nol .ch-name,.ch-card.ch-nol .ch-name{font-weight:900;letter-spacing:.04em}
+.ch-chip.ch-kkulstay .ch-name,.ch-card.ch-kkulstay .ch-name{font-weight:800;letter-spacing:.01em}
+.ch-chip.ch-naver .ch-name,.ch-card.ch-naver .ch-name{font-weight:800;letter-spacing:-.03em}
 .ch-chip .ch-meta{font-size:10px;font-weight:600;color:#8B7F6B}
 .ch-chip .ch-initial{display:none}
 .ch-closed{background:#FBE3E1;color:#A8322B;border-radius:6px;padding:0 4px;font-size:9.5px;font-weight:800}
@@ -151,6 +151,24 @@ button.kpi{cursor:pointer}
 .mini:hover{filter:brightness(1.05)}
 .ch-msg{flex-basis:100%;font-size:11px;color:#7A6D57;min-height:0}
 .ch-msg:empty{display:none}
+.mini:disabled{opacity:.45;cursor:wait}
+
+/* 5개 채널 카드 (예약·작업 탭) */
+.ch-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px;margin-top:10px}
+.ch-card{background:#FFFDF8;border:1px solid #E9DFCB;border-left:4px solid var(--ch,#999);border-radius:12px;padding:10px 11px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.ch-card-head{display:flex;align-items:center;gap:6px}
+.ch-card-head .dot{width:9px;height:9px;border-radius:50%;background:var(--ch,#999);flex:none}
+.ch-card-head .ch-name{font-weight:800;font-size:13px}
+.ch-card-pill{margin-left:auto;font-size:10.5px;font-weight:800;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.ch-card-pill.on{background:#E7F6EC;color:#146B45}
+.ch-card-pill.off{background:#FBE6E4;color:#A02A24}
+.ch-card-pill.unknown{background:#F1EDE4;color:#7A6D57}
+.ch-card-lines{display:flex;flex-direction:column;gap:2px;font-size:11.5px;color:#5A4E3C}
+.ch-card-lines .closed{color:#A02A24;font-weight:800}
+.ch-card-lines .err{color:#A02A24}
+.ch-card-btns{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:2px}
+.ch-card-link{margin-left:auto;font-size:11px;font-weight:700;color:#7A6D57}
+.ch-cards .hint{grid-column:1/-1}
 
 /* 메뉴 */
 .segmented{display:flex;gap:4px;background:#F1E7D3;border:1px solid #E4D6BC;border-radius:14px;padding:4px;margin-top:10px}

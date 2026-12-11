@@ -79,6 +79,7 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   if (b.dataset.tab === 'calendar') scheduleWeekCellWidth();
   if (b.dataset.tab === 'competitors') renderComps(); // 숨김 상태에선 위치 계산이 0이 되므로 탭이 보인 뒤 다시 그린다
   if (b.dataset.tab === 'settings') loadSettings();      // 웹 설정(채널·요금)은 #settings 로만 연다
+  if (b.dataset.tab === 'work') { loadChannelStatus(); loadChannelJobs(); loadTodayRemaining(); } // 예약·작업 탭을 열면 채널 카드·작업 목록을 바로 갱신
 });
 // 모바일: 헤더의 서브탭 대신 툴바의 '보기' 선택으로 같은 전환
 $('#viewSelect').onchange = (e) => {
@@ -284,6 +285,7 @@ async function loadAll() {
   }
   const rb = $('#remainBadge');
   const rem = st.remainingToday, tot = st.roomsTotal;
+  todayRemaining = rem; todayRoomsTotal = tot; // 채널 카드 '오늘 잔여 N실 (전체)'도 같은 값
   // 잔여 문구: 0실 이하 '마감', 1~2실 '마감 임박', 3~4실 '거의 만실' (board-meta.js 한 곳)
   const rs = BoardMeta && BoardMeta.remainStatus ? BoardMeta.remainStatus(rem, tot) : null;
   if (rs) {
@@ -910,6 +912,7 @@ async function loadChannelStatus() {
     if (data && !Array.isArray(data) && data.bridge) bridgeInfo = data.bridge;
   } catch (e) { channelStatus = null; }
   renderChannelBadges();
+  renderChannelCards();
 }
 function renderChannelBadges() {
   const wrap = $('#channelBadges');
@@ -933,6 +936,58 @@ function renderChannelBadges() {
     return `<span class="ch-chip ${on ? 'on' : 'off'} ch-${id}" style="--ch:${on ? color : '#e06a6a'}" title="${tip}" aria-label="${tip}"><i class="dot"></i><span class="ch-name">${name}</span>${closed}${pend}<span class="ch-meta">${metaTxt}</span></span>`;
   }).join('');
 }
+
+// ---- 5개 채널 카드 (예약·작업 탭) --------------------------------------------
+// 순수 렌더는 public/channel-cards.js(StayOpsChannelCards) — Node 테스트도 같은 함수를 쓴다.
+// 여기서는 API 호출·버튼 동작·자동 새로고침만 맡는다. 잔여 객실 수는 채널별이
+// 아니라 모텔 전체 값이라 카드에 '(전체)'라고 밝힌다(channel-cards.js).
+let todayRemaining = null, todayRoomsTotal = null;
+function renderChannelCards() {
+  const wrap = $('#channelCards');
+  if (!wrap) return;
+  if (typeof StayOpsChannelCards === 'undefined') { wrap.innerHTML = '<span class="hint">채널 카드 모듈을 불러오지 못했어요.</span>'; return; }
+  wrap.innerHTML = StayOpsChannelCards.renderChannelCardsHTML({
+    channels, status: channelStatus, remaining: todayRemaining, roomsTotal: todayRoomsTotal,
+  });
+}
+async function loadTodayRemaining() {
+  try {
+    const st = await api('/api/status');
+    todayRemaining = st.remainingToday; todayRoomsTotal = st.roomsTotal;
+  } catch (_) { todayRemaining = null; todayRoomsTotal = null; }
+  renderChannelCards();
+}
+// 채널 카드 버튼(닫기·열기·동기화) — 한 번의 클릭 위임으로 처리한다.
+// 닫기는 전체 마감과 같은 확인 모달을 쓰되, 대상 채널만 닫는다.
+let pendingChannelClose = 'all'; // 'all' | 채널 id
+$('#channelCards')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-ch-action]');
+  if (!btn || btn.disabled) return;
+  const id = btn.dataset.ch, action = btn.dataset.chAction;
+  const meta = channels.find(c => c.id === id);
+  const name = meta ? meta.name.replace(' (NOL)', '') : id;
+  if (action === 'close') {
+    pendingChannelClose = id;
+    $('#closeConfirmText').textContent = `${baseDate || todayStr} ${name} 채널만 만실 마감할까요? 실제 외부 사이트에 반영됩니다.`;
+    $('#closeConfirmMsg').textContent = '';
+    $('#closeConfirmModal').style.display = 'flex';
+    return;
+  }
+  btn.disabled = true;
+  try {
+    if (action === 'open') {
+      const r = await api('/api/channels/' + id + '/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, confirm: true }) });
+      channelActionMsg(name + ' 열기 요청됨: ' + describeChannelResult(r));
+    } else if (action === 'sync') {
+      const r = await api('/api/channels/' + id + '/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+      const job = (r.jobs && r.jobs[0]) || null;
+      channelActionMsg(name + ': ' + (job ? '작업 ' + job.id + ' (' + job.status + ')' : (r.note || '동기화 요청됨')));
+    }
+    await loadChannelStatus(); await loadChannelJobs();
+  } catch (err) {
+    channelActionMsg(name + ' ' + (action === 'open' ? '열기' : '동기화') + ' 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true);
+  } finally { btn.disabled = false; }
+});
 
 const JOB_STATUS_KO = { needs_approval: '승인 필요', queued: '대기중', pending_bridge: '브리지 대기중', claimed: '진행 준비', running: '실행 중', done: '완료', failed: '실패' };
 const JOB_ACTION_KO = { 'close-today': '오늘 만실 마감', 'open-today': '1실 열기', 'sync': '채널 동기화', 'update-price': '가격 변경' };
@@ -988,7 +1043,9 @@ function channelActionMsg(text, isErr) {
   if (el) { el.textContent = text; el.style.color = isErr ? '#b71c1c' : ''; }
 }
 // 실제 마감: 확인 다이얼로그를 한 번 더 띄우고 confirm:true로 보낸다.
+// pendingChannelClose가 채널 id면 그 채널만, 'all'이면 5개 채널 모두.
 $('#closeTodayBtn').onclick = () => {
+  pendingChannelClose = 'all';
   const d = baseDate || todayStr;
   $('#closeConfirmText').textContent = `${d} 5개 채널(아고다·여기어때·놀·꿀스테이·네이버)을 모두 만실 마감할까요? 실제 외부 사이트에 반영됩니다.`;
   $('#closeConfirmMsg').textContent = '';
@@ -998,13 +1055,17 @@ $('#closeCancelBtn').onclick = () => { $('#closeConfirmModal').style.display = '
 $('#closeConfirmModal').onclick = (e) => { if (e.target.id === 'closeConfirmModal') $('#closeConfirmModal').style.display = 'none'; };
 $('#closeDryRunBtn').onclick = async () => {
   try {
-    const r = await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, dryRun: true }) });
+    const r = pendingChannelClose === 'all'
+      ? await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, dryRun: true }) })
+      : await api('/api/channels/' + pendingChannelClose + '/close', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, dryRun: true }) });
     $('#closeConfirmMsg').textContent = '모의 실행 결과: ' + describeChannelResult(r);
   } catch (err) { $('#closeConfirmMsg').textContent = '모의 실행 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)'; }
 };
 $('#closeConfirmBtn').onclick = async () => {
   try {
-    const r = await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, confirm: true }) });
+    const r = pendingChannelClose === 'all'
+      ? await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, confirm: true }) })
+      : await api('/api/channels/' + pendingChannelClose + '/close', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, confirm: true }) });
     $('#closeConfirmModal').style.display = 'none';
     channelActionMsg('마감 요청됨: ' + describeChannelResult(r));
     await loadChannelStatus(); await loadChannelJobs();
@@ -2239,6 +2300,13 @@ if ($('#memoInput')) {
 // 다른 폰에서 적은 메모가 1분 안에 보이게 조용히 다시 불러온다.
 setInterval(() => { if (!document.hidden) reloadMemos(); }, 60000);
 setInterval(refreshUndoState, 20000);
+// 채널 카드·작업 목록 15초 자동 새로고침 — 예약·작업 탭이 보이고 있을 때만,
+// 화면이 안 보이면(document.hidden) 건너뛴다. (memos 60초·undo 20초와 같은 패턴)
+setInterval(() => {
+  if (document.hidden) return;
+  if (!$('#tab-work')?.classList.contains('active')) return;
+  loadChannelStatus(); loadChannelJobs(); loadTodayRemaining();
+}, 15000);
 
 // ---- 영업일 11:00 경계 감시 -------------------------------------------------
 // 홈허브 아이패드는 하루 종일 켜 둔다. 11:00이 지나면 달력의 '오늘'과 호실 카드판
