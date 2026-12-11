@@ -38,7 +38,8 @@ function chShort(id) { return CH_SHORT[id] || chName(id); }
 //   야놀자 #FF3478 · 여기어때 #FF3B5C · 아고다 #6C2FF2 · 꿀스테이 #FFB300 · 네이버 #03C75A · 직접 #607D8B
 const CH_FULL = { nol: '야놀자', yeogi: '여기어때', agoda: '아고다', kkulstay: '꿀스테이', naver: '네이버', manual: '직접', google: '구글', cash: '현금', card: '카드' };
 const CH_CLASS = { nol: 'ch-nol', yeogi: 'ch-yeogi', agoda: 'ch-agoda', kkulstay: 'ch-kkulstay', naver: 'ch-naver', manual: 'ch-direct', google: 'ch-google', cash: 'ch-cash', card: 'ch-card' };
-const CH_BRAND = { nol: '#FF3478', yeogi: '#FF3B5C', agoda: '#6C2FF2', kkulstay: '#FFB300', naver: '#03C75A', manual: '#607D8B', google: '#4285F4', cash: '#0E9F6E', card: '#2563EB' };
+const CH_BRAND = { nol: '#FF3478', yeogi: '#FF3B5C', agoda: '#6C2FF2', kkulstay: '#FFB300', naver: '#03C75A', manual: '#607D8B', google: '#4285F4', cash: '#6B7280', card: '#6B7280' };
+// 현금·카드는 둘 다 회색으로 통일한다(태경님 2026-12-12) — 색이 아니라 배지 글자('현금'·'카드')로 구분한다.
 function chFull(id) { return CH_FULL[id] || chName(id); }
 function chBrand(id) { return CH_BRAND[id] || chColor(id); }
 function chBadgeClass(id) { return CH_CLASS[id] || 'ch-direct'; }
@@ -301,8 +302,10 @@ async function loadAll() {
   renderMemos();
   // 채널 목록: 현금·카드 분리(태경님 2026-12-11). 옛 '직접/전화'(manual) 예약이 남아 있으면
   // 필터·범례에만 같이 보여 주고, 새 예약 선택지에서는 뺀다(데이터 호환).
+  // 'Google Calendar'(google)는 예약 채널이 아니라 일정 동기화 원본이라 범례·필터에서 뺀다
+  // — 실제 예약 채널 + 현금/카드/직접만 보인다 (태경님 2026-12-12).
   const legacyManualUsed = bookings.some(b => b.channel === 'manual');
-  const visibleChannels = channels.filter(c => c.id !== 'manual' || legacyManualUsed);
+  const visibleChannels = channels.filter(c => c.id !== 'google' && (c.id !== 'manual' || legacyManualUsed));
   const pickChannels = channels.filter(c => c.id !== 'manual');
   $('#legend').innerHTML = visibleChannels.map(c => `<span class="lg"><i style="background:${c.color}"></i>${c.name.replace(' (NOL)', '')}</span>`).join('');
   const tf = $('#typeFilter');
@@ -1163,7 +1166,8 @@ function renderBoardChannelCounts() {
 // 예약 한 건 = 카드 한 장(칸). 대실 칸과 숙박 칸이 따로 서서 각각 다른 방으로 끌어 옮길 수 있다.
 //  - 대실 칸: '대실' 배지 · 대실 채널 · 대실 시간 · 대실 손님 이름만
 //  - 숙박 칸: '디럭스-연박(2박)' 같은 상품 배지 · 숙박 채널 · 숙박 손님 이름만 (+연장 바)
-//  - 호실 번호는 묶음의 첫 칸(좌상단)에 한 번만 붙인다 (태경님 2026-12-12)
+//  - 호실 번호는 칸마다 붙인다 — 2단(대실+숙박)에서 위·아래 칸 모두 자기 호실 번호를 보여 준다
+//    (태경님 2026-12-12: 처음엔 묶음 첫 칸에만 붙였는데, 아래 칸에도 번호가 보여야 함)
 function occupiedCellHtml(p) {
   const b = p.booking, room = p.room;
   const isDay = b.kind === 'dayuse' || b.stayType === '대실';
@@ -1219,7 +1223,7 @@ function renderBoard() {
             booking: cell.booking,
             room: r,
             date: baseDate,
-            showRoomNo: i === 0,
+            showRoomNo: true, // 위(대실)·아래(숙박) 칸이 각자 자기 호실 번호를 보여 준다 (태경님 2026-12-12)
             move: !!(move && !cell.isDayuse),
             extText: (ext && BoardMeta) ? BoardMeta.extensionText(ext) : '',
             extPaid: !!(ext && ext.payment === 'paid'),

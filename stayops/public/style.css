@@ -313,8 +313,9 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .rc-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
 .rc-ch.ch-naver{background:#03C75A}
 .rc-ch.ch-direct{background:#607D8B}
-.rc-ch.ch-cash{background:#0E9F6E}
-.rc-ch.ch-card{background:#2563EB}
+.rc-ch.ch-cash{background:#6B7280}
+/* 현금·카드 배지는 둘 다 회색(#6B7280)으로 통일 — 글자('현금'·'카드')로 구분한다 (태경님 2026-12-12) */
+.rc-ch.ch-card{background:#6B7280}
 .rc-ch.ch-google{background:#4285F4}
 /* 상품 타입 라벨 — 디럭스(파랑) / 미니(초록) / 미니↑(디럭스 방 업그레이드, 금색) / 대실(보라)
    클래스는 t- 접두사 — 전역 .mini(작은 버튼)와 겹치면 글자·여백이 커진다. */
@@ -466,8 +467,8 @@ body.dragging-active{user-select:none}
 .week-card .daily-toggle{padding:9px 2px 3px;font-size:12.5px}
 .week-card .daily-body{padding:0 2px 3px;border-top:0}
 .daily-toggle{
-  width:100%;display:flex;align-items:center;gap:8px;background:transparent;border:0;
-  padding:13px 14px;font-size:13px;font-weight:800;color:var(--ink);text-align:left;cursor:pointer;
+  width:100%;display:flex;align-items:center;justify-content:center;gap:8px;background:transparent;border:0;
+  padding:13px 14px;font-size:13px;font-weight:800;color:var(--ink);text-align:center;cursor:pointer;
 }
 .daily-toggle .chev{font-size:9px;color:var(--muted);transition:transform .18s ease;display:inline-block}
 .daily-toggle[aria-expanded="true"] .chev{transform:rotate(90deg)}
@@ -502,8 +503,8 @@ body.dragging-active{user-select:none}
 .dv-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
 .dv-ch.ch-naver{background:#03C75A}
 .dv-ch.ch-direct{background:#607D8B}
-.dv-ch.ch-cash{background:#0E9F6E}
-.dv-ch.ch-card{background:#2563EB}
+.dv-ch.ch-cash{background:#6B7280}
+.dv-ch.ch-card{background:#6B7280}
 .dv-ch.ch-google{background:#4285F4}
 .dv-when{margin-left:auto;font-size:10px;font-weight:800;color:var(--muted);letter-spacing:-.02em}
 .dv-row .dv-title{font-size:12.5px;font-weight:700;color:var(--ink);margin-top:3px;line-height:1.42;
@@ -593,8 +594,8 @@ body.dragging-active{user-select:none}
 .un-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
 .un-ch.ch-naver{background:#03C75A}
 .un-ch.ch-direct{background:#607D8B}
-.un-ch.ch-cash{background:#0E9F6E}
-.un-ch.ch-card{background:#2563EB}
+.un-ch.ch-cash{background:#6B7280}
+.un-ch.ch-card{background:#6B7280}
 .un-ch.ch-google{background:#4285F4}
 .un-meta{font-size:10px;color:var(--ink-2);font-weight:700;line-height:1.35;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

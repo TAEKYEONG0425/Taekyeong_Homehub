@@ -59,9 +59,11 @@ test('윗칸은 대실 정보만, 아랫칸은 숙박 배지만 — 디럭스-�
   // 숙박 칸: 연장 바는 숙박 칸 안에 붙는다(따로 떨어지지 않는다)
   assert.match(cell, /class="rc-ext/, '연장은 숙박 칸 안에');
   assert.match(css, /\.rc-ext\{/);
-  // 호실 번호는 묶음의 첫 칸(좌상단)에 한 번만
+  // 호실 번호는 칸마다 — 2단이면 위(대실)·아래(숙박) 칸 모두 자기 호실 번호를 보여 준다
+  // (태경님 2026-12-12: 처음엔 묶음 첫 칸에만 붙였는데, 아래 칸에도 번호가 보여야 함)
   assert.match(cell, /p\.showRoomNo \? `<span class="rc-no">/);
-  assert.match(app, /showRoomNo: i === 0/);
+  assert.match(app, /showRoomNo: true/);
+  assert.doesNotMatch(app, /showRoomNo: i === 0/, '첫 칸에만 호실 번호를 붙이는 예전 규칙');
 });
 
 test('2단 묶음은 1단 카드와 같은 행에서 세로 가운데 — 위 반틈·아래 반틈', () => {

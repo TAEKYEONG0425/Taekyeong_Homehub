@@ -88,8 +88,9 @@ const CONFIG = {
     { id: 'google', name: 'Google Calendar', color: '#4285F4' },
     // 현장 결제는 현금·카드를 따로 고른다(태경님 2026-12-11). 기존 데이터의 'manual'(직접/전화)은
     // legacy 표시로 남겨 읽기만 되게 하고, 새 예약 선택지에서는 뺀다.
-    { id: 'cash', name: '현금', color: '#0E9F6E', offline: true },
-    { id: 'card', name: '카드', color: '#2563EB', offline: true },
+    // 현금·카드는 둘 다 회색(#6B7280)으로 통일한다(태경님 2026-12-12) — 배지 글자로 구분된다.
+    { id: 'cash', name: '현금', color: '#6B7280', offline: true },
+    { id: 'card', name: '카드', color: '#6B7280', offline: true },
     { id: 'manual', name: '직접/전화', color: '#607D8B', offline: true, legacy: true },
   ],
 };
