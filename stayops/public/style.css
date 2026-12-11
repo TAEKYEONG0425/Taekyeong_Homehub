@@ -201,6 +201,36 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .board-key i{width:8px;height:8px;border-radius:3px;display:inline-block;margin-left:5px}
 .board-key .k-free{background:var(--green-bg);border:1px dashed var(--green-line)}
 .board-key .k-stay{background:var(--navy-2)}
+/* 범례 아래 오른쪽: 큰글씨 토글 · 실행취소 · 캘린더 반영 대기 */
+.board-side{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none;max-width:100%}
+.board-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+.lt-btn{
+  display:inline-flex;align-items:center;gap:3px;flex:none;
+  border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);
+  border-radius:999px;padding:3px 9px;font-size:10.5px;font-weight:800;cursor:pointer;white-space:nowrap;
+}
+.lt-btn:hover{background:var(--surface-2)}
+.lt-btn[aria-pressed="true"]{background:var(--navy);border-color:var(--navy);color:#fff;box-shadow:0 2px 8px -3px rgba(11,21,48,.6)}
+.undo-btn{
+  display:inline-flex;align-items:center;gap:3px;flex:none;
+  border:1px solid #e3c98f;background:#fffaf0;color:#7a5b12;
+  border-radius:999px;padding:3px 10px;font-size:10.5px;font-weight:900;cursor:pointer;white-space:nowrap;
+}
+.undo-btn:hover:not(:disabled){background:#fff3d6;border-color:var(--gold)}
+.undo-btn:disabled{opacity:.45;cursor:not-allowed;background:#f7f6f2;border-color:var(--line);color:var(--muted)}
+.undo-btn b{display:inline-flex;align-items:center;justify-content:center;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:var(--gold);color:#231a04;font-size:9px;font-weight:900}
+.cal-pending{font-size:9.5px;font-weight:800;color:#a5550d;background:var(--orange-bg);border:1px solid var(--orange-line);border-radius:999px;padding:1px 7px;white-space:nowrap}
+
+/* 주간 달력 월 표시 긴 바 */
+.cal-monthbar{
+  display:flex;align-items:center;gap:8px;margin:-1px 0 7px;padding:6px 11px;border-radius:11px;
+  background:linear-gradient(95deg,#0b1530,#1a2a4c 62%,#273a63);color:#fff;
+  font-size:15px;font-weight:900;letter-spacing:-.01em;line-height:1.25;
+  box-shadow:0 6px 14px -10px rgba(11,21,48,.85), inset 0 1px 0 rgba(255,255,255,.09);
+}
+.cal-monthbar::before{content:'';width:4px;height:17px;border-radius:2px;background:var(--gold);flex:none}
+.cal-monthbar b{font-weight:900}
+.cal-monthbar.multi{font-size:13px}
 
 /* 타입별 잔여 칩 */
 .type-remain{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 10px}
@@ -234,29 +264,43 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .room-card.occupied{border-left:3px solid var(--ch,#607d8b);padding-left:7px}
 .room-card.occupied.dayuse{background:linear-gradient(180deg,#fafaff,#eff0ff);border-color:var(--purple-line);border-left-color:var(--ch,#5b5bd6)}
 .room-card.occupied.move{background:linear-gradient(180deg,#fffaf3,#fff2e2);border-color:var(--orange-line);border-left-color:var(--orange)}
-.rc-top{display:flex;align-items:center;gap:3px;width:100%;min-width:0}
-.rc-top .rc-chip{margin-left:auto}
-.rc-chip{
-  display:inline-flex;align-items:center;justify-content:center;flex:none;
-  width:19px;height:19px;border-radius:7px;background:var(--ch,#607d8b);
-  color:#fff;font-size:9.5px;font-weight:900;box-shadow:inset 0 1px 0 rgba(255,255,255,.3);
+.rc-top{display:flex;align-items:flex-start;gap:2px;width:100%;min-width:0}
+/* 첫 줄 왼쪽: 호실 번호 + 상품 타입(디럭스 / 디럭스-연박(2박) / 미니↑ …) */
+.rc-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 3px;min-width:0;flex:1 1 auto}
+/* 첫 줄 오른쪽: 채널 풀네임 배지(야놀자·여기어때·아고다·꿀스테이·네이버·직접) */
+.rc-ch{
+  flex:none;margin-left:auto;font-size:8px;font-weight:900;line-height:1.5;
+  padding:0 4px;border-radius:5px;color:#fff;white-space:nowrap;letter-spacing:-.02em;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.28);
 }
+.rc-ch.ch-nol{background:#FF3478}
+.rc-ch.ch-yeogi{background:#FF3B5C}
+.rc-ch.ch-agoda{background:#6C2FF2}
+.rc-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
+.rc-ch.ch-naver{background:#03C75A}
+.rc-ch.ch-direct{background:#607D8B}
+.rc-ch.ch-google{background:#4285F4}
+/* 상품 타입 라벨 — 디럭스(파랑) / 미니(초록) / 미니↑(디럭스 방 업그레이드, 금색) / 대실(보라)
+   클래스는 t- 접두사 — 전역 .mini(작은 버튼)와 겹치면 글자·여백이 커진다. */
+.rc-type{font-size:8.5px;font-weight:800;border-radius:5px;padding:0 3px;line-height:1.45;white-space:nowrap;letter-spacing:-.03em}
+.rc-type.t-dlx{background:#e8eefb;color:#2b4a8b}
+.rc-type.t-mini{background:#e9f8f0;color:#1d7a4d}
+.rc-type.t-mini-up{background:linear-gradient(95deg,#f8d271,#e9b13a);color:#4a3305;box-shadow:0 0 0 1px rgba(170,120,20,.35)}
+.rc-type.t-day{background:var(--purple-bg);color:var(--purple)}
+.rc-type.t-unknown{background:#eef0f3;color:#5b6472}
+/* 둘째 줄: 손님 이름 + 대실 시간(15-20) — 시간은 이름 바로 옆에 */
+.rc-line{display:flex;align-items:flex-start;flex-wrap:wrap;gap:1px 3px;width:100%;min-width:0;margin-top:1px}
 .rc-name{
-  width:100%;font-size:10.8px;font-weight:700;color:var(--ink-2);line-height:1.22;
+  flex:0 1 auto;min-width:0;max-width:100%;font-size:10.6px;font-weight:700;color:var(--ink-2);line-height:1.16;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;
 }
+.rc-time{flex:none;font-size:8.5px;font-weight:900;color:var(--purple);background:var(--purple-bg);border-radius:5px;padding:0 3px;line-height:1.45;white-space:nowrap}
 .rc-tags{display:flex;align-items:flex-start;flex-wrap:wrap;gap:3px;width:100%;margin-top:1px}
 .rc-tags:empty{display:none}
 .rc-tag{font-size:8.5px;font-weight:800;border-radius:5px;padding:1px 4px;white-space:nowrap;line-height:1.5}
 .rc-tag.day{background:var(--purple-bg);color:var(--purple)}
 .rc-tag.move{background:var(--orange-bg);color:#a5550d}
-/* 상품 타입 배지 — 디럭스(파랑) / 미니(초록) / 미니가 디럭스 방을 쓰는 업그레이드(금색+↑)
-   클래스는 t- 접두사 — 전역 .mini(작은 버튼)와 겹치면 글자·여백이 커진다. */
-.rc-tag.type.t-dlx{background:#e8eefb;color:#2b4a8b}
-.rc-tag.type.t-mini{background:#e9f8f0;color:#1d7a4d}
-.rc-tag.type.t-mini-up{background:linear-gradient(95deg,#f8d271,#e9b13a);color:#4a3305;box-shadow:0 0 0 1px rgba(170,120,20,.35)}
-.rc-tag.type.t-mini-up::after{content:"↑";font-weight:900;margin-left:1px}
-.rc-tag.type.t-day{background:var(--purple-bg);color:var(--purple)}
+.rc-line .rc-tag{flex:none}
 #roomBoard.assigning .room-card.free{border-color:var(--gold);background:#fffaef;box-shadow:0 0 0 2px rgba(201,162,74,.25)}
 #roomBoard.assigning .room-card.free .rc-empty{color:#a9822f}
 .room-card.drop-ok{border-color:var(--gold);background:#fff6e3;box-shadow:0 0 0 3px rgba(201,162,74,.3)}
@@ -271,7 +315,7 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 /* 이미 손님이 있는 방에 드롭 → 두 방 맞바꾸기 */
 .room-card.drop-swap{border-color:#2f6fdb;background:#eef4ff;box-shadow:0 0 0 3px rgba(47,111,219,.28)}
 .room-card.drop-swap::after{content:'↔ 맞바꾸기';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#2f6fdb}
-.room-card.draggable-card{cursor:grab;touch-action:none} /* 8px만 움직여도 바로 드래그 (스크롤이 가로채지 않게) */
+.room-card.draggable-card{cursor:grab;touch-action:pan-y} /* 1초 꾹 누르기 전엔 페이지 스크롤에 양보 */
 .room-card.draggable-card:active{cursor:grabbing}
 .room-card.dragging{opacity:.45}
 .room-card.just-moved{box-shadow:0 0 0 2px rgba(47,111,219,.45)}
@@ -361,7 +405,8 @@ body.dragging-active{user-select:none}
 .un-card.dragging{opacity:.5}
 .un-card.selected{background:#fffaef;border-color:#e8cf9a;box-shadow:0 0 0 2px rgba(201,162,74,.35)}
 .un-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.un-name{font-size:13px;font-weight:800;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.un-name{font-size:13px;font-weight:800;color:var(--ink);overflow:hidden;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .un-ch{display:inline-flex;align-items:center;justify-content:center;flex:none;width:19px;height:19px;border-radius:7px;color:#fff;font-size:9.5px;font-weight:900}
 .un-meta{font-size:10.5px;color:var(--ink-2);margin-top:3px;font-weight:600}
 .un-meta2{font-size:10px;color:var(--muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -545,13 +590,23 @@ h4{font-size:12px;font-weight:800}
   .card{padding:12px;border-radius:16px;margin-bottom:12px}
   .card-head h2{font-size:14px}
   .board-key{display:none}
-  .board{gap:5px}
+  .board-side{gap:3px}
+  .board-actions{gap:4px}
+  .lt-btn{padding:2px 8px;font-size:10px}
+  .undo-btn{padding:2px 9px;font-size:10px}
+  .cal-pending{font-size:9px;padding:1px 6px}
+  .board{gap:4px}
   .type-remain{margin-bottom:6px}
   .type-remain .chip{font-size:10px;padding:2px 7px}
-  .room-card{min-height:54px;padding:5px 6px;border-radius:11px}
-  .rc-no{font-size:11.5px}
+  .room-card{min-height:54px;padding:5px 5px;border-radius:11px}
+  .room-card.occupied{padding-left:6px}
+  .rc-no{font-size:11px;letter-spacing:-.04em}
+  .rc-type{font-size:7px;padding:0 2px;border-radius:4px;letter-spacing:-.06em}
+  .rc-ch{font-size:6.5px;padding:0 2.5px;border-radius:4px;letter-spacing:-.06em}
   .rc-name{font-size:10px;line-height:1.18}
-  .rc-chip{width:17px;height:17px;border-radius:5px;font-size:8.5px}
+  .rc-time{font-size:7.5px;padding:0 2.5px;border-radius:4px}
+  .cal-monthbar{font-size:14px;padding:5px 9px;margin-bottom:6px;border-radius:10px}
+  .cal-monthbar.multi{font-size:12px}
   .rc-tag{font-size:8px;padding:0 3px}
   .rc-tags{gap:2px;margin-top:0}
   .floor + .floor{margin-top:7px}
@@ -623,4 +678,70 @@ h4{font-size:12px;font-weight:800}
   .rc-name{font-size:10px}
   .ch-chip{padding:3px 7px}
   .ch-chip .ch-name{font-size:10px}
+}
+
+/* ---------- 🔍 큰글씨 모드 (아버님용) ----------------------------------------
+   기기별 localStorage(stayops.largeText)로 유지된다. body.large-text-mode가 켜지면
+   글자를 시원하게 키우고 호실 카드판은 2열, 미배정은 1열로 크게 보여 준다. */
+body.large-text-mode{font-size:17px}
+body.large-text-mode .card-head h2{font-size:19px}
+body.large-text-mode .card-head .sub{font-size:14px}
+body.large-text-mode .hint{font-size:14px;line-height:1.55}
+body.large-text-mode .board{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+body.large-text-mode .room-card{min-height:76px;padding:9px 10px;border-radius:15px;gap:4px}
+body.large-text-mode .rc-no{font-size:19px}
+body.large-text-mode .rc-type{font-size:12.5px;padding:1px 6px;border-radius:7px;line-height:1.5}
+body.large-text-mode .rc-ch{font-size:11px;padding:2px 7px;border-radius:7px}
+body.large-text-mode .rc-name{font-size:15px;line-height:1.22;-webkit-line-clamp:3}
+body.large-text-mode .rc-time{font-size:12.5px;padding:1px 6px;border-radius:7px}
+body.large-text-mode .rc-empty{font-size:14px}
+body.large-text-mode .rc-tag{font-size:12px;padding:1px 6px}
+body.large-text-mode .floor-head{font-size:14px;margin-bottom:6px}
+body.large-text-mode .floor-head b{font-size:17px}
+body.large-text-mode .type-remain .chip{font-size:14px;padding:4px 11px}
+body.large-text-mode .cal-monthbar{font-size:20px;padding:8px 13px;border-radius:13px}
+body.large-text-mode .cal-monthbar.multi{font-size:17px}
+body.large-text-mode .cal-monthbar::before{height:22px;width:5px}
+body.large-text-mode .wday{min-height:150px}
+body.large-text-mode .wday-head .wd{font-size:12px}
+body.large-text-mode .wday-head .dd{font-size:16px}
+body.large-text-mode .weekcal.collapsed .wday-head .wc-count{font-size:11.5px}
+body.large-text-mode .wc-name{font-size:11px}
+body.large-text-mode .wchip{min-height:24px;font-size:11.5px}
+body.large-text-mode .wc-ch{width:16px;height:16px;font-size:10px}
+body.large-text-mode .wc-room{font-size:12px}
+body.large-text-mode .un-card{padding:12px 13px}
+body.large-text-mode .un-name{font-size:17px}
+body.large-text-mode .un-meta2{font-size:13px;white-space:normal}
+body.large-text-mode .un-meta{font-size:13px}
+body.large-text-mode .unassigned-list{grid-template-columns:1fr}
+body.large-text-mode .un-ch{width:26px;height:26px;border-radius:8px;font-size:12px}
+body.large-text-mode .lt-btn,body.large-text-mode .undo-btn{font-size:14px;padding:6px 13px}
+body.large-text-mode .undo-btn b{min-width:19px;height:19px;font-size:12px}
+body.large-text-mode .cal-pending{font-size:13px;padding:3px 10px}
+body.large-text-mode .kpi,body.large-text-mode .remain-badge{font-size:15px}
+body.large-text-mode .date-label{font-size:18px}
+body.large-text-mode .toolbar .select-pill{font-size:13px}
+body.large-text-mode .toolbar select{font-size:14px}
+body.large-text-mode .maintab,body.large-text-mode .tab{font-size:15px}
+body.large-text-mode .summary-line{font-size:13px}
+body.large-text-mode table{font-size:14px}
+body.large-text-mode .modal-box{font-size:16px}
+@media (max-width:640px){
+  body.large-text-mode .card-head h2{font-size:17px}
+  body.large-text-mode .room-card{min-height:72px;padding:8px 9px}
+  body.large-text-mode .rc-no{font-size:17px}
+  body.large-text-mode .rc-type{font-size:11.5px;padding:1px 5px}
+  body.large-text-mode .rc-ch{font-size:10px;padding:1px 5px}
+  body.large-text-mode .rc-name{font-size:14px}
+  body.large-text-mode .rc-time{font-size:11px}
+  body.large-text-mode .cal-monthbar{font-size:18px}
+  body.large-text-mode .cal-monthbar.multi{font-size:15px}
+}
+
+/* 좁은 폰(4열)에서는 '302 + 디럭스 + 야놀자'를 한 줄에 넣으면 글자가 6px까지 줄어야 한다.
+   그래서 480px 이하에서는 타입만 호실 번호 바로 아래 줄로 내려 또박또박 읽히게 한다. */
+@media (max-width:480px){
+  .rc-head{flex-direction:column;align-items:flex-start;gap:0}
+  .rc-type{align-self:flex-start;margin-top:1px}
 }

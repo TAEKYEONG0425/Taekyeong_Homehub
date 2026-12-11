@@ -121,16 +121,22 @@ node scripts/push-calendar.js --file events.json --window 2026-12-01,2027-02-01 
   처럼 손님이 덧붙인 뒷부분은 한 글자도 건드리지 않는다 (`lib/calendar.js` `titleForRoom`).
   제목 전체를 파싱값으로 재조립하면 뒷부분이 변형되므로(실제 사고: `...미리주(현)차`) 쓰지 않는다.
 
-### 캘린더 제목 쓰기 — 실시간(Apps Script) + 30분 백업
+### 캘린더 제목 쓰기 — 1분 지연(Apps Script) + 30분 백업 + 실행취소
 
-호실 배정·이동·맞바꾸기로 제목이 바뀌면 `calendarWrites` 큐에 쌓고, 두 갈래로 실제 캘린더에 반영한다.
+호실 배정·이동·맞바꾸기로 제목이 바뀌면 `calendarWrites` 큐에 **`status: 'delayed'` + `scheduledAt`(기본 1분 뒤)** 로 넣는다.
+바로 쏘지 않는 이유는 태경님 요청대로 **1분 안에 `실행취소`를 누르면 구글 캘린더에는 아예 보내지 않기** 위해서다.
+`STAYOPS_CAL_DELAY_MS`(기본 `60000`, `0`이면 즉시)로 지연 시간을 바꾼다.
 
-1. **실시간** — `lib/calwebhook.js`가 사장님 계정으로 배포한 Google Apps Script 웹앱에
-   `{ secret, eventId, newSummary }`를 POST한다(Apps Script는 302로 응답하므로 `redirect: 'follow'`).
-   응답이 `{ ok: true }`면 그 자리에서 `status: 'done'`, `resultNote: 'apps-script-realtime'`.
-   실패·시간초과·`eventId` 없음은 `status: 'pending'`으로 남겨 30분 백업이 처리한다.
+1. **지연 반영** — 서버가 1초(`STAYOPS_CAL_FLUSH_TICK_MS`)마다 due가 된 쓰기를 골라 `lib/calwebhook.js`로
+   사장님 계정의 Google Apps Script 웹앱에 `{ secret, eventId, newSummary }`를 POST한다
+   (Apps Script는 302로 응답하므로 `redirect: 'follow'`). `{ ok: true }`면 `done`, `resultNote: 'apps-script-realtime'`.
+   실패·시간초과는 `status: 'pending'`으로 남겨 30분 백업이 처리한다. `eventId` 없는 수기 예약은 1분 뒤 로컬 완료 처리.
 2. **백업(30분)** — 워크스페이스 `scripts/stayops/flush-calendar-writes.py`가 pending을 읽어
    `gog calendar update <calendarId> <eventId> --summary '<새 제목>'`로 고친다.
+3. **실행취소** — `POST /api/bookings/undo`가 직전 배정/이동/맞바꾸기/연쇄이동을 즉시 원상 복구한다(`undoHistory`, 최근 20건).
+   - 아직 delayed/pending이면 `cancelled` — 구글에는 요청이 가지 않는다.
+   - 이미 반영(done)됐으면 **되돌림 쓰기를 다시 1분 지연 큐**에 넣어 원래 제목으로 되돌린다.
+   - 본보기: `GET /api/bookings/undo` → `count`/`last`/`calendarDelayed`. `/api/status`에도 `undoCount`·`calendarWritesDelayed`·`calendarDelaySec`.
 
 웹훅 설정(위가 우선, 파일은 `chmod 600` · git 커밋 금지):
 

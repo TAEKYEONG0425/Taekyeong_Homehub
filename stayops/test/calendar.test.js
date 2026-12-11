@@ -197,14 +197,15 @@ test('assign-room: 미배정 예약에 호실 지정하면 제목 앞에 호실�
   assert.equal(body.booking.roomId, 'R309');
   assert.equal(body.booking.assignment, 'assigned');
   assert.equal(body.calendarTitle, '309미니-윤승주(때)차');
-  // 실제 구글 API 토큰이 없으니 제목 쓰기는 큐에 쌓인다(OAuth를 가진 쪽이 처리)
-  assert.equal(body.calendarUpdate.status, 'queued');
+  // 제목 쓰기는 1분 지연 큐에 들어간다(OAuth를 가진 쪽이 1분 뒤 반영 / 그 전 실행취소면 취소)
+  assert.equal(body.calendarUpdate.status, 'delayed');
   assert.match(body.calendarUpdate.writeId, /^W\d{4}$/);
   assert.equal(body.calendarUpdate.newTitle, '309미니-윤승주(때)차');
-  const pending = await api('/api/calendar/writes/pending');
-  const w = pending.body.writes.find(x => x.id === body.calendarUpdate.writeId);
-  assert.ok(w, '쓰기 큐에 pending으로 들어가야 함');
-  assert.equal(w.status, 'pending');
+  assert.ok(body.calendarUpdate.scheduledAt);
+  const queued = await api('/api/calendar/writes?limit=50');
+  const w = queued.body.writes.find(x => x.id === body.calendarUpdate.writeId);
+  assert.ok(w, '쓰기 큐에 지연(delayed)으로 들어가야 함');
+  assert.equal(w.status, 'delayed');
   assert.equal(w.reason, 'assign-room');
   // 실캘린더 이벤트가 연결된 예약이므로 eventId가 함께 담긴다
   assert.ok(w.eventId, 'eventId가 큐에 담겨야 함');

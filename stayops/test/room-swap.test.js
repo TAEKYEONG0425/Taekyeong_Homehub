@@ -61,13 +61,13 @@ test('swap-rooms: 두 예약의 호실이 서로 바뀌고 제목·쓰기 큐 2�
   assert.equal(byId[b.id].roomId, 'R301');
   assert.equal(byId[a.id].calendarTitle, '302디럭스-갑손님(때)');
   assert.equal(byId[b.id].calendarTitle, '301디럭스-을손님(아)');
-  // 두 건 모두 캘린더 제목 쓰기 큐에 pending으로
+  // 두 건 모두 캘린더 제목 쓰기 큐에 1분 지연(delayed)으로 들어간다 (2026-12-11 요청)
   assert.equal(body.calendarWrites.length, 2);
-  const pending = await api('/api/calendar/writes/pending');
-  const ids = new Set(body.calendarWrites.map(w => w.id));
-  const queued = pending.body.writes.filter(w => ids.has(w.id));
+  assert.ok(body.calendarWrites.every(w => w.status === 'delayed' && w.scheduledAt));
+  const queued = (await api('/api/calendar/writes?limit=50')).body.writes
+    .filter(w => body.calendarWrites.some(x => x.id === w.id));
   assert.equal(queued.length, 2);
-  assert.ok(queued.every(w => w.status === 'pending' && w.reason === 'swap-rooms'));
+  assert.ok(queued.every(w => w.status === 'delayed' && w.reason === 'swap-rooms'));
 
   // 저장된 상태 확인 (요금·상품 타입은 그대로)
   const list = await api('/api/bookings?from=2026-12-20&to=2026-12-21');
@@ -118,6 +118,8 @@ test('calendar writes: complete로 pending을 done 처리하면 예약에 동기
   assert.equal(done.body.write.status, 'done');
   const pending = await api('/api/calendar/writes/pending');
   assert.ok(!pending.body.writes.some(w => w.id === writeId), 'done이면 pending 목록에서 빠진다');
+  const all = await api('/api/calendar/writes?limit=50');
+  assert.equal(all.body.writes.find(w => w.id === writeId).status, 'done');
   const list = await api('/api/bookings?from=2026-12-28&to=2026-12-29');
   const saved = list.body.find(x => x.id === a.id);
   assert.ok(saved.calendarTitleSyncedAt, '동기화 시각이 예약에 남아야 함');
