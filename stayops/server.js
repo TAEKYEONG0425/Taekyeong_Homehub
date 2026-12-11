@@ -28,6 +28,15 @@ const STATE_FILE = process.env.STATE_FILE
 // 디럭스 14실 + 미니룸 2실. 미확인(null) 객실은 없다.
 // 캘린더 제목의 타입(디럭스/미니/대실)은 예약 속성으로 저장한다 (lib/calendar.js).
 // 대실은 객실 타입이 아니라 예약 종류(kind='dayuse')다.
+//
+// 두 가지 타입을 구분한다:
+//  - 객실 타입(rooms[].typeId) = 실제 호실의 크기. 309·509만 MINI.
+//  - 상품/요금 타입(bookings[].typeId) = 손님이 결제한 상품. 캘린더 제목의
+//    '미니/디럭스'를 그대로 따른다. '미니'로 결제한 손님을 디럭스 호실에
+//    배정해도(사장 확정) 예약 타입·요금은 미니로 남는다.
+// 잔여 객실(재고)은 배정된 호실 기준으로 센다 — remaining()이 rooms[].typeId로
+// 방을 고르고, 점유는 bookings[].roomId로 판정한다. 그래서 미니 손님이 묵는
+// 디럭스 호실은 디럭스 잔여에서 빠지고 미니 잔여는 줄지 않는다.
 // 기본가는 임시값: 디럭스 85,000원 / 미니룸 45,000원 (사장 확정 전), 대실 요금 미확정.
 const KNOWN_ROOM_TYPES = {
   '301': 'DLX', '302': 'DLX', '303': 'DLX', '305': 'DLX', '306': 'DLX', '307': 'DLX', '308': 'DLX', '309': 'MINI',
@@ -590,7 +599,11 @@ const server = http.createServer(async (req, res) => {
       const oldTitle = b.calendarTitle;
       b.roomId = room.id;
       b.assignment = 'assigned';
-      if (room.typeId) b.typeId = room.typeId;
+      // 배정은 호실만 바꾼다. 상품/요금 타입(typeId)은 예약 제목이 정한 값을
+      // 유지한다 — 미니로 결제한 예약을 디럭스 호실에 넣어도 요금은 미니.
+      // (잔여 객실은 배정된 호실의 타입 기준으로 차감된다: remaining())
+      // 상품 타입이 비어 있는 예약만 호실 타입으로 채운다.
+      if (!b.typeId && room.typeId) b.typeId = room.typeId;
       // 캘린더 이벤트 제목 앞에 호실 붙이기: "미니-윤승주(때)차" → "301미니-윤승주(때)차"
       const newTitle = buildCalendarTitle({
         roomNumber: room.number, typeId: b.typeId, kind: b.kind,
@@ -610,7 +623,12 @@ const server = http.createServer(async (req, res) => {
           calendarUpdate = { status: 'not-configured', eventId: b.calendarEventId, oldTitle, newTitle, reason: err.message };
         }
       }
-      return send(res, 200, { booking: { ...b, overbooked: overbookedIds().has(b.id) }, calendarTitle: newTitle, calendarUpdate });
+      return send(res, 200, {
+        booking: { ...b, overbooked: overbookedIds().has(b.id) },
+        // 배정된 호실의 타입(재고 차감 기준)과 상품 타입(요금 기준)을 함께 돌려준다.
+        roomTypeId: room.typeId || null, productTypeId: b.typeId || null,
+        calendarTitle: newTitle, calendarUpdate,
+      });
     }
     if (p.startsWith('/api/bookings/') && req.method === 'PATCH') {
       const id = p.split('/')[3];
@@ -904,7 +922,10 @@ const server = http.createServer(async (req, res) => {
         if (!room) { conflicts.push({ event: ev, reason: '빈 방 없음' }); continue; }
         const clash = findConflict(room.id, ev.checkIn, ev.checkOut);
         if (clash) { conflicts.push({ event: ev, reason: `중복 예약 (${clash.id} ${clash.checkIn}~${clash.checkOut})` }); continue; }
-        const type = CONFIG.roomTypes.find(t => t.id === room.typeId);
+        // 상품 타입은 이벤트(제목)가 정한 값을 먼저 쓰고, 없으면 호실 타입.
+        const type = CONFIG.roomTypes.find(t => t.id === ev.typeId)
+          || CONFIG.roomTypes.find(t => t.id === room.typeId)
+          || CONFIG.roomTypes[0];
         const n = nights(ev.checkIn, ev.checkOut);
         const nb = { id: 'B' + String(nextBooking++).padStart(4, '0'), roomId: room.id, typeId: type.id, channel: 'google', guestName: ev.summary || 'Google Calendar 예약', checkIn: ev.checkIn, checkOut: ev.checkOut, pricePerNight: type.basePrice, totalPrice: type.basePrice * n, status: 'confirmed', source: 'ics', icsUid: ev.uid || null, kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: ev.uid || null, calendarTitle: ev.summary || null };
         bookings.push(nb);
