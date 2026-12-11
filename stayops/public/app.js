@@ -75,6 +75,8 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   b.classList.add('active'); $('#tab-' + b.dataset.tab).classList.add('active');
   document.querySelector('.toolbar')?.classList.toggle('not-calendar', b.dataset.tab !== 'calendar');
   if ($('#viewSelect')) $('#viewSelect').value = b.dataset.tab;
+  // 달력 탭으로 돌아오면 숨어 있는 동안(폭 0) 못 잰 칸 폭을 다시 맞춘다
+  if (b.dataset.tab === 'calendar') scheduleWeekCellWidth();
   if (b.dataset.tab === 'competitors') renderComps(); // 숨김 상태에선 위치 계산이 0이 되므로 탭이 보인 뒤 다시 그린다
   if (b.dataset.tab === 'settings') loadSettings();      // 웹 설정(채널·요금)은 #settings 로만 연다
 });
@@ -1093,6 +1095,36 @@ function ensureCalRange() {
   if (baseDate && baseDate >= calEnd) calEnd = addDays(baseDate, CAL_EXTEND_DAYS);
   if (calEnd < minEnd) calEnd = minEnd;
 }
+// 주간 달력 칸 폭 = 컨테이너 폭의 1/7 — 정확히 7일(일주일)이 한 화면에 꽉 차게 (태경님 2026-12-12).
+//  - 칸 폭 = (달력 폭 - 칸 사이 gap 6개) / 7. gap은 CSS에서 읽는다(기본 3px · ≤640px 2px).
+//  - 스크롤 스냅(.wday scroll-snap-align:center)·가운데 고정 프레임(.wcal-frame)·
+//    양쪽 패딩이 모두 같은 --wcal-cell 을 쓰므로 7칸과 정확히 맞아떨어진다.
+//  - 폭이 바뀌면(회전·창 크기) 변수만 다시 넣으면 칸·프레임이 따라온다(다시 그리지 않는다).
+const WCAL_DAYS = 7;
+function syncWeekCellWidth() {
+  const cal = $('#calendar');
+  if (!cal) return 0;
+  const box = cal.clientWidth;
+  if (!box) return 0; // 아직 안 보이는 상태(display:none)면 이전 값을 그대로 둔다
+  const grid = cal.querySelector('.weekgrid');
+  let gap = grid ? getComputedStyle(grid).columnGap : '';
+  gap = parseFloat(gap);
+  if (!Number.isFinite(gap)) gap = 3;
+  const cell = (box - gap * (WCAL_DAYS - 1)) / WCAL_DAYS;
+  if (!(cell > 0)) return 0;
+  const host = cal.closest('.weekstrip') || cal;
+  host.style.setProperty('--wcal-cell', cell.toFixed(2) + 'px');
+  host.style.setProperty('--wcal-gap', gap + 'px');
+  return cell;
+}
+let wcalResizeTimer = 0;
+function scheduleWeekCellWidth() {
+  if (wcalResizeTimer) clearTimeout(wcalResizeTimer);
+  wcalResizeTimer = setTimeout(() => { wcalResizeTimer = 0; syncWeekCellWidth(); }, 120);
+}
+window.addEventListener('resize', scheduleWeekCellWidth);
+window.addEventListener('orientationchange', () => setTimeout(syncWeekCellWidth, 200));
+
 function renderWeekly(opts) {
   const o = opts || {};
   ensureCalRange();
@@ -1142,6 +1174,7 @@ function renderWeekly(opts) {
   }
   html += '</div>';
   $('#calendar').innerHTML = html;
+  syncWeekCellWidth(); // 7일이 한 화면에 꽉 차도록 칸 폭을 지금 폭의 1/7로
   weekDates = dates;
   // 날짜 칸을 누르면 그 날이 선택되고 가운데 고정 프레임으로 부드럽게 굴러간다.
   const pickDay = (day) => {

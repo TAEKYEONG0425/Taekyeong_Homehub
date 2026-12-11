@@ -429,7 +429,10 @@ body.dragging-active{user-select:none}
 .weekcal.collapsed .wday-head .ob-badge{top:-2px;right:-2px}
 .weekcal{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin;scroll-snap-type:x mandatory}
 /* 날짜 스트립 + 가운데 고정 선택 프레임 — 스크롤이 멈추면 프레임 안 날짜가 선택된다 */
-.weekstrip{position:relative;--wcal-cell:84px}
+/* 날짜 스트립 — 칸 폭은 **컨테이너의 1/7**(정확히 7일이 한 화면에 꽉 차게, 태경님 2026-12-12).
+   gap(3px·좁은 화면 2px)을 뺀 정확한 px은 app.js syncWeekCellWidth()가 이 변수에 다시 넣는다.
+   가운데 고정 프레임(.wcal-frame)과 양쪽 패딩도 같은 변수를 쓰므로 한 칸 폭에 정확히 맞는다. */
+.weekstrip{position:relative;--wcal-cell:calc(100% / 7)}
 .wcal-frame{
   position:absolute;top:0;bottom:0;left:50%;width:var(--wcal-cell);transform:translateX(-50%);
   border:2px solid var(--gold);border-radius:12px;background:rgba(201,162,74,.10);
@@ -464,11 +467,16 @@ body.dragging-active{user-select:none}
 .wempty2{text-align:center;color:#c3c8d1;font-size:10px;padding:10px 0}
 /* 펼친 주간 달력의 얇은 1줄 칩 (태경님 2026-12-12 · 구글 캘린더식 컴팩트 요약)
    왼쪽 색막대가 채널 색(--ch)이다. 한 칸에 최대 6개(WEEK_CHIP_MAX), 넘으면 .wmore '··· (+N)'. */
-.wchip{display:flex;align-items:center;gap:3px;height:16px;min-height:16px;padding:0 4px 0 0;border-radius:4px;
-  background:#f3f4f6;color:var(--ink);font-size:9.5px;font-weight:800;white-space:nowrap;overflow:hidden;box-shadow:none}
+/* 칸 폭이 1/7이라 한 칸에 '303 김승우' 정도가 들어간다 — 칸마다 같은 분량으로 깔끔하게 잘리도록
+   글씨는 9px 고정 + 한 줄 말줄임(nowrap·hidden·ellipsis). 호실 번호는 늘 보이고(wc-room, flex:none),
+   이름만 남는 만큼 보여 주고 넘치면 '…' (구글 캘린더 월간 뷰와 같은 방식. 태경님 2026-12-12 금콩 기준). */
+.wchip{display:flex;align-items:center;gap:2px;height:16px;min-height:16px;padding:0 3px 0 0;border-radius:4px;
+  background:#f3f4f6;color:var(--ink);font-size:9px;font-weight:800;line-height:16px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none}
 .wc-bar{flex:none;width:3px;align-self:stretch;border-radius:4px 0 0 4px;background:var(--ch,#6B7280);margin-right:1px}
-.wc-room{font-weight:900;flex:none}
-.wc-name{font-size:9px;font-weight:700;color:var(--ink-2);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.wc-room{font-size:9px;font-weight:900;flex:none;white-space:nowrap}
+.wc-name{font-size:9px;font-weight:700;color:var(--ink-2);flex:0 1 auto;min-width:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wc-nights{flex:none;font-size:8px;font-weight:800;background:#e7e9ee;border-radius:4px;padding:0 3px;color:var(--ink-2)}
 .wc-tag{font-size:8px;font-weight:900;background:#e9e6ff;color:#4b46c9;border-radius:4px;padding:0 3px;flex:none}
 .wchip.day{background:#f3f1ff}
@@ -484,14 +492,8 @@ body.dragging-active{user-select:none}
 .legend{display:flex;flex-wrap:wrap;gap:4px 9px;justify-content:flex-end}
 .legend .lg{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;color:var(--muted);white-space:nowrap}
 .legend .lg i{width:8px;height:8px;border-radius:3px;display:inline-block}
-/* 좁은 폰(≤480px · 폴드 접힘 390px) — 날짜 칸을 64px로 줄여 한 화면에 5~7일이 나란히 보인다.
-   가운데 고정 선택 프레임(--wcal-cell)과 날짜별 스크롤 스냅은 그대로 둔다 (태경님 2026-12-12). */
-@media (max-width:480px){
-  .weekstrip{--wcal-cell:64px}
-  .wday-body{gap:2px;padding:2px}
-  .wchip{font-size:9px;height:15px;min-height:15px;padding-right:3px}
-  .wmore{height:15px;min-height:15px}
-}
+/* 좁은 폰 달력 칸 글씨(요일·날짜·건수·칩)는 아래 (max-width:480px) 블록에서 정한다 —
+   (max-width:640px) 블록보다 뒤에 있어야 실제로 적용된다. 칸 폭은 .weekstrip 의 1/7 규칙. */
 
 /* ---------- 일간 일정 (오늘 일정) — 제목을 자르지 않고 전체 보기 --------------
    통합 달력 화면 **맨 아래**(메모 아래) 접이식 카드. 기본은 접힌 바 한 줄이고,
@@ -874,7 +876,8 @@ h4{font-size:12px;font-weight:800}
   .wday-head .wcount{display:none}
   .wday-body{padding:2px;gap:2px}
   .wchip{min-height:18px;padding:2px 2px;border-radius:5px;font-size:9px}
-  .wc-name,.wc-nights,.wc-tag{display:none}
+  /* 이름을 숨기지 않는다 — '303 김…' 처럼 호실+이름을 같은 분량으로 말줄임(밤 수·태그만 숨김) */
+  .wc-nights,.wc-tag{display:none}
   .legend{display:none}
   .subtabs{display:none}
   .view-pill{display:inline-flex}
@@ -923,6 +926,25 @@ h4{font-size:12px;font-weight:800}
   h3{font-size:13px}
   .modal-box{max-height:90vh}
 }
+/* 주간 달력 칸 글씨 콤팩트(390px · 폴드 접힘) — 7일이 꽉 차면 한 칸이 약 47px.
+   7칸 맞춤(1/7) 규칙은 위 .weekstrip 에 있고, 여기서는 그 좁은 칸에 맞춰 글씨만 줄인다.
+   ⚠ (max-width:640px) 블록보다 **뒤**에 둔다 — 같은 선택자면 나중 규칙이 이긴다. */
+@media (max-width:480px){
+  .wday{min-height:104px;border-radius:8px}
+  .wday-head{padding:2px 1px;gap:0 2px}
+  .wday-head .wd{font-size:8px;letter-spacing:-.05em}
+  .wday-head .dd{font-size:11px}
+  .weekcal.collapsed .wday-head{padding:5px 1px}
+  .weekcal.collapsed .wday-head .wc-count{font-size:7.5px;letter-spacing:-.07em}
+  .weekcal.collapsed .wday-head .ob-badge{top:-3px;right:-3px;min-width:12px;height:12px;font-size:8px}
+  .wday-body{gap:1px;padding:1px}
+  .wchip{font-size:9px;height:15px;min-height:15px;line-height:15px;padding:0 2px 0 0;gap:1px}
+  .wchip .wc-bar{width:2px;margin-right:0}
+  .wc-room{font-size:9px}
+  .wc-name{font-size:9px}
+  .wmore{font-size:8px;height:16px;min-height:16px;padding:0 1px}
+}
+
 /* 아주 작은 화면 */
 @media (max-width:380px){
   .room-card{--rc-slot:56px;min-height:var(--rc-slot);padding:5px}
