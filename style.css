@@ -2553,6 +2553,25 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
 .frame-btn svg { width: 16px; height: 16px; }
 .frame-btn:hover { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-line); }
 
+/* 몬치치 거실 무대(/monchhichi-homehub/)로 가는 작은 길 — 눈에 띄지 않게 한 개만 */
+.stage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  border: 1px solid var(--line-strong);
+  background: #fff;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 0 11px;
+  min-height: 34px;
+}
+.stage-btn svg { width: 16px; height: 16px; opacity: .8; }
+.stage-btn:hover { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-line); }
+
 /* 대기 화면 입력 시트 */
 #standby-sheet .sheet-actions { display: flex; align-items: center; gap: 8px; }
 #standby-sheet .sheet-actions .ghost-btn,
@@ -2628,6 +2647,7 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
   .app[data-panel="standby"] .bubble { top: 12px; left: 12px; right: 12px; padding: 11px 14px; }
   .standby-open { font-size: 11.5px; padding: 9px 16px; }
   .frame-btn { display: none; }
+  .stage-btn { display: none; }
 }
 
 @media (max-width: 480px) {

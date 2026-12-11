@@ -5,60 +5,71 @@
 *{box-sizing:border-box}
 html,body{height:100%}
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans KR",sans-serif;background:var(--bg);color:var(--ink)}
-.app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+.app{position:relative;display:flex;flex-direction:column;height:100vh;height:100dvh}
 button{cursor:pointer;border:2px solid var(--accent);background:#fff;color:var(--ink);border-radius:12px;padding:10px 14px;font-size:15px;font-weight:600}
 button:hover{background:#ffe8d6}
 button.ghost{border-color:#bbb;background:#f7f7f7}
+
+/* ---- 홈허브로 돌아가는 작은 길 ---- */
+.back-link{position:absolute;top:10px;left:12px;z-index:20;display:inline-flex;align-items:center;gap:4px;
+  padding:6px 12px;border-radius:999px;background:#ffffffd9;border:1px solid var(--line);
+  color:#6b4a2a;font-size:13px;font-weight:700;text-decoration:none}
+.back-link:hover{background:#fff;border-color:var(--accent)}
 
 /* ---- Stage: the whole screen is the 2D living room ---- */
 .stage{position:relative;flex:1;min-height:0;background:linear-gradient(#cfeef7 0 55%, #f7d9a0 55% 100%);overflow:hidden}
 .stage::after{content:"";position:absolute;left:0;right:0;bottom:0;height:90px;background:var(--floor);opacity:.55}
 .window{position:absolute;top:14px;right:120px;width:90px;height:90px;background:#fff;border:4px solid #8a5a2b;border-radius:10px;display:grid;place-items:center;font-size:36px}
 .appliance{position:absolute;text-align:center}
-.appliance .label{display:block;margin-top:4px;background:#fff9;padding:2px 6px;border-radius:6px;font-size:13px}
-.tv{top:60px;left:38%}
-.tv-screen{width:150px;height:80px;background:#222;color:#fff;border-radius:8px;display:grid;place-items:center;font-size:15px;border:4px solid #555}
+.appliance .label{display:block;max-width:160px;margin:4px auto 0;background:#fff9;padding:2px 6px;border-radius:6px;font-size:13px;line-height:1.3}
+.tv{top:56px;left:36%}
+.tv-screen{width:150px;height:80px;background:#222;color:#fff;border-radius:8px;display:grid;place-items:center;font-size:14px;border:4px solid #555}
 .tv-screen.on{background:linear-gradient(135deg,#4a90d9,#8ecae6);color:#fff}
 .tv-stand{width:90px;height:8px;background:#8a5a2b;margin:0 auto}
 .ac{top:12px;right:14px}
-.ac-body{background:#fff;border:3px solid #ccc;border-radius:10px;padding:8px 10px;font-size:14px}
+.ac-body{background:#fff;border:3px solid #ccc;border-radius:10px;padding:8px 10px;font-size:14px;min-width:104px}
+.ac-body small{display:block;font-size:12px;color:#8a6a4a}
+.ac.on .ac-body{border-color:#8ecae6;box-shadow:0 0 0 3px #d8f0fa}
 .wind{font-size:20px;animation:wind 1s infinite alternate}
 @keyframes wind{from{transform:translateX(0)}to{transform:translateX(-10px)}}
 .washer{bottom:96px;left:24px}
-.dryer{bottom:96px;left:150px}
+.dryer{bottom:96px;left:170px}
 .machine-door{width:92px;height:92px;background:#eef;border:4px solid #888;border-radius:12px;display:grid;place-items:center;font-size:38px}
+.machine-door.running{border-color:#7fb3d5;animation:spin 3s linear infinite}
+@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
 .machine-door.done{border-color:var(--accent);box-shadow:0 0 0 4px #ffd9b0;animation:pulse 1s infinite alternate}
 @keyframes pulse{from{transform:scale(1)}to{transform:scale(1.04)}}
 .crib{bottom:96px;right:24px}
 .baby{font-size:52px;filter:drop-shadow(0 4px 4px #0003)}
 .prop{position:absolute;z-index:3;background:#fff;border-radius:8px;padding:4px 8px;font-size:14px;border:2px solid #ccc}
-.basket{bottom:200px;left:90px}
-.folded{bottom:200px;left:210px}
-.bottle{bottom:230px;right:60px}
-.remote{bottom:260px;left:46%}
+.basket{bottom:200px;left:100px}
+.folded{bottom:200px;left:250px}
+.bottle{bottom:230px;right:70px}
+.remote{bottom:300px;left:42%}
 
-/* Monchhichi — the actor. The image comes from assets/motions/*.png.
- * .char-fallback is a plain neutral shape shown only when the PNG slot
- * is empty or fails to load. It has no face, no ears, no drawing. */
-.monchhichi{position:absolute;left:46%;bottom:96px;z-index:5;transition:left 1.2s ease-in-out,bottom 1.2s ease-in-out,transform .6s;text-align:center}
-.char-img{width:110px;height:140px;object-fit:contain;filter:drop-shadow(0 6px 6px #0003);animation:breathe 2.4s infinite ease-in-out;transform-origin:50% 100%}
-.char-fallback{width:110px;height:140px;border-radius:48% 48% 40% 40%;background:linear-gradient(#f2d7a0,#e8b06a);border:3px dashed #c9a86a;filter:drop-shadow(0 6px 6px #0003);animation:breathe 2.4s infinite ease-in-out;transform-origin:50% 100%}
+/* Monchhichi — the actor. The image comes from assets/motions/*.png (실제 몬치치 사진).
+ * .char-fallback is a plain neutral shape shown only when the PNG is missing
+ * or fails to load. It has no face, no ears, no drawing. */
+.monchhichi{position:absolute;left:44%;bottom:88px;z-index:5;transition:left 1.2s ease-in-out,bottom 1.2s ease-in-out,transform .6s;text-align:center}
+.char-img{width:172px;height:232px;object-fit:contain;object-position:bottom center;filter:drop-shadow(0 6px 6px #0003);animation:breathe 2.4s infinite ease-in-out;transform-origin:50% 100%}
+.char-fallback{width:172px;height:232px;border-radius:48% 48% 40% 40%;background:linear-gradient(#f2d7a0,#e8b06a);border:3px dashed #c9a86a;filter:drop-shadow(0 6px 6px #0003);animation:breathe 2.4s infinite ease-in-out;transform-origin:50% 100%}
 @keyframes breathe{0%,100%{transform:scaleY(1)}50%{transform:scaleY(1.03)}}
-.speech{position:absolute;bottom:150px;left:50%;transform:translateX(-50%);width:max-content;max-width:260px;background:#fff;border:2px solid var(--accent);border-radius:12px;padding:8px 10px;font-size:14px;z-index:6}
+.speech{position:absolute;bottom:242px;left:50%;transform:translateX(-50%);width:max-content;max-width:260px;background:#fff;border:2px solid var(--accent);border-radius:12px;padding:8px 10px;font-size:14px;z-index:6}
 .monchhichi.busy .char-img,.monchhichi.busy .char-fallback{animation:bounce .5s infinite alternate}
 @keyframes bounce{from{transform:translateY(0) rotate(-2deg)}to{transform:translateY(-10px) rotate(2deg)}}
-.monchhichi.at-washer{left:8%}
-.monchhichi.at-dryer{left:18%}
-.monchhichi.at-crib{left:78%}
-.monchhichi.at-tv{left:40%}
-.monchhichi.at-ac{left:82%;bottom:180px}
+.monchhichi.at-washer{left:6%}
+.monchhichi.at-dryer{left:16%}
+.monchhichi.at-crib{left:76%}
+.monchhichi.at-tv{left:36%}
+.monchhichi.at-ac{left:78%;bottom:170px}
 .monchhichi.happy .char-img,.monchhichi.happy .char-fallback{animation:bounce .4s infinite alternate}
-.toast{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:#333;color:#fff;padding:10px 14px;border-radius:10px;z-index:9;font-size:15px}
+.toast{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:#333;color:#fff;padding:10px 14px;border-radius:10px;z-index:9;font-size:15px;max-width:80%}
 
 /* ---- Bottom dock: game controls only ---- */
-.dock{background:#fff;border-top:2px solid var(--line);padding:12px 16px 16px}
+.dock{background:#fff;border-top:2px solid var(--line);padding:12px 16px 12px}
 .scene-row,.control-row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
 .control-row{margin-top:10px}
 #voiceForm{display:flex;gap:8px;flex:1;min-width:220px}
 #voiceInput{flex:1;padding:10px;border:2px solid var(--line);border-radius:12px;font-size:15px}
 .voice-answer{margin:8px 0 0;text-align:center;min-height:20px;font-size:14px}
+.stage-status{margin:4px 0 0;text-align:center;font-size:12px;color:#8a6a4a}

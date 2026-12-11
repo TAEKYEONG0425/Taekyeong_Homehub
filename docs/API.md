@@ -972,7 +972,22 @@ curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
 | `HOMEHUB_GEMINI_MODEL` / `HOMEHUB_OPENAI_MODEL` | `gemini-3.5-flash-lite` / `gpt-4o-mini` | AI 모델 이름 |
 | `HOMEHUB_AI_TIMEOUT_MS` | `8000` | 자유 질문 한 건의 제한 시간(200~20000ms) |
 
-## 15. 테스트
+## 15. 정적 화면 — 거실 무대(`/monchhichi-homehub/`)
+
+`monchhichi-homehub/` 폴더는 화면 한 벌(index.html·app.js·style.css·assets/)로, 서버가 같은 출처에서 그대로 내보낸다.
+
+| 주소 | 응답 |
+|---|---|
+| `GET /monchhichi-homehub/` | `index.html` (`text/html`). 끝 슬래시가 없으면(`/monchhichi-homehub`) 302로 이 주소로 보낸다 — 상대 경로(`style.css`·`app.js`·`assets/…`)가 무대 폴더 안에서 풀리려면 끝 슬래시가 필요하다 |
+| `GET /monchhichi-homehub/app.js` · `style.css` | 화면 스크립트·스타일 |
+| `GET /monchhichi-homehub/assets/motions/*.png` · `motions.json` | 몬치치 캐릭터 사진과 모션 팩 매니페스트 |
+
+- 허용 확장자만 내보낸다: `.html .css .js .mjs .json .png .webp .jpg .jpeg .svg .ico .mp3 .wav .woff2`. `README.md` 같은 문서는 404.
+- `..`·`%2e%2e`로 폴더를 벗어나는 주소는 404다(path traversal 차단). 루트 `/`의 정적 허용 목록(`STATIC_NAMES`)과 `assets/` 규칙은 그대로다.
+- 무대는 **별도의 새 API를 두지 않고** 위 1~14의 기존 API만 쓴다: `GET /api/status`(기기·`baby`·`timerAlerts`) · `GET /api/thinq`(`cards[]`의 `kind`, `summary.finished`) · `GET /api/thinq/events`(`kind` 워셔/드라이어 완료) · `POST /api/command`(`{route,target,action,params}`) · `POST /api/voice`(응답 `speech`) · `POST /api/tts`.
+- 루트 홈허브 화면 상단 바의 `몬치치` 링크가 이 화면으로 가고, 무대 왼쪽 위 `← 홈허브`가 루트로 돌아온다.
+
+## 16. 테스트
 
 ```bash
 node --test test/*.test.mjs
