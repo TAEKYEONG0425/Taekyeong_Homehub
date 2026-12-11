@@ -51,14 +51,15 @@ test('status: 해밀스테이, 16실, 영속 저장 켜짐', async () => {
   assert.equal(body.overbookedCount, 0);
 });
 
-test('rooms: 실제 호실 16실 (304·504 없음), 확인된 타입만 지정', async () => {
+test('rooms: 실제 호실 16실 (304·504 없음), 확정 타입 14 디럭스 + 2 미니룸', async () => {
   const { body } = await api('/api/rooms');
   assert.equal(body.rooms.length, 16);
   assert.deepEqual(body.rooms.map(r => r.number), ['301', '302', '303', '305', '306', '307', '308', '309', '501', '502', '503', '505', '506', '507', '508', '509']);
-  assert.equal(body.rooms.find(r => r.number === '301').typeId, 'MINI');
-  assert.equal(body.rooms.find(r => r.number === '306').typeId, 'DLX');
-  assert.equal(body.rooms.find(r => r.number === '509').typeId, 'MINI');
-  assert.equal(body.rooms.find(r => r.number === '302').typeId, null); // 미확인
+  // 2026-12-11 확정: 301~308 · 501~508 = 디럭스, 309 · 509 = 미니룸
+  assert.deepEqual(body.rooms.filter(r => r.typeId === 'MINI').map(r => r.number), ['309', '509']);
+  assert.deepEqual(body.rooms.filter(r => r.typeId === 'DLX').map(r => r.number),
+    ['301', '302', '303', '305', '306', '307', '308', '501', '502', '503', '505', '506', '507', '508']);
+  assert.equal(body.rooms.every(r => r.typeId === 'DLX' || r.typeId === 'MINI'), true, '타입 미확인 객실이 없어야 함');
 
   // 층 정보: 3층 8실, 5층 8실 (화면 층별 배치용)
   assert.equal(body.rooms.filter(r => r.floor === 3).length, 8);

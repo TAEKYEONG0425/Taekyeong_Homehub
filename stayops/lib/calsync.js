@@ -1,0 +1,164 @@
+// StayOps — 구글 캘린더 예약 동기화(증분 반영).
+//
+// POST /api/import/calendar 는 "처음 한 번 가져오기"만 한다(이벤트 ID 중복 무시).
+// 이 모듈은 주기 동기화용으로, 같은 이벤트를 다시 받아도
+//   새 예약 → 추가 / 바뀐 예약(날짜·이름·채널·타입·방) → 갱신
+//   캘린더에서 사라진 예약 → 취소 로 맞춘다.
+//
+// 안전 규칙:
+//  - 손대는 대상은 source='calendar' 이고 calendarEventId 가 있는 예약뿐이다.
+//    수기 예약(source='manual')·샘플(mock)은 건드리지 않는다.
+//  - 취소는 "가져온 구간(window)" 안에 날짜가 걸친 예약에만 적용한다.
+//    구간 밖(예: 3개월 뒤) 예약은 목록에 안 나왔을 뿐일 수 있어 그대로 둔다.
+//  - 이벤트를 하나도 못 읽었으면(빈 배열) 아무것도 취소하지 않는다.
+//  - dryRun: true 면 무엇이 바뀔지 계산만 하고 저장하지 않는다.
+const { parseCalendarTitle } = require('./calendar');
+const D = require('./dates');
+
+// gog Calendar API 결과는 start/end 가 {date} 또는 {dateTime} 객체다.
+// 예전 import 페이로드는 문자열이었다. 둘 다 받는다.
+function isoDate(v) {
+  if (v == null) return null;
+  if (typeof v === 'object') v = v.date || v.dateTime || null;
+  const s = String(v || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+function startDate(ev) { return isoDate(ev && (ev.start != null ? ev.start : ev.startDate)); }
+function endDate(ev) { return isoDate(ev && (ev.end != null ? ev.end : ev.endDate)); }
+function titleOf(ev) { return String((ev && (ev.summary != null ? ev.summary : ev.title)) || '').trim(); }
+
+function normalizeEvent(ev, roomTypes, rooms) {
+  const title = titleOf(ev);
+  const parsed = parseCalendarTitle(title);
+  if (!parsed) return { skip: true, reason: '예약 제목 형식이 아님 (객실 예약이 아닌 일정)', ev };
+  if (parsed.roomNumber && !parsed.validRoom) {
+    return { skip: true, reason: `우리 호실이 아님: ${parsed.roomNumber}호`, ev };
+  }
+  const start = startDate(ev);
+  const end = endDate(ev);
+  if (!start) return { skip: true, reason: '날짜 없음', ev };
+  const isDayuse = parsed.kind === 'dayuse';
+  const checkIn = start;
+  const checkOut = isDayuse ? start : (end && end > start ? end : D.addDays(start, 1));
+  const roomId = parsed.roomNumber ? `R${parsed.roomNumber}` : null;
+  const roomType = roomId ? (rooms.find(r => r.id === roomId) || null) : null;
+  const type = roomTypes.find(t => t.id === parsed.typeId)
+    || (roomType ? roomTypes.find(t => t.id === roomType.typeId) : null)
+    || roomTypes[0];
+  return {
+    skip: false,
+    eventId: String(ev.id || ev.uid || '') || null,
+    title,
+    checkIn,
+    checkOut,
+    kind: parsed.kind,
+    roomId,
+    roomNumber: parsed.roomNumber || null,
+    typeId: type.id,
+    channel: parsed.channel,
+    guestName: parsed.guestName,
+    transport: parsed.transport,
+    timeRange: parsed.timeRange,
+  };
+}
+
+const DATE_FIELDS = ['checkIn', 'checkOut', 'kind', 'roomId', 'typeId', 'channel', 'guestName', 'transport'];
+function changedFields(booking, next) {
+  const out = [];
+  for (const f of DATE_FIELDS) {
+    const a = booking[f] == null ? null : booking[f];
+    const b = next[f] == null ? null : next[f];
+    if (String(a) !== String(b)) out.push(f);
+  }
+  const ta = booking.timeRange ? `${booking.timeRange.startHour}:${booking.timeRange.startMin || 0}-${booking.timeRange.endHour}:${booking.timeRange.endMin || 0}` : null;
+  const tb = next.timeRange ? `${next.timeRange.startHour}:${next.timeRange.startMin || 0}-${next.timeRange.endHour}:${next.timeRange.endMin || 0}` : null;
+  if (ta !== tb) out.push('timeRange');
+  return out;
+}
+
+// state.bookings 를 events 에 맞춘다. state/nextBooking 을 직접 고치지 않고
+// 결과 객체를 돌려준다(호출 측이 persist).
+function reconcile(state, { events = [], window: win = null, dryRun = false, roomTypes: typeList = null, rooms: roomList = null, now = new Date() } = {}) {
+  const bookings = state.bookings;
+  const report = {
+    dryRun: Boolean(dryRun),
+    fetched: events.length,
+    created: [], updated: [], cancelled: [], unchanged: 0,
+    excluded: [], duplicates: [], cancelledOutsideWindow: 0,
+    at: new Date(now).toISOString(),
+  };
+  const roomTypes = typeList || state.roomTypes || [];
+  const rooms = roomList || state.rooms || [];
+  const start = win && win.from ? isoDate(win.from) : null;
+  const end = win && win.to ? isoDate(win.to) : null;
+
+  const byEvent = new Map();
+  for (const b of bookings) if (b.calendarEventId) byEvent.set(String(b.calendarEventId), b);
+
+  const seen = new Set();
+  let nextId = state.nextBooking || 1;
+  for (const ev of events) {
+    const n = normalizeEvent(ev, roomTypes, rooms);
+    if (n.skip) { report.excluded.push({ title: titleOf(ev), reason: n.reason }); continue; }
+    if (!n.eventId) { report.excluded.push({ title: n.title, reason: '이벤트 ID 없음' }); continue; }
+    if (seen.has(n.eventId)) { report.duplicates.push({ title: n.title, reason: '같은 이벤트가 목록에 두 번' }); continue; }
+    seen.add(n.eventId);
+
+    const existing = byEvent.get(n.eventId);
+    if (!existing) {
+      const price = n.kind === 'dayuse' ? null : (roomTypes.find(t => t.id === n.typeId) || {}).basePrice;
+      const nb = {
+        id: 'B' + String(nextId++).padStart(4, '0'),
+        roomId: n.roomId, typeId: n.typeId, channel: n.channel, guestName: n.guestName,
+        checkIn: n.checkIn, checkOut: n.checkOut,
+        pricePerNight: price == null ? null : price,
+        totalPrice: price == null ? 0 : price * D.nights(n.checkIn, n.checkOut),
+        status: 'confirmed', source: 'calendar',
+        kind: n.kind, assignment: n.roomId ? 'assigned' : 'unassigned',
+        transport: n.transport, timeRange: n.timeRange,
+        calendarEventId: n.eventId, calendarTitle: n.title,
+      };
+      if (!dryRun) bookings.push(nb);
+      report.created.push(nb);
+      continue;
+    }
+
+    const changes = changedFields(existing, n);
+    if (changes.length === 0 && existing.status === 'confirmed') { report.unchanged += 1; continue; }
+    const before = {};
+    for (const f of changes) before[f] = existing[f] == null ? null : existing[f];
+    if (!dryRun) {
+      for (const f of changes) existing[f] = n[f];
+      if (changes.includes('roomId')) existing['assignment'] = n.roomId ? 'assigned' : 'unassigned';
+      existing.calendarTitle = n.title;
+      existing.status = 'confirmed'; // 취소였던 예약이 다시 나타나면 되살린다.
+      existing.calendarSyncedAt = report.at;
+    }
+    report.updated.push({ id: existing.id, title: n.title, changes, before });
+  }
+
+  // 캘린더에서 사라진 예약 → 구간 안에 걸친 것만 취소.
+  const removable = events.length > 0;
+  for (const b of bookings) {
+    if (b.source !== 'calendar' || !b.calendarEventId) continue;
+    if (b.status === 'cancelled') continue;
+    if (seen.has(String(b.calendarEventId))) continue;
+    if (!removable) { report.cancelledOutsideWindow += 1; continue; }
+    const overlaps = start && end
+      ? (b.kind === 'dayuse' ? (b.checkIn >= start && b.checkIn < end) : (b.checkIn < end && b.checkOut > start))
+      : false;
+    if (!overlaps) { report.cancelledOutsideWindow += 1; continue; }
+    if (!dryRun) { b.status = 'cancelled'; b.cancelledReason = 'calendar-sync: 캘린더에서 사라짐'; b.calendarSyncedAt = report.at; }
+    report.cancelled.push({ id: b.id, title: b.calendarTitle, checkIn: b.checkIn, checkOut: b.checkOut });
+  }
+
+  if (!dryRun) state.nextBooking = nextId;
+  report.counts = {
+    created: report.created.length, updated: report.updated.length,
+    cancelled: report.cancelled.length, unchanged: report.unchanged,
+    excluded: report.excluded.length, duplicates: report.duplicates.length,
+  };
+  return report;
+}
+
+module.exports = { reconcile, normalizeEvent, isoDate, changedFields };

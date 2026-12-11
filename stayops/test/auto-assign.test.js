@@ -43,8 +43,7 @@ const patchJson = (o) => ({ method: 'PATCH', headers: { 'Content-Type': 'applica
 before(async () => { await startServer(); });
 after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
-// 타입 예약 n건을 만들어서 날짜를 채운다. DLX는 확정 디럭스 306호 +
-// 타입 미확인 13실까지 14실, MINI는 301·509호 + 미확인 13실까지 15실이라
+// 타입 예약 n건을 만들어서 날짜를 채운다. 확정 타입 기준 DLX 14실 / MINI 2실이라
 // 16실을 다 채우려면 두 타입을 섞어야 한다.
 async function fillRooms(checkIn, checkOut, dlxCount, miniCount) {
   const made = [];
@@ -64,15 +63,15 @@ async function fillAll(checkIn, checkOut) {
   return fillRooms(checkIn, checkOut, 14, 2);
 }
 
-test('타입 단위 예약: 빈 호실 자동 배정 (디럭스→306호, 미니→301호, 대실)', async () => {
+test('타입 단위 예약: 빈 호실 자동 배정 (디럭스→301호, 미니→309호, 대실)', async () => {
   const dlx = await api('/api/bookings', json({ typeId: 'DLX', channel: 'naver', guestName: '자동배정-D', checkIn: '2027-01-10', checkOut: '2027-01-11' }));
   assert.equal(dlx.status, 201);
-  assert.equal(dlx.body.roomId, 'R306'); // 확정 디럭스 객실 우선
+  assert.equal(dlx.body.roomId, 'R301'); // 디럭스 객실 중 첫 빈 방
   assert.equal(dlx.body.assignment, 'assigned');
   assert.equal(dlx.body.autoAssigned, true);
   const mini = await api('/api/bookings', json({ typeId: 'MINI', channel: 'yeogi', guestName: '자동배정-M', checkIn: '2027-01-10', checkOut: '2027-01-11' }));
   assert.equal(mini.status, 201);
-  assert.equal(mini.body.roomId, 'R301'); // 확정 미니룸 우선
+  assert.equal(mini.body.roomId, 'R309'); // 미니룸(309·509) 중 첫 빈 방
   assert.equal(mini.body.assignment, 'assigned');
   const dayuse = await api('/api/bookings', json({ kind: 'dayuse', channel: 'nol', guestName: '대실손님', checkIn: '2027-01-10', checkOut: '2027-01-10', timeRange: { startHour: 15, endHour: 20 } }));
   assert.equal(dayuse.status, 201);

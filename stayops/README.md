@@ -25,8 +25,8 @@ node server.js
 ## 해밀스테이 설정
 
 - 모텔: **해밀스테이** — 실제 호실 **3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509, 총 16실** (304호·504호는 없음).
-- 호실별 고정 타입은 일부만 확인됨: **301·509 = 미니, 306 = 디럭스**, 나머지 13실은 미확인.
-  타입이 확정되면 `server.js` 상단 `KNOWN_ROOM_TYPES`에 채우면 된다.
+- 호실별 타입(2026-12-11 확정): **3층 301·302·303·305·306·307·308 = 디럭스, 309 = 미니룸 / 5층 501·502·503·505·506·507·508 = 디럭스, 509 = 미니룸**
+  — 디럭스 14실 + 미니룸 2실. `server.js` 상단 `KNOWN_ROOM_TYPES`에 들어 있다.
 - 기본가 (**임시값, 사장 확정 전**): 디럭스 85,000원 / 미니룸 45,000원. 대실 요금은 미확정이라
   대실 예약은 `pricePerNight: null`, 총액 0원으로 저장된다. `server.js` 상단 `CONFIG`에서 변경.
 
@@ -73,6 +73,29 @@ node server.js
 - `GET /api/settings/partners`, `PATCH /api/settings/partners` — 파트너 계정 조회/저장 (비밀번호 마스킹 반환), `DELETE /api/settings/partners/:channel` — 계정 삭제.
 - `POST /api/channels/:id/open`, `POST /api/channels/:id/close` — 채널 열기/닫기 (dry-run 스텁, 계정 미설정 시 409).
 - `POST /api/sync/run` — 전체 채널 동기화 dry-run. 실제 가격 변경·채널 닫기는 하지 않음.
+
+### 주기 동기화 — `POST /api/calendar/sync`
+
+`/api/import/calendar`는 1회성(이벤트 ID 중복 무시)이고, 주기 동기화는 이 엔드포인트를 쓴다.
+브리지 토큰(`x-stayops-bridge`)이 필요하다.
+
+```bash
+# gog 로 읽은 이벤트(JSON)를 그대로 밀어 넣는다. window 안에서 사라진 예약만 취소한다.
+node scripts/push-calendar.js --file events.json --window 2026-12-01,2027-02-01 \
+  --url http://127.0.0.1:3000 --token-file /home/ubuntu/.stayops-bridge-token
+```
+
+- 요청: `{ events:[{id,summary,start,end}], window:{from,to}, dryRun?, removeMock? }`
+  (`start`/`end`는 `"2026-12-11"` 문자열 또는 gog의 `{date}`·`{dateTime}` 객체 둘 다 가능)
+- 결과: `created` / `updated`(바뀐 필드·이전 값) / `cancelled` / `unchanged` / `excluded` 카운트와 목록.
+- 안전 규칙(`lib/calsync.js`):
+  - 손대는 대상은 `source='calendar'` + `calendarEventId`가 있는 예약뿐(수기·샘플 제외).
+  - 취소는 **window 안에 걸친** 예약만. window 밖 예약은 목록에 없어도 그대로 둔다(`cancelledOutsideWindow`).
+  - 이벤트를 하나도 못 읽으면(빈 배열) 아무것도 취소하지 않는다.
+  - `dryRun:true`는 계산만 하고 저장하지 않는다.
+  - `removeMock:true`는 샘플 예약(`source='mock'`)을 지운다(실데이터 전환 1회용).
+- 상태: `GET /api/calendar/sync/status` — 캘린더 예약 수·취소 수·샘플 수·마지막 동기화 시각.
+- 토큰은 서버 환경변수 `/etc/stayops.env`(640)와 실행기 쪽 파일에만 두고 저장소에 넣지 않는다.
 
 ### 캘린더 가져오기 — 실무 제목 포맷
 
@@ -154,6 +177,56 @@ claim·complete·heartbeat·queue 는 모두 **401**로 거절한다(실수로 �
 3. `POST /api/channels/jobs/:id/claim` → `plan.steps`대로 브라우저 조작(사람처럼 클릭)
 4. 화면 캡처 저장 후 `POST /api/channels/jobs/:id/complete`에 `evidence`와 함께 결과 보고
 
+### 브리지 실행기 — `bridge/worker.js`
+
+서버가 만든 작업을 실제로 가져가 처리하는 실행기다. 외부 의존성 없이 Node 18+에서 바로 돈다.
+
+```bash
+cd stayops
+STAYOPS_URL=http://127.0.0.1:3000 \
+STAYOPS_BRIDGE_TOKEN=$(cat /workspace/.secrets/stayops-bridge-token) \
+node bridge/worker.js --once            # 한 번만: presence → queue → claim → complete
+node bridge/worker.js --interval 30     # 30초마다 반복
+node bridge/worker.js --status          # 채널 상태·대기 작업만 출력
+```
+
+- 하는 일: ① `POST /api/channels/bridge/heartbeat`(채널별 `hasSession` 포함) →
+  ② `GET /api/channels/queue?status=pending_bridge` → ③ `POST .../claim` →
+  ④ `POST .../heartbeat` → ⑤ 실행 → ⑥ `POST .../complete`(evidence 포함).
+- **안전 기본값(안전 모드)**: 이 워커에는 브라우저 세션·쿠키가 없다.
+  그래서 `close-today`/`open-today` 같은 **실제 마감·열기 작업은 claim하지 않고 큐에 그대로 둔다**
+  (`summary.skipped`에 `safe-mode`로 기록). 외부 채널 사이트의 만실/마감 버튼은 누르지 않는다.
+- `sync`(읽기 전용) 작업만 가져가며, 결과는 `applied:false, evidence.simulated:true`
+  ("브라우저 세션이 없어 파트너센터를 읽지 않았습니다")로 정직하게 기록한다.
+- 실제 클릭은 `--allow-live` **와** `--driver <모듈>` 이 둘 다 있을 때만 일어난다.
+  드라이버는 브라우저 프로필을 가진 실행기(이 저장소 밖)에서 구현하고 다음 계약을 지킨다:
+
+  ```js
+  // driver.js — --driver ./driver.js --allow-live 로만 로드된다.
+  module.exports = {
+    // job: { channel, channelName, action, date, plan:{url,steps,confirmation} }
+    // ctx: { sessions }  → { ok, applied, evidence:{url,title,text,screenshotPath}, error }
+    async execute(job, ctx) { /* 사람처럼 클릭, 캡처, evidence 반환 */ },
+  };
+  ```
+- 환경변수: `STAYOPS_URL`, `STAYOPS_BRIDGE_TOKEN`(또는 `--token-file`),
+  `STAYOPS_BRIDGE_SESSIONS=agoda=1,yeogi=1`(채널별 세션 보유 보고),
+  `STAYOPS_BRIDGE_ALLOW_LIVE=1`(`--allow-live`와 같음).
+- 테스트: `test/bridge-worker.test.js` — 토큰 없음(큐 무접촉)·sync 왕복·안전 모드 skip·드라이버 완료.
+  실제 외부 사이트는 테스트에서도 열지 않는다.
+
+### 네이버 bizes 번호 차이 (같이 볼 것)
+
+| 화면 | 주소 | bizes | 비고 |
+|---|---|---|---|
+| 스마트플레이스(업체) 파트너센터 | `partner.booking.naver.com/bizes/878582` | **878582** | 업체정보·예약·리뷰·고객·통계 탭. 로그인한 계정의 업체 번호 |
+| 예약 화면 미리보기(손님용) | `booking.naver.com/booking/3/bizes/844793` | **844793** | 파트너센터 「예약」 탭에서 열리는 공개 예약 화면 |
+
+두 번호는 같은 숙소의 다른 화면이다(스마트플레이스 업체 번호 878582 / 예약 상품 번호 844793).
+예약 재고·마감은 **파트너센터 `878582`의 「예약」 탭**에서 다루고, 브리지 `sync`·`close`는
+`plan.steps`에 적힌 대로 대상 화면을 열어 **실제 bizes를 evidence.text에 기록**해 어느 쪽이
+재고를 가지는지 매번 확인한다. (`lib/channels/naver.js` 참고)
+
 ## 실연동 연결 방법 (키/자격증명 절대 코드에 넣지 말 것)
 
 연동은 **환경변수**로만 주입합니다. 키가 없으면 어댑터는 `configured: false`를 보고하고 동기화를 건너뜁니다.
@@ -187,7 +260,7 @@ claim·complete·heartbeat·queue 는 모두 **401**로 거절한다(실수로 �
 ## 검증 (테스트)
 
 ```bash
-npm test            # test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js test/channels.test.js — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·조기 퇴실 재오픈·16개 초과 오버부킹 (32개)
+npm test            # test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js test/channels.test.js test/calsync.test.js test/bridge-worker.test.js — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·조기 퇴실 재오픈·16개 초과 오버부킹 (55개)
 node --check server.js
 node --check public/app.js
 node server.js & curl http://localhost:3000/ | head
@@ -204,6 +277,9 @@ curl -X POST http://localhost:3000/api/import/calendar -H 'Content-Type: applica
 - `lib/store.js` — `data/state.json` 영속 저장/로드 (구버전 state 마이그레이션 포함)
 - `lib/ics.js` — .ics 파싱
 - `lib/calendar.js` — 구글 캘린더 실무 제목 파서/생성
+- `lib/calsync.js` — 주기 동기화(추가/갱신/취소, window·dryRun 안전 규칙)
+- `bridge/worker.js` — 브리지 실행기(presence→queue→claim→heartbeat→complete, 안전 모드 기본)
+- `scripts/push-calendar.js` — gog 이벤트 JSON을 `/api/calendar/sync`로 보내는 도우미
 - `lib/adapters.js` — Google Calendar + OTA 5사 어댑터 인터페이스/스텁 + 채널별 필요 값 스펙 + Playwright 실행기(`BrowserExecutor`) 진입점
 - `test/api.test.js`, `test/calendar.test.js`, `test/settings.test.js` — API 테스트 (Node 내장 `node:test`만 사용)
 - `data/state.json` — 실행 시 자동 생성되는 영속 상태 (Git 제외 권장)

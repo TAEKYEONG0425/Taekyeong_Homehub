@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+// StayOps 브리지 실행기 — 대기 작업을 claim → 실행 → complete 한다.
+//
+//   node stayops/bridge/worker.js --once
+//   node stayops/bridge/worker.js --interval 30 --bridge-id main-pc
+//
+// 무엇을 하는가
+//  1) 30초(기본)마다 서버에 살아 있음을 알린다(POST /api/channels/bridge/heartbeat).
+//  2) GET /api/channels/queue?status=pending_bridge 로 가져갈 작업을 본다.
+//  3) 작업을 claim(lease)하고 heartbeat로 실행 중임을 알린 뒤,
+//     드라이버가 있으면 그 드라이버로 실행하고, 없으면 "안전 모드"로 기록만 한다.
+//  4) POST /api/channels/jobs/:id/complete 에 결과와 evidence를 보낸다.
+//
+// 안전 기본값 — 외부 채널 사이트는 건드리지 않는다
+//  - 이 워커에는 브라우저·쿠키가 없다. 기본값은 `-안전 모드-`로,
+//    close-today / open-today 같은 "실제 마감·열기" 작업은 **claim조차 하지 않고**
+//    큐에 그대로 둔다(다른 실행기가 가져가야 한다).
+//  - sync(읽기 전용) 작업만 가져가 "브라우저 세션이 없어 읽지 못했다"는 evidence로 완료한다.
+//  - 실제 클릭은 --allow-live **그리고** --driver <모듈> 이 둘 다 있을 때만 일어난다.
+//    드라이버는 이 저장소 밖(브라우저 프로필을 가진 실행기)에서 구현한다.
+//    이름에서 알 수 있듯, `--allow-live` 없이는 어떤 외부 사이트도 열지 않는다.
+//
+// 환경변수
+//  STAYOPS_URL            기본 http://127.0.0.1:3000
+//  STAYOPS_BRIDGE_TOKEN   브리지 토큰 (없으면 --token-file)
+//  STAYOPS_BRIDGE_SESSIONS  예: "agoda=1,yeogi=1,nol=0" (채널별 로그인 세션 보유 여부)
+//  STAYOPS_BRIDGE_ALLOW_LIVE=1  --allow-live 와 같다.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const VERSION = '1.0.0';
+
+function parseArgs(argv) {
+  const out = { once: false, interval: 30, limit: 5, bridgeId: null, token: null, tokenFile: null,
+    allowLive: false, driver: null, sessions: null, quiet: false, help: false, status: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => argv[++i];
+    if (a === '--once') out.once = true;
+    else if (a === '--interval') out.interval = Number(next());
+    else if (a === '--limit') out.limit = Number(next());
+    else if (a === '--bridge-id') out.bridgeId = next();
+    else if (a === '--token') out.token = next();
+    else if (a === '--token-file') out.tokenFile = next();
+    else if (a === '--allow-live') out.allowLive = true;
+    else if (a === '--driver') out.driver = next();
+    else if (a === '--sessions') out.sessions = next();
+    else if (a === '--quiet') out.quiet = true;
+    else if (a === '--status') out.status = true;
+    else if (a === '--help' || a === '-h') out.help = true;
+    else if (a === '--version') { console.log(VERSION); process.exit(0); }
+    else { console.error(`알 수 없는 인자: ${a}`); process.exit(2); }
+  }
+  return out;
+}
+
+function loadToken(opts) {
+  if (opts.token) return String(opts.token).trim();
+  if (process.env.STAYOPS_BRIDGE_TOKEN) return String(process.env.STAYOPS_BRIDGE_TOKEN).trim();
+  const file = opts.tokenFile || process.env.STAYOPS_BRIDGE_TOKEN_FILE || '/workspace/.secrets/stayops-bridge-token';
+  try { return fs.readFileSync(file, 'utf8').trim(); } catch (_) { return ''; }
+}
+
+function parseSessions(s) {
+  const out = {};
+  for (const part of String(s || '').split(',')) {
+    const [k, v] = part.split('=').map(x => (x || '').trim());
+    if (k) out[k] = v === '1' || v === 'true' || v === 'yes';
+  }
+  return out;
+}
+
+function log(opts, ...args) { if (!opts.quiet) console.log(...args); }
+
+function makeApi({ baseUrl, token }) {
+  return async function api(p, { method = 'GET', body = null, timeoutMs = 15000 } = {}) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(baseUrl.replace(/\/$/, '') + p, {
+        method,
+        headers: { 'content-type': 'application/json', 'x-stayops-bridge': token },
+        body: body == null ? undefined : JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (_) { data = { raw: text }; }
+      if (!res.ok) {
+        const err = new Error((data && (data.error || data.message)) || `HTTP ${res.status}`);
+        err.status = res.status; err.code = data && data.code; err.data = data;
+        throw err;
+      }
+      return data;
+    } finally { clearTimeout(t); }
+  };
+}
+
+// 실행 단계 — 드라이버가 있으면 드라이버, 없으면 안전 모드(아무 것도 누르지 않음).
+async function executeJob(job, { allowLive, driver, sessions, log: logFn }) {
+  if (job.action !== 'sync' && !allowLive) {
+    // 호출 측이 이 작업을 claim 하지 않도록 여기까지 오면 안 된다(방어).
+    return { ok: false, applied: false, error: '안전 모드: 실제 마감/열기는 --allow-live 없이 실행하지 않습니다.' };
+  }
+  if (!driver) {
+    // 브라우저 세션이 없는 워커는 계획만 확인하고 "적용 안 함"으로 정직하게 기록한다.
+    return {
+      ok: true,
+      applied: false,
+      evidence: {
+        applied: false,
+        simulated: true,
+        executor: `worker@${os.hostname()}`,
+        mode: allowLive ? 'live-without-driver' : 'safe-readonly',
+        reason: job.action === 'sync'
+          ? '브리지 워커에 브라우저 세션이 없어 파트너센터를 읽지 않았습니다(외부 사이트 무접촉).'
+          : '드라이버가 연결되지 않아 실행하지 않았습니다(외부 사이트 무접촉).',
+        planUrl: job.plan && job.plan.url,
+        planSteps: job.plan && Array.isArray(job.plan.steps) ? job.plan.steps.length : 0,
+        sessionKnown: Object.keys(sessions).filter(k => sessions[k]),
+        checkedAt: new Date().toISOString(),
+      },
+    };
+  }
+  logFn(`  → 드라이버 실행: ${job.channel} ${job.action} (${job.date})`);
+  const result = await driver.execute(job, { sessions });
+  return {
+    ok: result && result.ok === true,
+    applied: Boolean(result && result.applied),
+    evidence: (result && result.evidence) || null,
+    error: (result && result.error) || null,
+  };
+}
+
+async function runOnce(opts, ctx = {}) {
+  const api = ctx.api || makeApi({ baseUrl: ctx.baseUrl, token: ctx.token });
+  const driver = ctx.driver || null;
+  const sessions = ctx.sessions || {};
+  const bridgeId = opts.bridgeId || `bridge@${os.hostname()}`;
+  const allowLive = Boolean(opts.allowLive || process.env.STAYOPS_BRIDGE_ALLOW_LIVE === '1');
+  const summary = { bridgeId, at: new Date().toISOString(), present: false, seen: 0, claimed: 0,
+    done: 0, failed: 0, skipped: [], errors: [] };
+
+  // 1) 생존 보고 (채널별 세션 보유 여부 포함)
+  try {
+    await api('/api/channels/bridge/heartbeat', { method: 'POST', body: { bridgeId } });
+    const chans = Object.keys(sessions);
+    for (const ch of chans) {
+      await api('/api/channels/bridge/heartbeat', { method: 'POST', body: { bridgeId, channel: ch, hasSession: sessions[ch] } });
+    }
+    summary.present = true;
+  } catch (err) {
+    summary.errors.push(`heartbeat: ${err.message}`);
+    return summary; // 서버에 못 닿으면 큐도 건드리지 않는다
+  }
+
+  // 2) 대기 작업 확인
+  let jobs = [];
+  try {
+    const q = await api(`/api/channels/queue?status=pending_bridge&limit=${Number(opts.limit) || 5}`);
+    jobs = Array.isArray(q && q.jobs) ? q.jobs : [];
+  } catch (err) {
+    summary.errors.push(`queue: ${err.message}`);
+    return summary;
+  }
+  summary.seen = jobs.length;
+
+  for (const job of jobs) {
+    if (job.action !== 'sync' && !allowLive) {
+      summary.skipped.push({ id: job.id, channel: job.channel, action: job.action, reason: 'safe-mode: 실제 마감/열기는 사람이 붙은 실행기에서만' });
+      continue;
+    }
+    let lease;
+    try {
+      lease = await api(`/api/channels/jobs/${encodeURIComponent(job.id)}/claim`, { method: 'POST', body: { bridgeId, leaseMs: 120000 } });
+    } catch (err) {
+      summary.errors.push(`claim ${job.id}: ${err.message}`);
+      continue;
+    }
+    summary.claimed += 1;
+    const jobId = lease.jobId || job.id;
+    try {
+      await api(`/api/channels/jobs/${encodeURIComponent(jobId)}/heartbeat`, { method: 'POST', body: { leaseToken: lease.leaseToken } });
+      const result = await executeJob({ ...job, plan: lease.plan || job.plan }, { allowLive, driver, sessions, log: (m) => log(opts, m) });
+      await api(`/api/channels/jobs/${encodeURIComponent(jobId)}/complete`, {
+        method: 'POST',
+        body: {
+          leaseToken: lease.leaseToken,
+          ok: result.ok === true,
+          applied: result.applied === true,
+          evidence: result.evidence || null,
+          error: result.error || null,
+        },
+      });
+      if (result.ok) summary.done += 1; else summary.failed += 1;
+    } catch (err) {
+      summary.failed += 1;
+      summary.errors.push(`job ${jobId}: ${err.message}`);
+    }
+  }
+  return summary;
+}
+
+async function showStatus(opts, ctx) {
+  const api = ctx.api || makeApi({ baseUrl: ctx.baseUrl, token: ctx.token });
+  const st = await api('/api/channels/status');
+  const q = await api('/api/channels/queue?status=pending_bridge&limit=20');
+  console.log(JSON.stringify({ status: st, pending: q.jobs }, null, 2));
+}
+
+function printHelp() {
+  console.log(`StayOps 브리지 실행기 v${VERSION}
+
+사용법:
+  node stayops/bridge/worker.js --once [옵션]
+  node stayops/bridge/worker.js --interval 30 [옵션]
+  node stayops/bridge/worker.js --status [옵션]
+
+옵션:
+  --once                 한 번만 돌고 끝난다.
+  --interval <초>        반복 주기(기본 30초).
+  --limit <n>            한 번에 볼 작업 수(기본 5).
+  --bridge-id <이름>     서버에 보고할 실행기 이름.
+  --token <토큰>         브리지 토큰(기본: STAYOPS_BRIDGE_TOKEN 또는 --token-file).
+  --token-file <경로>    토큰 파일(기본 /workspace/.secrets/stayops-bridge-token).
+  --sessions a=1,b=0     채널별 로그인 세션 보유 여부 보고.
+  --allow-live           실제 마감/열기 작업까지 가져간다(드라이버 없으면 기록만).
+  --driver <모듈경로>    실제 브라우저 조작 드라이버(이 저장소 밖). --allow-live 필요.
+  --status               채널 상태·대기 작업을 출력하고 끝난다.
+  --quiet
+  --help
+
+안전 기본값:
+  기본은 안전 모드다. close-today/open-today 작업은 claim하지 않고 큐에 그대로 둔다.
+  외부 채널 사이트의 만실/마감 버튼은 이 워커가 절대 누르지 않는다.`);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) { printHelp(); return; }
+  const token = loadToken(opts);
+  if (!token) {
+    console.error('브리지 토큰이 없습니다. STAYOPS_BRIDGE_TOKEN 또는 --token-file 을 확인하세요.');
+    process.exit(2);
+  }
+  const baseUrl = process.env.STAYOPS_URL || 'http://127.0.0.1:3000';
+  const sessions = parseSessions(opts.sessions || process.env.STAYOPS_BRIDGE_SESSIONS || '');
+  let driver = null;
+  if (opts.driver) {
+    if (!opts.allowLive && process.env.STAYOPS_BRIDGE_ALLOW_LIVE !== '1') {
+      console.error('--driver 를 쓰려면 --allow-live 도 필요합니다.');
+      process.exit(2);
+    }
+    driver = require(path.resolve(process.cwd(), opts.driver));
+  }
+  const ctx = { baseUrl, token, driver, sessions };
+
+  if (opts.status) { await showStatus(opts, ctx); return; }
+
+  if (opts.once) {
+    const summary = await runOnce(opts, ctx);
+    log(opts, JSON.stringify(summary, null, 2));
+    process.exitCode = summary.errors.length && !summary.present ? 1 : 0;
+    return;
+  }
+
+  log(opts, `브리지 시작: ${baseUrl} · ${opts.bridgeId || `bridge@${os.hostname()}`} · ${opts.interval}s · ${opts.allowLive ? 'LIVE' : '안전 모드'}`);
+  let stopping = false;
+  const stop = () => { stopping = true; };
+  process.on('SIGINT', stop); process.on('SIGTERM', stop);
+  while (!stopping) {
+    try {
+      const summary = await runOnce(opts, ctx);
+      log(opts, `[${summary.at}] 대기 ${summary.seen} · 가져감 ${summary.claimed} · 완료 ${summary.done} · 실패 ${summary.failed}` +
+        (summary.skipped.length ? ` · 건너뜀 ${summary.skipped.length}` : '') +
+        (summary.errors.length ? ` · 오류 ${summary.errors.join(' | ')}` : ''));
+    } catch (err) {
+      console.error(`반복 중 오류: ${err.message}`);
+    }
+    const until = Date.now() + Math.max(5, Number(opts.interval) || 30) * 1000;
+    while (!stopping && Date.now() < until) await new Promise(r => setTimeout(r, 1000));
+  }
+  log(opts, '브리지 종료');
+}
+
+if (require.main === module) {
+  main().catch(err => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });
+}
+
+module.exports = { runOnce, makeApi, parseArgs, parseSessions, loadToken, VERSION };

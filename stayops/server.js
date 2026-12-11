@@ -12,6 +12,7 @@ const { loadState, saveState } = require('./lib/store');
 const { parseIcs, SAMPLE_ICS } = require('./lib/ics');
 const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
 const { parseCalendarTitle, buildCalendarTitle, isOurRoomNumber } = require('./lib/calendar');
+const calsync = require('./lib/calsync');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const PUBLIC = path.join(__dirname, 'public');
@@ -22,12 +23,16 @@ const STATE_FILE = process.env.STATE_FILE
 // ---- Config (editable: motel name, rooms, base prices) --------------------
 // 해밀스테이 실제 호실: 3층 301,302,303,305,306,307,308,309 /
 // 5층 501,502,503,505,506,507,508,509 — 총 16실. 304호·504호는 없다.
-// 호실별 고정 타입은 일부만 확인됨: 301·509 = 미니, 306 = 디럭스.
-// 나머지는 미확인(null) — 타입이 확정되면 아래 KNOWN_ROOM_TYPES에 채우면 된다.
+// 호실별 타입 확정(2026-12-11 사장 확정): 3층 301·302·303·305·306·307·308 = 디럭스,
+// 309 = 미니룸 / 5층 501·502·503·505·506·507·508 = 디럭스, 509 = 미니룸.
+// 디럭스 14실 + 미니룸 2실. 미확인(null) 객실은 없다.
 // 캘린더 제목의 타입(디럭스/미니/대실)은 예약 속성으로 저장한다 (lib/calendar.js).
 // 대실은 객실 타입이 아니라 예약 종류(kind='dayuse')다.
 // 기본가는 임시값: 디럭스 85,000원 / 미니룸 45,000원 (사장 확정 전), 대실 요금 미확정.
-const KNOWN_ROOM_TYPES = { '301': 'MINI', '306': 'DLX', '509': 'MINI' };
+const KNOWN_ROOM_TYPES = {
+  '301': 'DLX', '302': 'DLX', '303': 'DLX', '305': 'DLX', '306': 'DLX', '307': 'DLX', '308': 'DLX', '309': 'MINI',
+  '501': 'DLX', '502': 'DLX', '503': 'DLX', '505': 'DLX', '506': 'DLX', '507': 'DLX', '508': 'DLX', '509': 'MINI',
+};
 const VALID_ROOM_NUMBERS = [
   '301', '302', '303', '305', '306', '307', '308', '309',
   '501', '502', '503', '505', '506', '507', '508', '509',
@@ -687,6 +692,68 @@ const server = http.createServer(async (req, res) => {
         imported: created.length, excluded: excluded.length, duplicateCount: duplicates.length,
         bookings: withOverbooked(created), excluded, duplicates,
         overbooked: [...over], overbookedCount: over.size, autoBlockChanges: blockChanges,
+      });
+    }
+    // --- 주기 캘린더 동기화: POST /api/calendar/sync ---
+    // POST /api/import/calendar 는 1회성 가져오기(중복 무시)이고,
+    // 이 엔드포인트는 같은 이벤트를 다시 받아 추가/갱신/취소를 맞춘다.
+    // body: { events:[{id,summary,start,end}], window:{from,to}, dryRun?, removeMock? }
+    // 인증: 브리지 토큰(x-stayops-bridge) — 예약 상태를 바꾸는 내부 쓰기 경로다.
+    // removeMock:true 는 샘플 예약(source='mock')을 지운다(실데이터 전환용, 1회).
+    if (p === '/api/calendar/sync' && req.method === 'POST') {
+      if (!bridgeAuthed()) return needBridge();
+      const body = await readJson(req);
+      const events = Array.isArray(body.events) ? body.events : null;
+      if (!events) return send(res, 400, { ok: false, error: 'events 배열이 필요합니다.' });
+      const dryRun = body.dryRun === true;
+      let mockRemoved = 0;
+      if (body.removeMock === true && !dryRun) {
+        const before = bookings.length;
+        bookings = bookings.filter(b => b.source !== 'mock');
+        state.bookings = bookings;
+        mockRemoved = before - bookings.length;
+      }
+      const report = calsync.reconcile(state, {
+        events,
+        window: body.window || null,
+        dryRun,
+        roomTypes: CONFIG.roomTypes,
+        rooms: CONFIG.rooms,
+      });
+      let autoBlockChanges = [];
+      if (!dryRun) {
+        persist();
+        const touched = [...report.created, ...report.updated.map(u => ({ id: u.id })), ...report.cancelled.map(c => ({ id: c.id }))];
+        const dates = [...new Set(touched.flatMap(x => {
+          const b = bookings.find(y => y.id === x.id);
+          if (!b) return [];
+          return b.kind === 'dayuse' ? [b.checkIn] : datesInRange(b.checkIn, b.checkOut);
+        }))];
+        autoBlockChanges = refreshAutoBlocks(dates);
+        if (autoBlockChanges.length) persist();
+      }
+      const over = overbookedIds();
+      return send(res, 200, {
+        ok: true, dryRun, mockRemoved,
+        sampleData: bookings.some(b => b.source === 'mock'),
+        ...report,
+        overbookedCount: over.size, overbookedIds: [...over],
+        unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length,
+        autoBlockChanges,
+        note: dryRun ? '미리보기입니다. 저장하지 않았습니다.' : '캘린더 기준으로 예약을 맞췄습니다.',
+      });
+    }
+    // 캘린더 동기화 상태 요약(마지막 동기화 시각·건수).
+    if (p === '/api/calendar/sync/status' && req.method === 'GET') {
+      const cal = bookings.filter(b => b.source === 'calendar');
+      const last = cal.map(b => b.calendarSyncedAt).filter(Boolean).sort().slice(-1)[0] || null;
+      return send(res, 200, {
+        ok: true,
+        calendarBookings: cal.filter(b => b.status !== 'cancelled').length,
+        cancelled: cal.filter(b => b.status === 'cancelled').length,
+        sampleBookings: bookings.filter(b => b.source === 'mock').length,
+        lastSyncedAt: last,
+        bySource: bookings.reduce((m, b) => { m[b.source] = (m[b.source] || 0) + 1; return m; }, {}),
       });
     }
     // --- 설정 (3단 메뉴 '설정' 탭) ---
