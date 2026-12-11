@@ -1,50 +1,68 @@
-// 호실 카드 타입 배지·주간 달력 건수 표기 테스트 — Node 내장만 사용. Run: npm test
-// 태경님 요청: 디럭스 방에 미니 예약 손님이 배정(업그레이드)된 카드를 한눈에 구분.
+// 호실 카드 타입 라벨·연박 표기·월 바·영문 이름 한글 표기 테스트 — Node 내장만 사용. Run: npm test
+// 태경님 요청(2026-12-11 실폰 사용 후):
+//  - 호실 번호 옆에 상품 타입(디럭스/미니/미니↑), 2박 이상은 '디럭스-연박(2박)'처럼 박수까지
+//  - 대실 시간은 손님 이름 옆('전혜수 15-20')
+//  - 주간 달력 위에 월 표시 긴 바('2026년 12월 · 2027년 1월')
+//  - 영문 예약자명 옆에 괄호로 한글 표기 — 원본 데이터는 건드리지 않는다
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const B = require('../public/board-meta.js');
 
 const DLX_ROOM = { id: 'R302', number: '302', typeId: 'DLX' };
 const MINI_ROOM = { id: 'R309', number: '309', typeId: 'MINI' };
-const stay = (typeId) => ({ id: 'B1', typeId, kind: 'stay', checkIn: '2026-12-11', checkOut: '2026-12-12' });
+const stay = (typeId, nights = 1) => ({
+  id: 'B1', typeId, kind: 'stay',
+  checkIn: '2026-12-11', checkOut: '2026-12-' + String(11 + nights).padStart(2, '0'),
+});
 const dayuse = (timeRange) => ({ id: 'B2', typeId: null, kind: 'dayuse', checkIn: '2026-12-11', checkOut: '2026-12-11', timeRange });
 
-test('디럭스 예약은 디럭스 배지', () => {
-  const b = B.typeBadge(stay('DLX'), DLX_ROOM);
-  assert.equal(b.kind, 'dlx');
-  assert.equal(b.label, '디럭스');
+test('디럭스 예약은 디럭스 라벨', () => {
+  const t = B.typeLabel(stay('DLX'), DLX_ROOM);
+  assert.equal(t.kind, 'dlx');
+  assert.equal(t.label, '디럭스');
 });
 
-test('미니 예약이 미니룸(309·509)에 있으면 일반 미니 배지', () => {
-  const b = B.typeBadge(stay('MINI'), MINI_ROOM);
-  assert.equal(b.kind, 'mini');
-  assert.equal(b.label, '미니');
-  assert.match(b.title, /미니룸 예약/);
-  assert.doesNotMatch(b.title, /업그레이드/);
+test('미니 예약이 미니룸(309·509)에 있으면 일반 미니, 디럭스 방이면 미니↑', () => {
+  const mini = B.typeLabel(stay('MINI'), MINI_ROOM);
+  assert.equal(mini.kind, 'mini');
+  assert.equal(mini.label, '미니');
+  assert.doesNotMatch(mini.title, /업그레이드/);
+
+  const up = B.typeLabel(stay('MINI'), DLX_ROOM);
+  assert.equal(up.kind, 'mini-up');
+  assert.equal(up.label, '미니↑');
+  assert.match(up.title, /업그레이드/);
 });
 
-test('미니 예약이 디럭스 방에 배정되면 업그레이드 배지(mini-up)', () => {
-  const b = B.typeBadge(stay('MINI'), DLX_ROOM);
-  assert.equal(b.kind, 'mini-up');
-  assert.equal(b.label, '미니');
-  assert.match(b.title, /업그레이드/);
+test('연박(2박 이상)은 박수를 함께: 디럭스-연박(2박) / 미니-연박(3박)', () => {
+  assert.equal(B.typeLabel(stay('DLX', 2), DLX_ROOM).label, '디럭스-연박(2박)');
+  assert.equal(B.typeLabel(stay('MINI', 3), MINI_ROOM).label, '미니-연박(3박)');
+  assert.equal(B.typeLabel(stay('MINI', 2), DLX_ROOM).label, '미니↑-연박(2박)');
+  // 1박은 박수 표기가 없다
+  assert.equal(B.typeLabel(stay('DLX', 1), DLX_ROOM).label, '디럭스');
+  // 박수는 박 단위 그대로 (체크인 12-11 · 체크아웃 12-14 → 3박)
+  assert.equal(B.typeLabel({ id: 'X', typeId: 'DLX', kind: 'stay', checkIn: '2026-12-11', checkOut: '2026-12-14' }, DLX_ROOM).label, '디럭스-연박(3박)');
 });
 
-test('대실은 시간까지 배지에 표시', () => {
-  assert.equal(B.typeBadge(dayuse({ startHour: 15, endHour: 20 }), DLX_ROOM).label, '대실 15–20');
-  assert.equal(B.typeBadge(dayuse({ startHour: 9, endHour: 12 }), MINI_ROOM).label, '대실 9–12');
+test('타입을 모르는 예약은 라벨 없음 (연박이면 연박(2박)만)', () => {
+  assert.equal(B.typeLabel(stay(null, 1), DLX_ROOM), null);
+  assert.equal(B.typeLabel(null, DLX_ROOM), null);
+  const t = B.typeLabel(stay(null, 2), DLX_ROOM);
+  assert.equal(t.kind, 'unknown');
+  assert.equal(t.label, '연박(2박)');
+});
+
+test('대실은 타입 라벨이 대실, 시간은 이름 옆 표기(15-20)', () => {
+  const t = B.typeLabel(dayuse({ startHour: 15, endHour: 20 }), DLX_ROOM);
+  assert.equal(t.kind, 'day');
+  assert.equal(t.label, '대실');
+  assert.equal(B.dayHoursText(dayuse({ startHour: 15, endHour: 20 })), '15-20');
+  assert.equal(B.dayHoursText(dayuse({ startHour: 9, endHour: 12 })), '9-12');
   // 서버 원본 문자열 시간대도 읽는다
-  assert.equal(B.typeBadge(dayuse('15:00–20:00'), DLX_ROOM).label, '대실 15–20');
+  assert.equal(B.dayHoursText(dayuse('15:00–20:00')), '15-20');
   // stayType '대실'만 있어도 대실로 본다
-  const b = B.typeBadge({ id: 'X', stayType: '대실', checkIn: '2026-12-11' }, DLX_ROOM);
-  assert.equal(b.kind, 'day');
-});
-
-test('타입을 모르는 예약·방은 배지를 붙이지 않는다', () => {
-  assert.equal(B.typeBadge(stay(null), DLX_ROOM), null);
-  assert.equal(B.typeBadge(null, DLX_ROOM), null);
-  // 방 타입을 모르면 미니 예약은 업그레이드가 아니라 일반 미니로 둔다
-  assert.equal(B.typeBadge(stay('MINI'), { id: 'R?', typeId: null }).kind, 'mini');
+  assert.equal(B.typeLabel({ id: 'X', stayType: '대실', checkIn: '2026-12-11' }, DLX_ROOM).kind, 'day');
+  assert.equal(B.dayHoursText({ id: 'X', kind: 'stay' }), '');
 });
 
 test('주간 달력 건수: 숙박·대실을 나눠 표기', () => {
@@ -52,13 +70,38 @@ test('주간 달력 건수: 숙박·대실을 나눠 표기', () => {
   assert.equal(B.countText(B.dayCounts([stay('DLX'), stay('MINI'), stay('DLX')])), '3건');
   assert.equal(B.countText(B.dayCounts([dayuse({ startHour: 15, endHour: 20 }), dayuse(null)])), '대2');
   assert.equal(B.countText(B.dayCounts([stay('DLX'), stay('MINI'), dayuse({ startHour: 15, endHour: 20 })])), '숙2·대1');
-  // kind가 없고 stayType만 있는 카드도 대실로 센다
   assert.equal(B.countText(B.dayCounts([{ stayType: '숙박' }, { stayType: '대실' }])), '숙1·대1');
 });
 
-test('dayCounts 합계는 목록 길이와 같다', () => {
-  const list = [stay('DLX'), dayuse(null), stay('MINI')];
-  const c = B.dayCounts(list);
-  assert.equal(c.total, 3);
-  assert.equal(c.stay + c.day, 3);
+test('월 표시 바: 보이는 날짜의 달을 크게, 달이 바뀌면 함께 표기', () => {
+  assert.equal(B.monthBarText(['2026-12-05', '2026-12-06', '2026-12-12']), '2026년 12월');
+  assert.equal(B.monthBarText(['2026-12-28', '2026-12-31', '2027-01-01', '2027-01-03']), '2026년 12월 · 2027년 1월');
+  // 달이 여러 번 섞여 나와도 한 번만
+  assert.equal(B.monthBarText(['2026-11-30', '2026-12-01', '2026-11-29']), '2026년 11월 · 2026년 12월');
+  assert.equal(B.monthBarText([]), '');
+  assert.equal(B.monthBarText(null), '');
+});
+
+test('영문 이름 → 한글: 성을 앞으로 (킴·리·박 같은 한국식)', () => {
+  assert.equal(B.formatGuestNameKo('daeseop kim'), 'daeseop kim(김대섭)');
+  assert.equal(B.formatGuestNameKo('TAEHO LEE'), 'TAEHO LEE(이태호)');
+  assert.equal(B.formatGuestNameKo('Jinhong Park'), 'Jinhong Park(박진홍)');
+  assert.equal(B.formatGuestNameKo('DaBin Jang'), 'DaBin Jang(장다빈)');
+  assert.equal(B.formatGuestNameKo('Seung Hyeok Cho'), 'Seung Hyeok Cho(조승혁)');
+  assert.equal(B.formatGuestNameKo('BORAM KIM'), 'BORAM KIM(김보람)');
+  assert.equal(B.formatGuestNameKo('JUN WOO PARK'), 'JUN WOO PARK(박준우)');
+  assert.equal(B.formatGuestNameKo('kang minji'), 'kang minji(강민지)');
+});
+
+test('영문 이름 → 한글: 외국식 이름은 순서 그대로 음차', () => {
+  assert.equal(B.formatGuestNameKo('Chia-Shin YANG'), 'Chia-Shin YANG(치아신 양)');
+});
+
+test('이미 한글인 이름·읽을 수 없는 이름은 그대로 둔다(중복 표기·추측 금지)', () => {
+  assert.equal(B.formatGuestNameKo('정은재'), '정은재');
+  assert.equal(B.formatGuestNameKo('최우혁(3809-7252)카드5.5만'), '최우혁(3809-7252)카드5.5만');
+  assert.equal(B.formatGuestNameKo('김대섭(대섭)'), '김대섭(대섭)');
+  assert.equal(B.formatGuestNameKo('Zzyzx Qwerty'), 'Zzyzx Qwerty');
+  assert.equal(B.formatGuestNameKo(''), '');
+  assert.equal(B.formatGuestNameKo(null), '');
 });

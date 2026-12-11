@@ -18,6 +18,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const MOCK_PORT = 3471;
 const WEBHOOK_URL = `http://127.0.0.1:${MOCK_PORT}/hook`;
 const SECRET = 'test-secret-123';
+const DELAY_MS = 200;
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stayops-calwebhook-test-'));
 const STATE_FILE = path.join(tmpDir, 'state.json');
 let proc;
@@ -82,6 +83,9 @@ function startServer() {
   proc = spawnServer(PORT, STATE_FILE, {
     STAYOPS_CAL_WEBHOOK_URL: WEBHOOK_URL, STAYOPS_CAL_WEBHOOK_SECRET: SECRET,
     STAYOPS_CAL_WEBHOOK_TIMEOUT_MS: '1500',
+    // 2026-12-11 태경님 요청: 배정 직후 바로 쏘지 않고 1분 뒤 반영.
+    // 테스트는 같은 동작을 200ms로 줄여서 본다(운영 기본 60초).
+    STAYOPS_CAL_DELAY_MS: String(DELAY_MS), STAYOPS_CAL_FLUSH_TICK_MS: '40',
   });
   return waitUp();
 }
@@ -213,14 +217,26 @@ test('pushWrite: 500/HTML·시간초과·eventId 없음은 실패로 남긴다',
   mockMode = 'ok';
 });
 
-// ---- 4) API 통합: assign-room 즉시 done / 실패 시 pending ------------------
+
+// ---- 4) API 통합: 1분 지연 큐 → 웹훅 --------------------------------------
 async function createBooking(o) {
   const { status, body } = await api('/api/bookings', json(o));
   assert.equal(status, 201, JSON.stringify(body));
   return body;
 }
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+async function waitFor(fn, ms = 4000, step = 40) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(step);
+  }
+  return null;
+}
+const writeById = async (id) => (await api('/api/calendar/writes?limit=100')).body.writes.find(w => w.id === id);
 
-test('assign-room: 웹훅 성공이면 즉시 done, 제목은 앞 호실만 바뀐다', async () => {
+test('assign-room: 1분 지연 큐에 쌓고, 지나면 웹훅으로 제목만 바꾼 제목을 보낸다', async () => {
   await startServer();
   mockMode = 'ok';
   received.length = 0;
@@ -232,25 +248,31 @@ test('assign-room: 웹훅 성공이면 즉시 done, 제목은 앞 호실만 바�
   const { status, body } = await api(`/api/bookings/${b.id}/assign-room`, json({ roomId: 'R509' }));
   assert.equal(status, 200, JSON.stringify(body));
   assert.equal(body.calendarTitle, '509미니-차유미(때)차 3257. 미리주차');
-  assert.equal(body.calendarUpdate.status, 'done');
-  assert.equal(body.calendarUpdate.realtime.ok, true);
+  assert.equal(body.calendarUpdate.status, 'delayed');
+  assert.ok(body.calendarUpdate.scheduledAt);
+  assert.equal(body.calendarUpdate.delaySec, Math.round(DELAY_MS / 1000));
+  // 아직은 구글(목 웹훅)에 가지 않는다
+  assert.equal(received.filter(x => x.body && x.body.eventId === 'ev_live_1').length, 0);
+  const w0 = await writeById(body.calendarUpdate.writeId);
+  assert.equal(w0.status, 'delayed');
+  assert.equal(w0.reason, 'assign-room');
+  assert.equal(w0.oldSummary, '305미니-차유미(때)차 3257. 미리주차');
+  assert.equal(w0.newSummary, '509미니-차유미(때)차 3257. 미리주차');
 
-  // 목 웹훅에 원본 비밀·이벤트·새 제목이 그대로 갔다
-  const sent = received.find(x => x.body && x.body.eventId === 'ev_live_1');
+  // 지연 시간이 지나면 웹훅이 나가고 done
+  const sent = await waitFor(() => received.find(x => x.body && x.body.eventId === 'ev_live_1'));
   assert.ok(sent, '웹훅 POST가 있어야 한다');
   assert.equal(sent.body.secret, SECRET);
   assert.equal(sent.body.newSummary, '509미니-차유미(때)차 3257. 미리주차');
-
-  // 큐에도 done + resultNote로 남는다
-  const writes = await api('/api/calendar/writes?limit=20');
-  const w = writes.body.writes.find(x => x.eventId === 'ev_live_1');
-  assert.equal(w.status, 'done');
+  const w = await waitFor(async () => {
+    const x = await writeById(body.calendarUpdate.writeId);
+    return x && x.status === 'done' ? x : null;
+  });
+  assert.ok(w, '성공이면 done');
   assert.equal(w.resultNote, 'apps-script-realtime');
-  assert.equal(w.oldSummary, '305미니-차유미(때)차 3257. 미리주차');
-  assert.equal(w.newSummary, '509미니-차유미(때)차 3257. 미리주차');
 });
 
-test('assign-room: 웹훅 실패(event_not_found)면 pending으로 남겨 백업에 맡긴다', async () => {
+test('assign-room: 웹훅 실패(event_not_found)면 pending으로 남겨 30분 백업에 맡긴다', async () => {
   mockMode = 'not_found';
   const b = await createBooking({
     roomId: 'R301', typeId: 'DLX', channel: 'naver', guestName: '실패손님',
@@ -259,16 +281,17 @@ test('assign-room: 웹훅 실패(event_not_found)면 pending으로 남겨 백업
   });
   const { status, body } = await api(`/api/bookings/${b.id}/assign-room`, json({ roomId: 'R302' }));
   assert.equal(status, 200, JSON.stringify(body));
-  assert.equal(body.calendarUpdate.status, 'queued');
-  assert.equal(body.calendarUpdate.realtime.ok, false);
-  assert.equal(body.calendarUpdate.realtime.error, 'event_not_found');
+  assert.equal(body.calendarUpdate.status, 'delayed');
 
-  const pending = await api('/api/calendar/writes/pending');
-  const w = pending.body.writes.find(x => x.eventId === 'ev_live_missing');
-  assert.ok(w, 'pending이어야 한다');
-  assert.equal(w.status, 'pending');
-  assert.equal(w.newSummary, '302디럭스-실패손님(네)도');
-  assert.equal(w.lastError, 'event_not_found');
+  const pending = await waitFor(async () => {
+    const p = await api('/api/calendar/writes/pending');
+    return p.body.writes.find(x => x.eventId === 'ev_live_missing') || null;
+  });
+  assert.ok(pending, '지연 뒤 실패하면 pending이어야 한다');
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.newSummary, '302디럭스-실패손님(네)도');
+  assert.equal(pending.lastError, 'event_not_found');
+  mockMode = 'ok';
 });
 
 test('assign-room: eventId 없는 수기 예약은 웹훅을 부르지 않고 로컬만 반영', async () => {
@@ -282,13 +305,16 @@ test('assign-room: eventId 없는 수기 예약은 웹훅을 부르지 않고 �
   assert.equal(status, 200, JSON.stringify(body));
   assert.equal(body.calendarUpdate.status, 'local');
   assert.equal(received.length, 0, 'eventId 없으면 웹훅 호출 없음');
-  const pending = await api('/api/calendar/writes/pending');
-  const w = pending.body.writes.find(x => x.bookingId === b.id);
-  assert.equal(w.status, 'pending');
-  assert.equal(w.eventId, null);
+  // 지연이 지나면 로컬 완료로 닫힌다(구글에 보낼 것이 없음)
+  const w = await waitFor(async () => {
+    const x = await writeById(body.calendarUpdate.writeId);
+    return x && x.status === 'done' ? x : null;
+  });
+  assert.ok(w);
+  assert.match(w.resultNote, /로컬/);
 });
 
-test('swap-rooms: 두 건 모두 웹훅으로 즉시 반영되고 호실만 교체된다', async () => {
+test('swap-rooms: 두 건 모두 지연 큐로 들어가고, 지나면 둘 다 웹훅으로 반영된다', async () => {
   mockMode = 'ok';
   received.length = 0;
   const a = await createBooking({
@@ -304,55 +330,35 @@ test('swap-rooms: 두 건 모두 웹훅으로 즉시 반영되고 호실만 교�
   const { status, body } = await api('/api/bookings/swap-rooms', json({ bookingIdA: a.id, bookingIdB: b.id }));
   assert.equal(status, 200, JSON.stringify(body));
   const byId = Object.fromEntries(body.swapped.map(x => [x.id, x]));
-  // 뒷부분 원본 보존 확인 ("12월 28일 도착 예정"이 붙은 제목)
   assert.equal(byId[a.id].calendarTitle, '308디럭스-갑(아)도 12월 28일 도착 예정');
   assert.equal(byId[b.id].calendarTitle, '307디럭스-을(때)차');
-  assert.equal(body.calendarWrites.every(w => w.status === 'done'), true);
-  assert.equal(received.filter(x => x.body).length, 2);
+  assert.equal(body.calendarWrites.every(w => w.status === 'delayed'), true);
+  const bothSent = await waitFor(() => {
+    const got = received.filter(x => x.body).map(x => x.body.eventId);
+    return got.includes('ev_swap_a') && got.includes('ev_swap_b');
+  });
+  assert.ok(bothSent, '두 건 모두 지연 뒤 전송');
 });
 
-test('응답 예산 초과 시 바로 \'반영 중\'으로 응답하고 백그라운드에서 done 처리', async () => {
-  const ALT_PORT = 3468;
-  const ALT_BASE = `http://127.0.0.1:${ALT_PORT}`;
-  const altState = path.join(tmpDir, 'alt-state.json');
-  const alt = spawnServer(ALT_PORT, altState, {
-    STAYOPS_CAL_WEBHOOK_URL: WEBHOOK_URL, STAYOPS_CAL_WEBHOOK_SECRET: SECRET,
-    STAYOPS_CAL_WEBHOOK_BUDGET_MS: '50', STAYOPS_CAL_WEBHOOK_TIMEOUT_MS: '5000',
+test('지연 큐는 응답을 붙잡지 않는다 — 느린 웹훅이어도 배정 응답은 즉시', async () => {
+  mockMode = 'slow'; // 600ms 뒤 응답
+  const b = await createBooking({
+    roomId: 'R501', typeId: 'DLX', channel: 'naver', guestName: '느린손님',
+    checkIn: '2026-12-29', checkOut: '2026-12-30',
+    calendarEventId: 'ev_slow_1', calendarTitle: '501디럭스-느린손님(네)도',
   });
-  try {
-    await waitUp(ALT_PORT);
-    mockMode = 'slow';
-    const post = async (p, body) => {
-      const r = await fetch(ALT_BASE + p, json(body));
-      return { status: r.status, body: await r.json().catch(() => ({})) };
-    };
-    const created = await post('/api/bookings', {
-      roomId: 'R501', typeId: 'DLX', channel: 'naver', guestName: '느린손님',
-      checkIn: '2026-12-29', checkOut: '2026-12-30',
-      calendarEventId: 'ev_slow_1', calendarTitle: '501디럭스-느린손님(네)도',
-    });
-    assert.equal(created.status, 201);
-    const t0 = Date.now();
-    const res = await post(`/api/bookings/${created.body.id}/assign-room`, { roomId: 'R502' });
-    const ms = Date.now() - t0;
-    assert.equal(res.body.calendarTitle, '502디럭스-느린손님(네)도');
-    assert.equal(res.body.calendarUpdate.status, 'pending');
-    assert.ok(ms < 550, `응답은 빨라야 한다 (${ms}ms)`);
-    // 백그라운드 반영이 끝나면 done
-    let w = null;
-    for (let i = 0; i < 40; i++) {
-      const r = await fetch(`${ALT_BASE}/api/calendar/writes?limit=10`).then(x => x.json());
-      w = r.writes.find(x => x.eventId === 'ev_slow_1');
-      if (w && w.status === 'done') break;
-      await new Promise(r2 => setTimeout(r2, 100));
-    }
-    assert.equal(w.status, 'done');
-    assert.equal(w.resultNote, 'apps-script-realtime');
-  } finally {
-    alt.kill();
-    await new Promise(r => alt.once('exit', r));
-    mockMode = 'ok';
-  }
+  const t0 = Date.now();
+  const res = await api(`/api/bookings/${b.id}/assign-room`, json({ roomId: 'R502' }));
+  const ms = Date.now() - t0;
+  assert.equal(res.body.calendarUpdate.status, 'delayed');
+  assert.ok(ms < 300, `응답은 빨라야 한다 (${ms}ms)`);
+  // 백그라운드에서 실제 반영이 끝나면 done
+  const w = await waitFor(async () => {
+    const x = await writeById(res.body.calendarUpdate.writeId);
+    return x && x.status === 'done' ? x : null;
+  }, 6000);
+  assert.ok(w, '느린 웹훅도 끝나면 done');
+  mockMode = 'ok';
 });
 
 test('status: calendarWebhook 상태를 secret 없이 알려준다', async () => {

@@ -1,12 +1,15 @@
 // 호실 카드판·주간 달력 보조 계산 — 브라우저(app.js)와 Node 테스트가 함께 쓴다.
 //
-// 1) typeBadge(예약, 방): 카드에 붙일 상품 타입 배지
+// 1) typeLabel(예약, 방): 호실 번호 바로 옆에 붙일 상품 타입 라벨
 //    - 디럭스 예약 → '디럭스'
-//    - 미니룸 예약 → '미니' (디럭스 방에 배정된 업그레이드면 mini-up으로 구분)
-//    - 대실 예약   → '대실 15–20' (시간까지)
-//    - 타입 미확인(예전 예약) → 배지 없음
-// 2) dayCounts / countText: 주간 달력 접힌 칸에 쓸 그날 예약 건수 표기
+//    - 미니룸 예약 → '미니' (디럭스 방에 배정된 업그레이드면 '미니↑')
+//    - 2박 이상(연박) → '디럭스-연박(2박)' / '미니-연박(3박)' / '미니↑-연박(2박)'
+//    - 대실        → '대실' (시간은 손님 이름 옆 dayHoursText()로)
+//    - 타입 미확인(예전 예약) → 라벨 없음 (연박이면 '연박(2박)'만)
+// 2) dayHoursText(예약): 손님 이름 옆에 붙일 대실 시간 '15-20'
+// 3) dayCounts / countText: 주간 달력 접힌 칸에 쓸 그날 예약 건수 표기
 //    - 숙박·대실이 섞이면 '숙15·대1', 숙박만이면 '15건', 대실만이면 '대2', 없으면 '-'
+// 4) monthBarText(날짜들): 주간 달력 위 월 표시 바 — '2026년 12월 · 2027년 1월'
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -29,24 +32,47 @@
     if (tr.startHour != null && tr.endHour != null) return ' ' + tr.startHour + '–' + tr.endHour;
     return '';
   }
+  // 카드 손님 이름 옆 표기: '15-20' (앞의 공백 없이)
+  function dayHoursText(booking) {
+    const s = dayHours(booking).trim();
+    return s.replace('–', '-');
+  }
 
-  function typeBadge(booking, room) {
+  function nightsOf(booking) {
+    if (!booking || isDayuse(booking)) return 0;
+    const ci = String(booking.checkIn || '').slice(0, 10);
+    const co = String(booking.checkOut || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ci) || !/^\d{4}-\d{2}-\d{2}$/.test(co)) return 0;
+    const n = Math.round((Date.parse(co + 'T00:00:00Z') - Date.parse(ci + 'T00:00:00Z')) / 86400000);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  function typeLabel(booking, room) {
     if (!booking) return null;
     if (isDayuse(booking)) {
-      const hours = dayHours(booking);
-      return { kind: 'day', label: '대실' + hours, title: '대실 예약' + (hours ? ' ·' + hours + '시' : '') };
+      return { kind: 'day', label: '대실', nights: 0, title: '대실 예약' };
     }
     const typeId = booking.typeId || null;
     const roomType = (room && room.typeId) || null;
-    if (typeId === 'DLX') return { kind: 'dlx', label: TYPE_LABEL.DLX, title: '디럭스 예약' };
-    if (typeId === 'MINI') {
-      if (roomType === 'DLX') {
-        return { kind: 'mini-up', label: TYPE_LABEL.MINI, title: '미니룸 예약 · 디럭스 방에 업그레이드 배정' };
-      }
-      return { kind: 'mini', label: TYPE_LABEL.MINI, title: '미니룸 예약' };
+    const nights = nightsOf(booking);
+    const stay = nights >= 2 ? `-연박(${nights}박)` : '';
+    const base = TYPE_LABEL[typeId];
+    if (!base) {
+      // 타입을 모르는 예전 예약 — 연박만이라도 알려 준다.
+      return nights >= 2
+        ? { kind: 'unknown', label: `연박(${nights}박)`, nights, title: `${nights}박 연박 예약` }
+        : null;
     }
-    return null;
+    const up = typeId === 'MINI' && roomType === 'DLX';
+    const label = base + (up ? '↑' : '') + stay;
+    const titleParts = [`${base} 예약`];
+    if (up) titleParts.push('디럭스 방에 업그레이드 배정');
+    if (nights >= 2) titleParts.push(`${nights}박 연박`);
+    return { kind: up ? 'mini-up' : (typeId === 'DLX' ? 'dlx' : 'mini'), label: label, nights: nights, title: titleParts.join(' · ') };
   }
+
+  // 예전 이름(typeBadge) — 부르는 곳이 남아 있어도 같은 결과를 준다.
+  function typeBadge(booking, room) { return typeLabel(booking, room); }
 
   function dayCounts(list) {
     const arr = Array.isArray(list) ? list : [];
@@ -66,5 +92,134 @@
     return c.stay + '건';
   }
 
-  return { typeBadge: typeBadge, dayCounts: dayCounts, countText: countText, isDayuse: isDayuse, dayHours: dayHours };
+  // 화면에 보이는 날짜(YYYY-MM-DD)들 → '2026년 12월' / '2026년 12월 · 2027년 1월'
+  // 앞뒤로 이어진 같은 달은 한 번만, 나오는 순서대로 적는다.
+  function monthBarText(dates) {
+    const list = Array.isArray(dates) ? dates : [];
+    const out = [];
+    const seen = new Set();
+    for (const d of list) {
+      const s = String(d || '').slice(0, 10);
+      const m = s.match(/^(\d{4})-(\d{2})/);
+      if (!m) continue;
+      const key = m[1] + '-' + m[2];
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(`${m[1]}년 ${Number(m[2])}월`);
+    }
+    return out.join(' · ');
+  }
+
+  // ---- 영문 예약자명 → 한글 표기 (표시용, 원본 데이터는 건드리지 않는다) --------
+  // 아버님이 영어를 잘 못 하셔서 카드에 `daeseop kim(김대섭)`처럼 괄호로 한글을 붙인다.
+  //  - 이미 한글이 들어 있는 이름은 그대로 돌려준다(중복 표기 금지).
+  //  - 성씨가 알려진 한국식 이름(kim·lee·park…)이면 성을 앞으로 옮긴다: 'daeseop kim'→'김대섭'
+  //  - 그 밖의 외국식 이름은 순서를 그대로 두고 음차한다: 'Chia-Shin YANG'→'치아신 양'
+  //  - 확실히 읽을 수 없는 이름은 null — 틀린 한글을 지어내지 않는다.
+  const SURNAME_KO = {
+    kim: '김', gim: '김', lee: '이', yi: '이', rhee: '이', park: '박', pak: '박', bak: '박',
+    choi: '최', chwe: '최', jung: '정', jeong: '정', chung: '정', kang: '강', gang: '강',
+    cho: '조', jo: '조', yoon: '윤', yun: '윤', yoon: '윤', jang: '장', chang: '장',
+    lim: '임', im: '임', han: '한', oh: '오', seo: '서', shin: '신', sin: '신', kwon: '권',
+    hwang: '황', ahn: '안', an: '안', song: '송', yoo: '유', yu: '유', hong: '홍',
+    jeon: '전', jun: '전', ko: '고', go: '고', moon: '문', mun: '문', yang: '양',
+    son: '손', baek: '백', paik: '백', heo: '허', huh: '허', nam: '남', no: '노', roh: '노',
+    ha: '하', sim: '심', shim: '심', seung: '승', bae: '배', baek: '백', gu: '구', koo: '구',
+    kuk: '국', gook: '국', yeo: '여', ryeo: '려', min: '민', won: '원', myeong: '명',
+    ki: '기', gi: '기', young: '영', ok: '옥', chae: '채', seok: '석', suk: '석',
+  };
+  // 이름 음절(로마자 → 한글). 긴 것부터 맞춘다.
+  const SYLLABLE_KO = {
+    a: '아', ae: '애', ah: '아', an: '안', ang: '앙', ba: '바', bae: '배', ban: '반', bang: '방',
+    beom: '범', bi: '비', bin: '빈', bo: '보', bu: '부', byeon: '변', byung: '병', byeong: '병',
+    cha: '차', chae: '채', chang: '창', cheol: '철', chi: '치', chia: '치아', cho: '초', chun: '천',
+    chung: '충', da: '다', dae: '대', dal: '달', dam: '담', dan: '단', dang: '당', deok: '덕',
+    do: '도', dong: '동', du: '두', duk: '덕', eun: '은', eul: '을', ga: '가', geun: '근',
+    gi: '기', gil: '길', go: '고', gon: '곤', gu: '구', gun: '건', gwang: '광', gyeong: '경',
+    gyu: '규', ha: '하', hae: '해', han: '한', hee: '희', hee: '희', heon: '헌', ho: '호',
+    hong: '홍', hu: '후', hun: '훈', hwa: '화', hwan: '환', hye: '혜', hyeon: '현', hyeok: '혁',
+    hyo: '효', hyun: '현', hyung: '형', in: '인', ja: '자', jae: '재', je: '제', jeong: '정',
+    ji: '지', jin: '진', jo: '조', jong: '종', joon: '준', ju: '주', jun: '준', jung: '정',
+    keun: '근', ki: '기', kyu: '규', kyung: '경', mi: '미', min: '민', myeong: '명',
+    na: '나', nam: '남', nan: '난', no: '노', ok: '옥', on: '온', ram: '람', ran: '란',
+    sang: '상', seo: '서', seok: '석', seon: '선', seong: '성', seop: '섭', seung: '승',
+    si: '시', sik: '식', so: '소', sol: '솔', su: '수', suk: '숙', sun: '순', sung: '성',
+    tae: '태', won: '원', woo: '우', ye: '예', yeo: '여', yeon: '연', yeong: '영', yeop: '엽',
+    yi: '이', yong: '용', yoo: '유', yu: '유', yul: '율', yun: '윤', yoon: '윤',
+    yang: '양', se: '세', ye: '예', ae: '애', young: '영', youn: '윤',
+    shin: '신', kim: '김', lee: '리', park: '박', choi: '최', kwon: '권', hwang: '황',
+    ahn: '안', jang: '장', song: '송', jeon: '전', kang: '강',
+  };
+  const SYLLABLE_KEYS = Object.keys(SYLLABLE_KO).sort((a, b) => b.length - a.length);
+
+  function latinSyllables(token) {
+    let rest = String(token || '').toLowerCase();
+    let out = '';
+    while (rest) {
+      const hit = SYLLABLE_KEYS.find(k => rest.startsWith(k));
+      if (!hit) return null;
+      out += SYLLABLE_KO[hit];
+      rest = rest.slice(hit.length);
+    }
+    return out || null;
+  }
+
+  function toKoreanName(name) {
+    const raw = String(name == null ? '' : name).trim();
+    if (!raw) return null;
+    // 이미 한글이 있으면(한국 이름·메모 포함) 그대로 둔다.
+    if (/[\u3131-\u318E\uAC00-\uD7A3]/.test(raw)) return null;
+    if (!/^[A-Za-z][A-Za-z .'\-]*$/.test(raw)) return null;
+    // 띄어쓰기는 이름 구분, 하이픈은 한 이름 안의 이어진 음절('Chia-Shin' → 치아신)
+    const groups = raw.split(/\s+/).map(g => g.split('-').filter(Boolean)).filter(g => g.length);
+    if (!groups.length) return null;
+    const flat = groups.flat();
+    // 'Chia-Shin YANG'처럼 이름이 하이픈으로 이어진 서양식 표기는 순서를 그대로 둔다.
+    const westernOrder = /-/.test(raw);
+    const lastKey = flat[flat.length - 1].toLowerCase();
+    const firstKey = flat[0].toLowerCase();
+    const lastSurname = SURNAME_KO[lastKey];
+    const firstSurname = SURNAME_KO[firstKey];
+    // 한국식: 성이 뒤에 오는 영문 표기 → 성을 앞으로
+    if (!westernOrder && lastSurname && flat.length >= 2) {
+      const given = flat.slice(0, -1).map(latinSyllables);
+      if (given.every(Boolean)) return lastSurname + given.join('');
+      return null;
+    }
+    if (firstSurname && flat.length >= 2) {
+      const given = flat.slice(1).map(latinSyllables);
+      if (given.every(Boolean)) return firstSurname + given.join('');
+      return null;
+    }
+    // 외국식: 순서 그대로 음차 (하이픈으로 이어진 이름은 붙여 쓴다)
+    const parts = groups.map(g => {
+      const syl = g.map(latinSyllables);
+      return syl.every(Boolean) ? syl.join('') : null;
+    });
+    if (parts.every(Boolean)) return parts.join(' ');
+    return null;
+  }
+
+  // 카드·목록에 그대로 쓰는 표시용 이름: 'daeseop kim(김대섭)' / 한글이면 원본 그대로
+  function formatGuestNameKo(name) {
+    const raw = String(name == null ? '' : name).trim();
+    if (!raw) return raw;
+    const ko = toKoreanName(raw);
+    if (!ko) return raw;
+    return `${raw}(${ko})`;
+  }
+
+  return {
+    typeLabel: typeLabel,
+    typeBadge: typeBadge,
+    dayHours: dayHours,
+    dayHoursText: dayHoursText,
+    nightsOf: nightsOf,
+    dayCounts: dayCounts,
+    countText: countText,
+    monthBarText: monthBarText,
+    toKoreanName: toKoreanName,
+    formatGuestNameKo: formatGuestNameKo,
+    isDayuse: isDayuse,
+  };
 });

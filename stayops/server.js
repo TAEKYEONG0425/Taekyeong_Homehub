@@ -98,6 +98,9 @@ let channelControlLog = state.channelControlLog || [];
 let channelBlocks = state.channelBlocks || [];
 let calendarWrites = Array.isArray(state.calendarWrites) ? state.calendarWrites : [];
 let nextCalendarWrite = Number(state.nextCalendarWrite) || 1;
+// 방 배정·이동·맞바꾸기·연쇄이동 Undo 스냅샷 스택 (최근 것부터 되돌린다)
+let undoHistory = Array.isArray(state.undoHistory) ? state.undoHistory : [];
+let nextUndo = Number(state.nextUndo) || 1;
 // 작업 큐·브리지 상태는 state에 직접 둔다(큐가 배열을 교체할 수 있어 참조를 따로 잡지 않는다).
 if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
 if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
@@ -110,6 +113,8 @@ function persist() {
   state.channelBlocks = channelBlocks;
   state.calendarWrites = calendarWrites;
   state.nextCalendarWrite = nextCalendarWrite;
+  state.undoHistory = undoHistory;
+  state.nextUndo = nextUndo;
   saveState(STATE_FILE, state);
 }
 // 파트너 계정은 응답·로그에 절대 평문으로 나가지 않는다.
@@ -295,18 +300,32 @@ function withOverbooked(list) {
 // ---- 호실 변경 → 구글 캘린더 제목 쓰기 큐 ----------------------------------
 // haemil 서버에는 구글 OAuth가 없다. 여기서는 "어떤 일정(eventId)의 제목을
 // 무엇으로 바꿀지"만 큐에 쌓는다. 실제 제목 쓰기는 두 갈래로 처리된다.
-//  1) 실시간(lib/calwebhook.js): 사장님 계정으로 배포한 Apps Script 웹앱에
-//     바로 POST해서 몇 초 안에 반영하고, {ok:true}면 즉시 done.
-//  2) 백업(30분 주기): 워크스페이스의 scripts/stayops/flush-calendar-writes.py →
-//     `gog calendar update`가 남은 pending을 읽어 고친다.
-// 웹훅 설정(STAYOPS_CAL_WEBHOOK_URL/SECRET 또는 data/.cal-webhook.json)이 없으면
-// 예전처럼 1)을 건너뛰고 2)만 돈다.
+//
+//  태경님 요청(2026-12-11): 방 배정·이동·맞바꾸기 직후에 바로 쏘지 않고
+//  **1분(60초) 뒤**에 반영한다. 그 사이에 `실행취소`(POST /api/bookings/undo)를
+//  누르면 대기 중이던 쓰기는 cancelled로 닫혀 구글 캘린더에는 아예 가지 않는다.
+//  1) 1분 지연 큐(기본 60초, STAYOPS_CAL_DELAY_MS): status 'delayed' + scheduledAt.
+//     서버가 1초마다 훑어 due가 된 쓰기를 Apps Script 웹앱(lib/calwebhook.js)에 보내고
+//     {ok:true}면 done, 실패는 pending으로 남긴다.
+//  2) 백업(30분 주기): scripts/stayops/flush-calendar-writes.py → `gog calendar update`가
+//     남은 pending을 읽어 고친다.
+// 웹훅 설정(STAYOPS_CAL_WEBHOOK_URL/SECRET 또는 data/.cal-webhook.json)이 없으면 1)은
+// 큐에서 pending으로 넘겨 2)가 처리하게 한다.
 const CALENDAR_WRITE_KEEP = 300;
 const CAL_WEBHOOK = calwebhook.loadConfig({ stateFile: STATE_FILE });
 const CAL_WEBHOOK_TIMEOUT_MS = Number(process.env.STAYOPS_CAL_WEBHOOK_TIMEOUT_MS) || calwebhook.DEFAULT_TIMEOUT_MS;
-// 응답을 붙잡고 기다리는 최대 시간. 넘으면 '반영 중'으로 먼저 응답하고 백그라운드에서 마저 보낸다.
 const CAL_WEBHOOK_BUDGET_MS = process.env.STAYOPS_CAL_WEBHOOK_BUDGET_MS === '0'
   ? 0 : (Number(process.env.STAYOPS_CAL_WEBHOOK_BUDGET_MS) || 1200);
+// 구글 캘린더 반영 지연 — 기본 1분. 테스트는 STAYOPS_CAL_DELAY_MS로 짧게 줄인다.
+const CAL_DELAY_MS = (() => {
+  const raw = process.env.STAYOPS_CAL_DELAY_MS;
+  if (raw === '0') return 0;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n >= 0) return n;
+  return 60000;
+})();
+// 지연 큐를 훑는 주기 — 짧은 지연(테스트)에서는 그에 맞춰 더 자주 본다.
+const CAL_FLUSH_TICK_MS = Math.max(25, Math.min(1000, Number(process.env.STAYOPS_CAL_FLUSH_TICK_MS) || (CAL_DELAY_MS > 0 ? Math.min(1000, Math.max(50, Math.floor(CAL_DELAY_MS / 4))) : 1000)));
 const calWebhookInFlight = new Set();
 function roomById(id) { return CONFIG.rooms.find(r => r.id === id) || null; }
 
@@ -373,6 +392,7 @@ function bookingTitleFor(b, room) {
 function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
   if (!b) return null;
   if (oldSummary && newSummary && oldSummary === newSummary) return null; // 바뀐 게 없음
+  const scheduledAt = new Date(Date.now() + CAL_DELAY_MS).toISOString();
   const write = {
     id: 'W' + String(nextCalendarWrite++).padStart(4, '0'),
     eventId: b.calendarEventId || null,
@@ -382,7 +402,11 @@ function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
     oldSummary: oldSummary || null,
     newSummary: newSummary || null,
     reason: reason || 'assign-room',
-    status: 'pending',
+    // 1분 지연 큐: scheduledAt이 지나면 서버 타이머가 실제로 보낸다.
+    // 그 전에 실행취소하면 cancelled로 닫혀 구글 캘린더에는 가지 않는다.
+    status: 'delayed',
+    scheduledAt: scheduledAt,
+    delayMs: CAL_DELAY_MS,
     attempts: 0,
     createdAt: new Date().toISOString(),
     completedAt: null,
@@ -393,31 +417,42 @@ function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
   return write;
 }
 function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }
-// 보류 중인 쓰기를 Apps Script 웹앱으로 바로 보낸다(실시간 반영).
-// {ok:true}면 그 자리에서 done으로 닫고, 실패·시간초과·eventId 없음은
-// pending으로 남겨 30분 주기 백업이 처리하게 둔다. 절대 throw하지 않는다.
-// 응답을 오래 잡고 있지 않도록 응답 대기 예산(CAL_WEBHOOK_BUDGET_MS)을 둔다.
-// 예산 안에 끝나지 않으면 '아직 반영 중'으로 응답하고, 실제 반영은 백그라운드에서
-// 이어져 끝나면 done으로 저장된다(실패하면 pending으로 남아 백업이 처리).
-async function flushCalendarWritesRealtime(writes) {
-  const work = pushCalendarWrites(writes);
-  if (!CAL_WEBHOOK_BUDGET_MS) return work;
-  let timer = null;
-  const budget = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), CAL_WEBHOOK_BUDGET_MS);
-    if (timer.unref) timer.unref();
-  });
-  try {
-    const results = await Promise.race([work, budget]);
-    return results || [];
-  } finally {
-    if (timer) clearTimeout(timer);
+function delayedCalendarWrites() { return calendarWrites.filter(w => w.status === 'delayed'); }
+function dueCalendarWrites(now = Date.now()) {
+  return calendarWrites.filter(w => w.status === 'delayed' && (!w.scheduledAt || Date.parse(w.scheduledAt) <= now));
+}
+// 지연 시간이 지난 쓰기를 실제로 내보낸다.
+//  - eventId 없는 수기 예약: 로컬 제목만 바뀐 것이므로 done으로 닫는다.
+//  - 웹훅 설정이 없음: pending으로 넘겨 30분 주기 백업(gog)이 처리하게 둔다.
+//  - 나머지: Apps Script 웹앱에 POST → {ok:true}면 done, 실패면 pending.
+async function flushDueCalendarWrites(now = Date.now()) {
+  const due = dueCalendarWrites(now);
+  if (!due.length) return [];
+  const pushable = [];
+  for (const w of due) {
+    if (!w.eventId) {
+      w.status = 'done';
+      w.completedAt = new Date().toISOString();
+      w.resultNote = '로컬 제목만 반영(캘린더 이벤트 연결 없음)';
+      continue;
+    }
+    if (!CAL_WEBHOOK.enabled) {
+      w.status = 'pending';
+      w.resultNote = '캘린더 웹훅 없음 — 30분 주기 백업이 반영합니다.';
+      continue;
+    }
+    w.status = 'sending';
+    pushable.push(w);
   }
+  let results = [];
+  if (pushable.length) results = await pushCalendarWrites(pushable);
+  persist();
+  return results;
 }
 
 async function pushCalendarWrites(writes) {
   const list = (Array.isArray(writes) ? writes : [writes])
-    .filter(w => w && w.status === 'pending' && w.eventId && !calWebhookInFlight.has(w.id));
+    .filter(w => w && (w.status === 'pending' || w.status === 'delayed' || w.status === 'sending') && w.eventId && !calWebhookInFlight.has(w.id));
   if (!list.length || !CAL_WEBHOOK.enabled) return [];
   for (const w of list) calWebhookInFlight.add(w.id);
   try {
@@ -434,7 +469,8 @@ async function pushCalendarWrites(writes) {
         if (b) { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
       } else {
         w.lastError = String(r.error || 'unknown').slice(0, 300);
-        if (w.note == null) w.note = '실시간 반영 실패 — 30분 백업이 처리합니다.';
+        if (w.status !== 'cancelled') w.status = 'pending';
+        if (w.note == null) w.note = '지연 반영 실패 — 30분 백업이 처리합니다.';
       }
       return { writeId: w.id, ok: Boolean(r.ok), status: r.status == null ? null : r.status, error: r.ok ? null : (r.error || null) };
     }));
@@ -443,6 +479,104 @@ async function pushCalendarWrites(writes) {
   } finally {
     for (const w of list) calWebhookInFlight.delete(w.id);
   }
+}
+
+// ---- 실행취소(Undo) 스냅샷 스택 -------------------------------------------
+// 방 배정·이동·맞바꾸기·연쇄이동 직전 상태를 쌓아 두고, POST /api/bookings/undo로
+// 가장 최근 것 하나를 즉시 되돌린다(여러 번 누르면 차례로 거슬러 올라간다).
+//  - 1분 지연 큐에 아직 남아 있는 캘린더 쓰기는 cancelled로 닫아 구글에 안 보낸다.
+//  - 이미 반영된 쓰기는 같은 scheduleat로 되돌림 쓰기를 새로 넣어 1분 뒤 원위치한다.
+const UNDO_KEEP = 20;
+function snapshotBooking(b) {
+  return { id: b.id, roomId: b.roomId || null, assignment: b.assignment || null, calendarTitle: b.calendarTitle || null };
+}
+function newUndoCollector() {
+  const map = new Map();
+  return {
+    snap(b) { if (b && !map.has(b.id)) map.set(b.id, snapshotBooking(b)); },
+    get list() { return [...map.values()]; },
+  };
+}
+function pushUndoEntry(action, summary, before, writeIds) {
+  const entry = {
+    id: 'U' + String(nextUndo++).padStart(4, '0'),
+    action: action || 'assign-room',
+    summary: summary || '호실 변경',
+    at: new Date().toISOString(),
+    bookings: Array.isArray(before) ? before : [],
+    calendarWrites: (Array.isArray(writeIds) ? writeIds : []).filter(Boolean),
+  };
+  undoHistory.push(entry);
+  if (undoHistory.length > UNDO_KEEP) undoHistory.splice(0, undoHistory.length - UNDO_KEEP);
+  return entry;
+}
+// b를 roomId로 되돌릴 때 그 기간에 다른 예약이 이미 있다면 그 예약을 돌려준다.
+function occupancyClash(b, roomId, ignoreIds) {
+  const myDay = b.kind === 'dayuse';
+  return bookings.find(x => !ignoreIds.has(x.id) && x.status === 'confirmed' && x.roomId === roomId && (() => {
+    const otherDay = x.kind === 'dayuse';
+    if (myDay && otherDay) return x.checkIn === b.checkIn;
+    if (myDay) return x.checkIn <= b.checkIn && b.checkIn < x.checkOut;
+    if (otherDay) return typeof x.checkIn === 'string' && b.checkIn <= x.checkIn && x.checkIn < b.checkOut;
+    return x.checkIn < b.checkOut && b.checkIn < x.checkOut;
+  })());
+}
+// 직전 변경을 되돌린다. 반환: { ok, entry, restored, calendar } 또는 { error, code }
+function undoLastChange() {
+  const entry = undoHistory.length ? undoHistory[undoHistory.length - 1] : null;
+  if (!entry) return { error: '되돌릴 변경이 없습니다.', code: 'no_undo' };
+  const rows = (entry.bookings || []).map(snap => ({ snap, b: bookings.find(x => x.id === snap.id) || null }));
+  const missing = rows.filter(r => !r.b || r.b.status !== 'confirmed').map(r => r.snap.id);
+  if (missing.length) {
+    return { error: `이미 취소되었거나 사라진 예약(${missing.join(', ')})이 있어 되돌릴 수 없습니다.`, code: 'undo_conflict', bookingIds: missing };
+  }
+  const ignore = new Set(rows.map(r => r.snap.id));
+  for (const { snap, b } of rows) {
+    if (!snap.roomId) continue;
+    const clash = occupancyClash(b, snap.roomId, ignore);
+    if (clash) {
+      const room = roomById(snap.roomId);
+      return {
+        error: `${room ? room.number : snap.roomId.replace(/^R/, '')}호에 ${clash.guestName} 예약이 있어 되돌릴 수 없습니다.`,
+        code: 'undo_conflict', roomId: snap.roomId, clashBookingId: clash.id,
+      };
+    }
+  }
+  const restored = [];
+  for (const { snap, b } of rows) {
+    b.roomId = snap.roomId;
+    // assignment는 호실에서 다시 정한다 — 미배정으로 돌아가면 반드시 unassigned다.
+    b.assignment = snap.roomId ? (snap.assignment || 'assigned') : 'unassigned';
+    b.calendarTitle = snap.calendarTitle;
+    restored.push({ id: b.id, guestName: b.guestName, roomId: b.roomId, assignment: b.assignment, calendarTitle: b.calendarTitle });
+  }
+  // 이 변경이 만든(또는 이 변경에 딸린) 캘린더 쓰기 정리
+  const cancelled = [], reverts = [], settled = [];
+  for (const wid of entry.calendarWrites || []) {
+    const w = calendarWrites.find(x => x.id === wid);
+    if (!w) continue;
+    if (w.status === 'delayed' || w.status === 'pending') {
+      // 아직 구글에 가지 않았다 → 아예 취소(실제 요청 없음)
+      w.status = 'cancelled';
+      w.cancelledAt = new Date().toISOString();
+      w.resultNote = 'undo-cancelled(구글 캘린더에 보내지 않음)';
+      cancelled.push(w.id);
+      continue;
+    }
+    if (w.status === 'done' || w.status === 'sending' || w.status === 'failed') {
+      if (!w.oldSummary) { settled.push(w.id); continue; } // 되돌릴 제목이 없음(수기)
+      const rev = enqueueCalendarWrite(
+        { id: w.bookingId, calendarEventId: w.eventId, roomId: w.roomId, checkIn: w.date },
+        w.newSummary, w.oldSummary, 'undo');
+      if (rev) { rev.undoneWriteId = w.id; reverts.push(rev.id); } else settled.push(w.id);
+      continue;
+    }
+    // cancelled 등 이미 끝난 항목은 건드리지 않는다
+    settled.push(w.id);
+  }
+  undoHistory.pop();
+  persist();
+  return { ok: true, entry, restored, calendar: { cancelled, reverts, settled } };
 }
 // 두 예약을 room만 바꿔치기할 수 있는지 검사: 상품 타입(미니→디럭스는 가능,
 // 디럭스→미니는 불가)과 바뀐 뒤 같은 방에 다른 예약이 겹치는지.
@@ -623,7 +757,7 @@ const server = http.createServer(async (req, res) => {
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWebhook: calwebhook.describe(CAL_WEBHOOK) });
+      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK) });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
@@ -953,6 +1087,10 @@ const server = http.createServer(async (req, res) => {
       let room = body.roomId ? CONFIG.rooms.find(r => r.id === body.roomId) : null;
       if (!wantsAuto && !room) return send(res, 400, { error: `없는 객실입니다: ${body.roomId}` });
       const oldTitle = b.calendarTitle;
+      const fromRoomId = b.roomId || null;
+      // 되돌리기(Undo)용: 바뀌기 전의 호실·제목을 먼저 적어 둔다.
+      const undoBefore = newUndoCollector();
+      undoBefore.snap(b);
       // 연박(2박 이상)은 우선 방(302·303·305·306·307·308) → 1박 손님을 501~508로
       // 연쇄 이동 → 그래도 막히면 "지정된 연박 배정으로 인해 변경 불가".
       const movedStays = [];
@@ -965,6 +1103,7 @@ const server = http.createServer(async (req, res) => {
           const x = bookings.find(v => v.id === mv.bookingId);
           const to = roomById(mv.toRoomId);
           if (!x || !to) continue;
+          undoBefore.snap(x); // 연쇄 이동하는 1박 손님도 되돌릴 수 있게
           const xOld = x.calendarTitle;
           const from = x.roomId;
           x.roomId = to.id;
@@ -991,35 +1130,37 @@ const server = http.createServer(async (req, res) => {
       b.calendarTitle = newTitle;
       // 실제 구글 캘린더 제목 수정: 웹훅이 있으면 바로, 없으면 30분 백업이 큐를 처리한다.
       const write = enqueueCalendarWrite(b, oldTitle, newTitle, 'assign-room');
+      const delaySec = Math.round(CAL_DELAY_MS / 1000);
+      // 이번 변경을 실행취소할 수 있도록 스냅샷을 쌓는다(연쇄 이동 포함).
+      const fromNo = fromRoomId ? String((roomById(fromRoomId) || {}).number || fromRoomId.replace(/^R/, '')) : '미배정';
+      const undoSummary = movedStays.length
+        ? `${fromNo}→${room.number}호 배정 · 1박 손님 ${movedStays.length}명 이동`
+        : (fromRoomId && fromRoomId !== room.id
+          ? `${fromNo}→${room.number}호 방 이동(${b.guestName})`
+          : `${fromNo === '미배정' ? '' : fromNo + '→'}${room.number}호 배정(${b.guestName})`);
+      pushUndoEntry('assign-room', undoSummary, undoBefore.list, [write, ...shiftWrites].map(w => w && w.id));
       persist();
-      const realtime = await flushCalendarWritesRealtime([...shiftWrites, write].filter(Boolean));
-      const liveOk = Boolean(write && write.status === 'done');
-      // 예산 안에 끝나지 않으면 아직 pending + lastError 없음 = 반영 중.
-      const liveFailed = Boolean(write && write.status === 'pending' && write.lastError);
-      const liveStatus = !write ? 'none'
-        : (!write.eventId ? 'local'
-          : (!CAL_WEBHOOK.enabled ? 'queued'
-            : (liveOk ? 'done' : (liveFailed ? 'queued' : 'pending'))));
+      // 캘린더는 즉시 쓰지 않는다 — 1분 지연 큐에 넣고, 그 사이 실행취소하면 취소된다.
+      const liveStatus = !write ? 'none' : (!write.eventId ? 'local' : 'delayed');
       const calendarUpdate = {
         status: liveStatus,
         writeId: write ? write.id : null, eventId: b.calendarEventId || null,
         oldTitle, newTitle,
-        realtime: write ? (realtime.find(r => r.writeId === write.id) || null) : null,
-        note: !b.calendarEventId
-          ? '캘린더 이벤트 연결 없음(수기 예약) — 제목은 로컬에만 반영'
-          : !CAL_WEBHOOK.enabled
-            ? '제목 쓰기 큐에 넣었습니다. 30분 주기 백업이 실제 캘린더에 반영합니다.'
-            : liveOk
-              ? 'Apps Script로 구글 캘린더에 즉시 반영했습니다.'
-              : liveFailed
-                ? '구글 캘린더 실시간 반영에 실패해 대기열에 두었습니다. 30분 주기 백업이 처리합니다.'
-                : '실시간 반영 중입니다. 곧 캘린더에 반영되고, 실패하면 30분 주기 백업이 처리합니다.',
+        scheduledAt: write ? write.scheduledAt : null,
+        delaySec: write ? delaySec : 0,
+        note: !write
+          ? '호실이 그대로라 캘린더 제목도 바뀌지 않았습니다.'
+          : !write.eventId
+            ? `${delaySec}초 뒤 로컬 제목만 마무리합니다(캘린더 이벤트 연결 없음).`
+            : `${delaySec}초 뒤 구글 캘린더에 반영합니다. 그 전에 실행취소를 누르면 반영하지 않습니다.`,
       };
       return send(res, 200, {
         booking: { ...b, overbooked: overbookedIds().has(b.id) },
         // 배정된 호실의 타입(재고 차감 기준)과 상품 타입(요금 기준)을 함께 돌려준다.
         roomTypeId: room.typeId || null, productTypeId: b.typeId || null,
         calendarTitle: newTitle, calendarUpdate,
+        // 이번 변경으로 되돌릴 수 있는 내역(프론트 '실행취소' 버튼)
+        undo: { count: undoHistory.length, summary: undoSummary },
         // 연박 배정으로 1박 손님을 옮겼으면 누가 어디로 갔는지 알려준다.
         movedStays,
         note: movedStays.length
@@ -1052,6 +1193,8 @@ const server = http.createServer(async (req, res) => {
       if (blocker) return send(res, 409, { error: blocker, code: 'swap_blocked' });
       const aRoom = roomById(a.roomId), bRoom = roomById(b.roomId);
       const aOldTitle = a.calendarTitle, bOldTitle = b.calendarTitle;
+      const undoBefore = newUndoCollector();
+      undoBefore.snap(a); undoBefore.snap(b);
       // 호실만 교환한다. 상품·요금 타입(typeId)은 그대로 둔다.
       a.roomId = bRoom.id; b.roomId = aRoom.id;
       a.assignment = 'assigned'; b.assignment = 'assigned';
@@ -1061,8 +1204,8 @@ const server = http.createServer(async (req, res) => {
         enqueueCalendarWrite(a, aOldTitle, a.calendarTitle, 'swap-rooms'),
         enqueueCalendarWrite(b, bOldTitle, b.calendarTitle, 'swap-rooms'),
       ].filter(Boolean);
+      pushUndoEntry('swap-rooms', `${aRoom.number}호 ↔ ${bRoom.number}호 맞바꾸기`, undoBefore.list, writes.map(w => w.id));
       persist();
-      const realtime = await flushCalendarWritesRealtime(writes);
       const over = overbookedIds();
       return send(res, 200, {
         ok: true,
@@ -1070,9 +1213,44 @@ const server = http.createServer(async (req, res) => {
           { id: a.id, guestName: a.guestName, fromRoomId: bRoom.id, roomId: a.roomId, calendarTitle: a.calendarTitle },
           { id: b.id, guestName: b.guestName, fromRoomId: aRoom.id, roomId: b.roomId, calendarTitle: b.calendarTitle },
         ],
-        calendarWrites: writes.map(w => ({ id: w.id, bookingId: w.bookingId, eventId: w.eventId, oldSummary: w.oldSummary, newSummary: w.newSummary, status: w.status })),
-        realtime,
+        // 캘린더는 1분 지연 큐에 들어간다. 그 전에 실행취소하면 전송 취소.
+        calendarWrites: writes.map(w => ({ id: w.id, bookingId: w.bookingId, eventId: w.eventId, oldSummary: w.oldSummary, newSummary: w.newSummary, status: w.status, scheduledAt: w.scheduledAt })),
+        calendarDelaySec: Math.round(CAL_DELAY_MS / 1000),
+        undo: { count: undoHistory.length, summary: `${aRoom.number}호 ↔ ${bRoom.number}호 맞바꾸기` },
         overbooked: [a.id, b.id].filter(id => over.has(id)),
+      });
+    }
+    // ---- 실행취소 (직전 배정·이동·맞바꾸기·연쇄이동을 즉시 원상 복구) ----------
+    if (p === '/api/bookings/undo' && req.method === 'GET') {
+      const last = undoHistory.length ? undoHistory[undoHistory.length - 1] : null;
+      return send(res, 200, {
+        ok: true,
+        count: undoHistory.length,
+        last: last ? { id: last.id, action: last.action, summary: last.summary, at: last.at } : null,
+        calendarDelayed: delayedCalendarWrites().length,
+        calendarPending: pendingCalendarWrites().length,
+        calendarDelaySec: Math.round(CAL_DELAY_MS / 1000),
+        history: undoHistory.slice(-5).reverse().map(e => ({ id: e.id, action: e.action, summary: e.summary, at: e.at })),
+      });
+    }
+    if (p === '/api/bookings/undo' && req.method === 'POST') {
+      const r = undoLastChange();
+      if (r.error) return send(res, 409, { error: r.error, code: r.code, ...(r.roomId ? { roomId: r.roomId } : {}), ...(r.bookingIds ? { bookingIds: r.bookingIds } : {}) });
+      return send(res, 200, {
+        ok: true,
+        undo: { id: r.entry.id, action: r.entry.action, summary: r.entry.summary, at: r.entry.at },
+        summary: r.entry.summary,
+        restored: r.restored,
+        calendar: {
+          ...r.calendar,
+          note: r.calendar.cancelled.length
+            ? `캘린더 반영 대기 ${r.calendar.cancelled.length}건을 취소해 구글 캘린더에는 보내지 않습니다.`
+            : r.calendar.reverts.length
+              ? `이미 반영된 ${r.calendar.reverts.length}건은 ${Math.round(CAL_DELAY_MS / 1000)}초 뒤 원래대로 되돌립니다.`
+              : '되돌릴 캘린더 쓰기는 없었습니다.',
+        },
+        remaining: undoHistory.length,
+        undoCount: undoHistory.length,
       });
     }
     // ---- 구글 캘린더 제목 쓰기 큐 (OAuth를 가진 쪽이 읽어간다) ----------------
@@ -1461,6 +1639,13 @@ const server = http.createServer(async (req, res) => {
 
 if (require.main === module) {
   server.listen(PORT, () => console.log(`StayOps running at http://localhost:${PORT} (state: ${STATE_FILE}${seeded ? ', seeded sample data' : ''})`));
+  // 1분 지연 캘린더 큐 — due가 된 쓰기를 실제로 내보낸다(서버가 살아 있는 동안 계속).
+  const calFlushTimer = setInterval(() => {
+    flushDueCalendarWrites().catch(err => console.warn('[stayops] calendar flush failed:', err && err.message));
+  }, CAL_FLUSH_TICK_MS);
+  if (calFlushTimer.unref) calFlushTimer.unref();
+  // 재시작으로 남아 있던 지연 건은 곧바로 한 번 훑어 본다.
+  flushDueCalendarWrites().catch(() => {});
 }
 
 module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber };

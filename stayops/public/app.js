@@ -13,18 +13,36 @@ let dragPayload = null; // 지금 끌고 있는 카드 {kind:'u'|'b', id} — �
 const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassigned) || null;
 // 호실 카드 타입 배지·주간 달력 건수 표기는 board-meta.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || null;
+// 터치 드래그 시작 규칙(1초 꾹 누르기)은 touch-dnd.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
+const LONG_PRESS_MS = TouchDnd ? TouchDnd.LONG_PRESS_MS : 1000;
+const TOUCH_SLOP_PX = TouchDnd ? TouchDnd.TOUCH_SLOP_PX : 10;
 
 async function api(path, opts) { const r = await fetch(path, opts); const t = await r.json().catch(() => ({})); if (!r.ok) throw new Error(t.error || r.status); return t; }
 function chColor(id) { const c = channels.find(x => x.id === id); return c ? c.color : '#999'; }
 function chName(id) { const c = channels.find(x => x.id === id); return c ? c.name : id; }
-// 채널 한 글자 배지 (야·때·아·꿀·네)
+// 채널 한 글자 배지 (주간 달력 칩: 야·때·아·꿀·네)
 const CH_SHORT = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', google: '구', manual: '직' };
 function chShort(id) { return CH_SHORT[id] || chName(id); }
+// 호실 카드용 채널 풀네임 배지 — 태경님 요청: 1글자 대신 '야놀자·여기어때…'와 실제 로고 색
+//   야놀자 #FF3478 · 여기어때 #FF3B5C · 아고다 #6C2FF2 · 꿀스테이 #FFB300 · 네이버 #03C75A · 직접 #607D8B
+const CH_FULL = { nol: '야놀자', yeogi: '여기어때', agoda: '아고다', kkulstay: '꿀스테이', naver: '네이버', manual: '직접', google: '구글' };
+const CH_CLASS = { nol: 'ch-nol', yeogi: 'ch-yeogi', agoda: 'ch-agoda', kkulstay: 'ch-kkulstay', naver: 'ch-naver', manual: 'ch-direct', google: 'ch-google' };
+const CH_BRAND = { nol: '#FF3478', yeogi: '#FF3B5C', agoda: '#6C2FF2', kkulstay: '#FFB300', naver: '#03C75A', manual: '#607D8B', google: '#4285F4' };
+function chFull(id) { return CH_FULL[id] || chName(id); }
+function chBrand(id) { return CH_BRAND[id] || chColor(id); }
+function chBadgeClass(id) { return CH_CLASS[id] || 'ch-direct'; }
 // 캘린더 제목에서 딸려온 채널·차량·메모(\"차유미(때)차 3257. 미리주\")를 카드용 이름으로 정리
 function guestShort(name) {
   if (!name) return '—';
   const s = String(name).replace(/\s*\((때|야|아|꿀|네)\)[\s\S]*$/, '').trim();
   return s || String(name);
+}
+// 카드·목록에 보이는 이름: 영문 예약자면 옆에 괄호로 한글을 붙인다 — 'daeseop kim(김대섭)'
+// (원본 guestName·캘린더 제목은 건드리지 않는다. 변환은 board-meta.js)
+function guestDisplay(name) {
+  const s = guestShort(name);
+  return BoardMeta && BoardMeta.formatGuestNameKo ? BoardMeta.formatGuestNameKo(s) : s;
 }
 // 날짜는 로컬 성분으로만 계산한다. (예전 toISOString() 방식은 KST에서 하루 밀려
 // addDays가 같은 날짜를 돌려주고, 아래 반복문이 무한루프로 화면이 멈췄다.)
@@ -295,6 +313,7 @@ async function loadAll() {
   $('#simType').innerHTML = types.map(t => `<option value="${t.id}">${t.name} (${fmt(t.basePrice)})</option>`).join('');
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderBookings(); renderRules(); renderComps();
   $('#bookingCount').textContent = '확정 ' + bookings.length + '건';
+  renderBoardActions({ undoCount: st.undoCount, calendarWritesDelayed: st.calendarWritesDelayed });
 }
 
 // 헤더 요약(숙박·대실·미배정) — 기준일에 맞춰 갱신
@@ -353,6 +372,8 @@ function setWeekExpanded(on) {
   if (cal) cal.classList.toggle('collapsed', !weekExpanded);
   if (btn) { btn.setAttribute('aria-expanded', String(weekExpanded)); btn.title = weekExpanded ? '달력 접기' : '달력 펼치기'; btn.setAttribute('aria-label', weekExpanded ? '주간 달력 접기' : '주간 달력 펼치기'); }
   if (sum) sum.hidden = !weekExpanded;
+  // 펼침/접힘으로 보이는 폭이 바뀌면 월 바를 다시 계산한다.
+  if (typeof updateMonthBar === 'function') setTimeout(updateMonthBar, 30);
 }
 function scrollBoardIntoView() {
   const el = document.querySelector('#roomBoard')?.closest('section.card') || $('#roomBoard');
@@ -456,9 +477,13 @@ function renderUnassigned() {
     const inD = u.checkIn ? u.checkIn.slice(5, 7) + '/' + u.checkIn.slice(8) : '';
     const outD = u.checkOut ? u.checkOut.slice(5, 7) + '/' + u.checkOut.slice(8) : '';
     const dateStr = inD ? inD + (outD && outD !== inD ? '–' + outD : '') : '날짜 미정';
+    // 대실 시간은 객체({startHour,endHour})로 올 수 있다 — [object Object] 대신 '15-20'
+    const isDay = u.kind === 'dayuse' || u.stayType === '대실';
+    const timeText = (isDay && BoardMeta && BoardMeta.dayHoursText) ? BoardMeta.dayHoursText(u) : '';
+    const metaText = isDay ? ('대실' + (timeText ? ' ' + timeText + '시' : '')) : (typeName + ' · 숙박');
     return `<div class="un-card${selectedUnassignedId === u.id ? ' selected' : ''}" draggable="true" data-uid="${u.id}" style="--ch:${chColor(u.channel)}" title="${u.title}">
-      <div class="un-top"><span class="un-name">${guestShort(u.guestName) || u.title}</span><span class="un-ch" style="background:${chColor(u.channel)}">${chShort(u.channel)}</span></div>
-      <div class="un-meta">${typeName} · ${u.stayType}${u.timeRange ? ' ' + u.timeRange : ''}${u.transport ? ' · ' + (u.transport === '차' ? '차량' : '도보') : ''}</div>
+      <div class="un-top"><span class="un-name">${guestDisplay(u.guestName) || u.title}</span><span class="un-ch" style="background:${chColor(u.channel)}">${chShort(u.channel)}</span></div>
+      <div class="un-meta">${metaText}${u.transport ? ' · ' + (u.transport === '차' ? '차량' : '도보') : ''}</div>
       <div class="un-meta2">${dateStr} · ${chName(u.channel)}</div>
       <div class="assign-row">
         <select data-room-sel="${u.id}">${free.length ? free.map(r => `<option value="${r.id}">${r.number}호 (${types.find(t => t.id === r.typeId)?.name || ''})</option>`).join('') : '<option value="">배정 가능한 방 없음</option>'}</select>
@@ -500,7 +525,7 @@ function selectUnassigned(id) {
   document.querySelectorAll('.un-card').forEach(c => c.classList.toggle('selected', c.dataset.uid === id));
   $('#roomBoard').classList.toggle('assigning', !!id);
   const u = unassigned.find(x => x.id === id);
-  showAssignMsg(`선택됨: ${u ? guestShort(u.guestName) || u.title : id} — 호실 카드판의 빈 방을 눌러주세요.`);
+  showAssignMsg(`선택됨: ${u ? guestDisplay(u.guestName) || u.title : id} — 호실 카드판의 빈 방을 눌러주세요.`);
   const board = $('#roomBoard');
   if (board) setTimeout(() => board.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
 }
@@ -800,13 +825,14 @@ function renderWeekly() {
       const nights = isDay ? 0 : Math.max(1, Math.round((parseYmd(b.checkOut) - parseYmd(b.checkIn)) / 86400000));
       const tip = `${chName(b.channel)} · ${guestShort(b.guestName)} · ${b.roomId ? roomNo(b.roomId) : '미배정'} · ${b.checkIn}~${b.checkOut}${isDay && b.timeRange ? ` · 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : ''}${move ? ' · 방 이동 필요' : ''}`;
       html += `<div class="wchip${isDay ? ' day' : ''}${move ? ' move' : ''}" style="${isDay ? '' : 'background:' + chColor(b.channel)}" title="${tip}">
-        <span class="wc-ch">${chShort(b.channel)}</span><span class="wc-room">${b.roomId ? roomNo(b.roomId).replace('호', '') : '미정'}</span><span class="wc-name">${guestShort(b.guestName)}</span>${nights > 1 && b.checkIn === d ? `<span class="wc-nights">${nights}박</span>` : ''}${isDay ? '<span class="wc-tag">대실</span>' : ''}
+        <span class="wc-ch">${chShort(b.channel)}</span><span class="wc-room">${b.roomId ? roomNo(b.roomId).replace('호', '') : '미정'}</span><span class="wc-name">${guestDisplay(b.guestName)}</span>${nights > 1 && b.checkIn === d ? `<span class="wc-nights">${nights}박</span>` : ''}${isDay ? '<span class="wc-tag">대실</span>' : ''}
       </div>`;
     }
     html += '</div></div>';
   }
   html += '</div>';
   $('#calendar').innerHTML = html;
+  weekDates = dates;
   // 날짜 칸을 누르면 먼저 달력을 펼치고, 펼친 상태에서는 그 날 일간으로 + 호실판으로 스크롤
   const pickDay = (day) => {
     if (!weekExpanded) { setWeekExpanded(true); return; }
@@ -818,6 +844,7 @@ function renderWeekly() {
     w.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickDay(w.dataset.day); } };
   });
   centerSelectedDay();
+  updateMonthBar();
   // 요약은 기준일부터 7일 창 기준(그려진 전체 29일이 아니라)
   const end = addDays(baseDate, 6);
   const inRange = bookings.filter(b => b.status === 'confirmed' && b.checkIn <= end && baseDate < b.checkOut).length;
@@ -855,19 +882,19 @@ function renderBoard() {
         const isDay = b.kind === 'dayuse';
         const move = hits.length > 1 || bookingHasMove(b);
         const cls = ['room-card', 'occupied', isDay ? 'dayuse' : '', move ? 'move' : '', justMovedIds.includes(b.id) ? 'just-moved' : ''].filter(Boolean).join(' ');
-        // 상품 타입 배지(디럭스/미니/대실) — 미니 예약이 디럭스를 쓰면 업그레이드 색으로 구분
-        const badge = BoardMeta ? BoardMeta.typeBadge(b, r) : null;
-        const typeTag = badge ? `<span class="rc-tag type t-${badge.kind}" title="${badge.title}">${badge.label}</span>` : '';
+        // 상품 타입(디럭스/미니/미니↑/디럭스-연박(2박)) — 호실 번호 바로 옆에 붙인다.
+        // 대실 시간은 손님 이름 옆(rc-time)으로 옮겼다.
+        const type = BoardMeta ? BoardMeta.typeLabel(b, r) : null;
+        const typeTag = type ? `<span class="rc-type t-${type.kind}" title="${type.title}">${type.label}</span>` : '';
+        const dayTime = isDay ? ((BoardMeta && BoardMeta.dayHoursText) ? BoardMeta.dayHoursText(b) : '') : '';
         const moveTag = move ? '<span class="rc-tag move">이동</span>' : '';
-        const tags = typeTag + moveTag;
-        const tip = `${r.number}호 · ${chName(b.channel)} · ${guestShort(b.guestName)}${badge ? ' · ' + badge.title : ''}${move ? ' · 방 이동 필요' : ''}`;
+        const tip = `${r.number}호 · ${chName(b.channel)} · ${guestDisplay(b.guestName)}${type ? ' · ' + type.title : ''}${dayTime ? ' · 대실 ' + dayTime + '시' : ''}${move ? ' · 방 이동 필요' : ''}`;
         // 투숙 카드도 끌어서 다른 빈 방으로 옮길 수 있게 한다(방 이동).
-        // 호실 번호·채널 칩은 첫 줄에 두고, 타입·대실·이동 배지는 손님 이름 아래 줄에 모아
-        // 좁은 칸에서 배지가 채널 칩을 밀어내거나 겹치지 않게 한다.
+        // 첫 줄: 호실 번호 + 상품 타입(왼쪽) / 채널 풀네임 배지(오른쪽)
+        // 둘째 줄: 손님 이름 + 대실 시간(15-20)
         html += `<div class="${cls} draggable-card" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="true" data-booking="${b.id}">
-          <div class="rc-top"><span class="rc-no">${r.number}</span><span class="rc-chip">${chShort(b.channel)}</span></div>
-          <span class="rc-name">${guestShort(b.guestName)}</span>
-          ${tags ? `<div class="rc-tags">${tags}</div>` : ''}
+          <div class="rc-top"><span class="rc-head"><span class="rc-no">${r.number}</span>${typeTag}</span><span class="rc-ch ${chBadgeClass(b.channel)}" title="${chName(b.channel)}">${chFull(b.channel)}</span></div>
+          <div class="rc-line"><span class="rc-name">${guestDisplay(b.guestName)}</span>${dayTime ? `<span class="rc-time">${dayTime}</span>` : ''}${moveTag}</div>
         </div>`;
       } else {
         html += `<div class="room-card free droptarget" data-room="${r.id}" data-date="${baseDate}" title="${r.number}호 빈 방 (여기로 끌어다 놓으세요)"><span class="rc-no">${r.number}</span><span class="rc-empty">빈 방</span></div>`;
@@ -941,6 +968,104 @@ function renderBoard() {
   initTouchDnD();
 }
 
+// ---- 주간 달력 월 표시 긴 바 ------------------------------------------------
+// 날짜 칸 바로 위에 화면에 보이는 주(날짜)의 달을 크게 보여 준다.
+// 좌우로 넘기면 12월 → 12월·1월처럼 자연스럽게 바뀐다.
+let weekDates = [];
+function updateMonthBar() {
+  const bar = $('#calMonthBar'), cal = $('#calendar');
+  if (!bar || !cal) return;
+  const cr = cal.getBoundingClientRect();
+  const visible = [];
+  cal.querySelectorAll('.wday').forEach(c => {
+    const r = c.getBoundingClientRect();
+    if (r.right > cr.left + 2 && r.left < cr.right - 2) visible.push(c.dataset.day);
+  });
+  const dates = visible.length ? visible : weekDates;
+  const text = (BoardMeta && BoardMeta.monthBarText) ? BoardMeta.monthBarText(dates) : '';
+  const label = text || '—';
+  const b = bar.querySelector('b');
+  if (b) b.textContent = label; else bar.textContent = label;
+  bar.classList.toggle('multi', label.includes('·'));
+  bar.title = label === '—' ? '달력 기준 월' : `화면에 보이는 달: ${label}`;
+}
+let monthBarRaf = 0;
+$('#calendar').addEventListener('scroll', () => {
+  if (monthBarRaf) return;
+  monthBarRaf = requestAnimationFrame(() => { monthBarRaf = 0; updateMonthBar(); });
+}, { passive: true });
+
+// ---- 실행취소 · 캘린더 반영 대기 · 큰글씨 모드 ------------------------------
+let undoCount = 0, calendarDelayed = 0;
+function renderBoardActions(info) {
+  if (info) {
+    if (typeof info.undoCount === 'number') undoCount = info.undoCount;
+    if (typeof info.calendarWritesDelayed === 'number') calendarDelayed = info.calendarWritesDelayed;
+  }
+  const btn = $('#undoBtn');
+  if (btn) {
+    btn.disabled = undoCount <= 0;
+    btn.innerHTML = undoCount > 0 ? `↶ 실행취소 <b>${undoCount}</b>` : '↶ 실행취소';
+    btn.title = undoCount > 0 ? `직전 배정·이동·맞바꾸기 ${undoCount}건까지 차례로 되돌릴 수 있어요` : '되돌릴 변경이 없습니다';
+  }
+  const badge = $('#calPendingBadge');
+  if (badge) {
+    badge.hidden = calendarDelayed <= 0;
+    badge.textContent = `⏳ 캘린더 반영 대기 ${calendarDelayed}건`;
+    badge.title = `대기 ${calendarDelayed}건은 1분 뒤 구글 캘린더에 반영됩니다. 그 전에 실행취소를 누르면 반영하지 않습니다.`;
+  }
+}
+async function refreshUndoState() {
+  try {
+    const r = await api('/api/bookings/undo');
+    undoCount = r.count || 0;
+    calendarDelayed = r.calendarDelayed || 0;
+    renderBoardActions();
+  } catch (_) { /* 예전 서버면 무시 */ }
+}
+async function doUndo() {
+  if (undoCount <= 0) return;
+  const btn = $('#undoBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/bookings/undo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const c = r.calendar || {};
+    let extra = '';
+    if (c.cancelled && c.cancelled.length) extra = ` · 캘린더 반영 대기 ${c.cancelled.length}건 취소(구글에 안 보냄)`;
+    else if (c.reverts && c.reverts.length) extra = ` · 캘린더 원복 ${c.reverts.length}건을 1분 뒤 반영`;
+    showAssignMsg(`실행취소: ${r.summary || '직전 변경을 되돌렸습니다.'}${extra}`);
+    await loadAll();
+  } catch (err) {
+    showAssignMsg('실행취소 실패: ' + err.message, true);
+    await refreshUndoState();
+  }
+}
+
+// 큰글씨 모드 — 기기별 localStorage에 저장되어 새로고침해도 유지된다(다른 폰엔 영향 없음).
+const LARGE_TEXT_KEY = 'stayops.largeText';
+function applyLargeText(on) {
+  document.body.classList.toggle('large-text-mode', !!on);
+  const btn = $('#largeTextBtn');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(!!on));
+    btn.classList.toggle('on', !!on);
+    btn.title = on ? '큰글씨 끄기' : '글씨를 크게 보기';
+  }
+}
+function initLargeText() {
+  let on = false;
+  try { on = localStorage.getItem(LARGE_TEXT_KEY) === '1'; } catch (_) { /* 저장소 막힘 */ }
+  applyLargeText(on);
+  const btn = $('#largeTextBtn');
+  if (!btn) return;
+  btn.onclick = () => {
+    const next = !document.body.classList.contains('large-text-mode');
+    try { localStorage.setItem(LARGE_TEXT_KEY, next ? '1' : '0'); } catch (_) { /* 저장소 막힘 */ }
+    applyLargeText(next);
+    try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) { /* 진동 미지원 */ }
+  };
+}
+
 // 드롭한 방이 이 카드에 받을 수 있는지: 'ok' | 'swap' | 'no'
 // (드래그 중에 미리 빨간 표시를 하려면 놓기 전에 같은 판정이 필요하다)
 function bookedRoomId(bookingId) {
@@ -991,7 +1116,7 @@ async function swapRooms(idA, idB) {
   try {
     const r = await api('/api/bookings/swap-rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bookingIdA: idA, bookingIdB: idB }) });
     const moved = (r && r.swapped ? r.swapped : []).map(s => roomNo(s.roomId)).join(' ↔ ');
-    showAssignMsg(`맞바꿈: ${guestShort(a.guestName)} ↔ ${guestShort(b.guestName)}${moved ? ' (' + moved + ')' : ''}`);
+    showAssignMsg(`맞바꿈: ${guestDisplay(a.guestName)} ↔ ${guestDisplay(b.guestName)}${moved ? ' (' + moved + ')' : ''}`);
     justMovedIds = [idA, idB];
     await loadAll();
   } catch (err) {
@@ -1009,7 +1134,7 @@ async function moveBooking(id, roomId) {
   if (clash && !chainable(b, roomId)) return showAssignMsg(`${room.number}호는 ${b.checkIn}~${b.checkOut}에 이미 예약이 있어요.`, true);
   try {
     const res = await api('/api/bookings/' + id + '/assign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) });
-    showAssignMsg(`방 이동: ${b.roomId ? roomNo(b.roomId) : '미배정'} → ${room.number}호 (${guestShort(b.guestName) || b.guestName})` + movedStayText(res));
+    showAssignMsg(`방 이동: ${b.roomId ? roomNo(b.roomId) : '미배정'} → ${room.number}호 (${guestDisplay(b.guestName) || b.guestName})` + movedStayText(res));
     justMovedIds = [id];
     await loadAll();
   } catch (err) {
@@ -1020,7 +1145,7 @@ async function moveBooking(id, roomId) {
 function roomNo(id) { const r = rooms.find(x => x.id === id); return (r ? r.number : String(id).replace(/^R/, '')) + '호'; }
 function renderBookings() {
   const tb = document.querySelector('#bookingTable tbody');
-  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${b.guestName}${b.kind === 'dayuse' ? ' (대실' + (b.timeRange ? ' ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시' : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
+  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (b.timeRange ? ' ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시' : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
   tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });
 }
 
@@ -1179,19 +1304,19 @@ $('#icsBtn').onclick = async () => {
 };
 
 loadAll();
+initLargeText();
+$('#undoBtn').onclick = doUndo;
+setInterval(refreshUndoState, 20000);
 
 // ---- 손가락 드래그 (모바일) ---------------------------------------------------
 // HTML5 Drag & Drop은 모바일에서 동작하지 않으므로 Touch Events로 따로 구현.
-// 예전에는 180ms 롱프레스를 기다렸는데, 실폰에서 빠르게 끌면 그 전에 브라우저가
-// 스크롤을 가로채 드래그가 죽었다(콩 지적). 지금은 8px만 움직이면 바로 끈다.
-//  - 호실 카드(.draggable-card): touch-action:none — 어느 방향으로 8px 넘으면 드래그
-//  - 미배정 카드(.un-card): 이제 세로로 쌓는 그리드라 touch-action:pan-y —
-//    보통 손짓은 페이지 스크롤로 넘기고, 180ms 누르고 있으면 드래그가 시작된다(탭 선택 배정은 그대로).
+// 태경님 요청(2026-12-11): **1초(1000ms) 이상 꾹 눌러야** 드래그가 시작된다.
+//  - 누른 채 1000ms가 지나면: 짧은 진동 + 고스트 카드 생성 후 드래그
+//  - 그 전에 손가락이 10px 이상 움직이거나 손을 떼면: 일반 스크롤/탭으로 취소
+//  (규칙·상수는 touch-dnd.js — Node 테스트가 같은 파일을 본다)
 let suppressClickUntil = 0;
 let justMovedIds = [];
 let touchDrag = null;
-const TOUCH_SLOP_PX = 8; // 이만큼 움직이면 바로 드래그 시작 (예전 180ms 대기 + 10px 포기)
-const UN_LONGPRESS_MS = 180; // 미배정 카드는 이만큼 눌러야 드래그(그 전에 움직이면 페이지 스크롤)
 
 function dragPayloadOf(el) {
   if (el.classList.contains('un-card')) return { kind: 'u', id: el.dataset.uid };
@@ -1273,24 +1398,28 @@ function initTouchDnD() {
   document.querySelectorAll('.un-card, #roomBoard .room-card.occupied').forEach(el => {
     if (el.dataset.touchBound) return;
     el.dataset.touchBound = '1';
-    let pending = false, startX = 0, startY = 0, pressTimer = null;
+    let pending = false, startX = 0, startY = 0, pressTimer = null, pressStartedAt = 0;
     const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    const cancelHold = () => { pending = false; clearPress(); };
+    // 1000ms를 채웠을 때만 호출된다 — 짧은 진동으로 “잡았다”를 알리고 고스트 카드를 만든다.
+    const beginDrag = () => {
+      pressTimer = null;
+      pending = false;
+      touchDrag = startTouchDrag(el, startX, startY);
+      if (touchDrag) {
+        try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) { /* 진동 미지원 */ }
+      }
+    };
     el.addEventListener('touchstart', e => {
       if (e.touches.length !== 1) return;
       if (e.target.closest('select,button,a')) return;
       const t = e.touches[0];
       startX = t.clientX; startY = t.clientY;
+      pressStartedAt = Date.now();
       pending = true;
       clearPress();
-      // 미배정 카드는 '누르고 있으면 드래그' — 그 전의 손짓은 페이지 스크롤에 양보한다.
-      if (el.classList.contains('un-card')) {
-        pressTimer = setTimeout(() => {
-          pressTimer = null;
-          if (!pending) return;
-          pending = false;
-          touchDrag = startTouchDrag(el, startX, startY);
-        }, UN_LONGPRESS_MS);
-      }
+      // 미배정 카드·투숙 카드 모두 같다: 1초 동안 가만히 눌러야 드래그가 시작된다.
+      pressTimer = setTimeout(() => { if (pending) beginDrag(); }, LONG_PRESS_MS);
     }, { passive: true });
     el.addEventListener('touchmove', e => {
       if (touchDrag && touchDrag.el === el) {
@@ -1300,24 +1429,19 @@ function initTouchDnD() {
       }
       if (!pending || e.touches.length !== 1) return;
       const t = e.touches[0];
-      const dx = t.clientX - startX, dy = t.clientY - startY;
-      if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) return;
-      clearPress();
-      // 미배정 카드: 길게 누르기 전에 움직였으면 드래그 대신 페이지 스크롤
-      if (el.classList.contains('un-card')) { pending = false; return; }
-      pending = false;
-      e.preventDefault();
-      touchDrag = startTouchDrag(el, startX, startY);
-      if (touchDrag) moveTouchDrag(t.clientX, t.clientY);
+      const movedPx = Math.hypot(t.clientX - startX, t.clientY - startY);
+      const state = TouchDnd
+        ? TouchDnd.holdState({ heldMs: Date.now() - pressStartedAt, movedPx: movedPx, released: false })
+        : (movedPx >= TOUCH_SLOP_PX ? 'moved' : 'too-short');
+      // 1초가 되기 전에 10px 이상 움직였으면 드래그를 포기하고 페이지 스크롤에 양보한다.
+      if (state === 'moved') cancelHold();
     }, { passive: false });
     el.addEventListener('touchend', () => {
-      pending = false;
-      clearPress();
+      cancelHold();
       if (touchDrag && touchDrag.el === el) endTouchDrag();
     });
     el.addEventListener('touchcancel', () => {
-      pending = false;
-      clearPress();
+      cancelHold();
       if (touchDrag && touchDrag.el === el) cancelTouchDrag();
     });
   });

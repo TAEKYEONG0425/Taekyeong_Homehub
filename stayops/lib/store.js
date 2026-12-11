@@ -75,6 +75,10 @@ function defaultState() {
     // 5개 파트너 채널 실행 작업 큐와 브리지 상태(세션 보유 여부만; 쿠키는 저장하지 않음).
     channelJobs: [],
     bridge: { bridgeId: null, lastSeenAt: null, channels: {} },
+    // 방 배정·이동·맞바꾸기·연쇄이동 Undo 스냅샷 스택(최근 것부터 되돌린다).
+    // 항목: { id, action, summary, at, bookings:[{id,roomId,assignment,calendarTitle}], calendarWrites:[id] }
+    undoHistory: [],
+    nextUndo: 1,
   };
 }
 
@@ -94,6 +98,9 @@ function normalize(state) {
   // 호실 변경 → 구글 캘린더 제목 쓰기 큐 (OAuth를 가진 쪽이 읽어 처리)
   if (!Array.isArray(state.calendarWrites)) state.calendarWrites = [];
   if (typeof state.nextCalendarWrite !== 'number') state.nextCalendarWrite = 1;
+  // 실행취소 스택 (v6에서 추가) — 없으면 빈 배열로 시작한다.
+  if (!Array.isArray(state.undoHistory)) state.undoHistory = [];
+  if (typeof state.nextUndo !== 'number') state.nextUndo = 1;
   if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
   if (!state.bridge.channels) state.bridge.channels = {};
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;

@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261211b">
+<link rel="stylesheet" href="style.css?v=20261211c">
 </head>
 <body>
 <header class="app-header">
@@ -88,6 +88,8 @@
           <button id="weekToggle" class="week-toggle" type="button" aria-expanded="false" title="달력 펼치기" aria-label="주간 달력 펼치기"></button>
           <div id="legend" class="legend"></div>
         </div>
+        <!-- 월 표시 긴 바: 화면에 보이는 주/날짜의 달을 크게 보여 준다 (스크롤하면 자연스럽게 바뀜) -->
+        <div id="calMonthBar" class="cal-monthbar" aria-live="polite"><b>—</b></div>
         <div id="calendar" class="weekcal collapsed"></div>
         <div id="summary" class="summary-line" hidden></div>
       </section>
@@ -96,7 +98,14 @@
       <section class="card board-card">
         <div class="card-head">
           <h2>호실 카드판 <span class="sub" id="boardSub">오늘</span></h2>
-          <span class="board-key"><i class="k-free"></i>빈 방<i class="k-stay"></i>투숙</span>
+          <div class="board-side">
+            <span class="board-key"><i class="k-free"></i>빈 방<i class="k-stay"></i>투숙</span>
+            <div class="board-actions">
+              <button id="largeTextBtn" class="lt-btn" type="button" aria-pressed="false" title="글씨를 크게 보기">🔍 <span>큰글씨</span></button>
+              <button id="undoBtn" class="undo-btn" type="button" disabled title="되돌릴 변경이 없습니다">↶ 실행취소</button>
+            </div>
+            <div id="calPendingBadge" class="cal-pending" hidden></div>
+          </div>
         </div>
         <div id="typeRemain" class="type-remain"></div>
         <div id="assignMsg" class="assign-msg" style="display:none"></div>
@@ -280,8 +289,9 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261211b"></script>
-<script src="board-meta.js?v=20261211b"></script>
-<script src="app.js?v=20261211b"></script>
+<script src="unassigned-filter.js?v=20261211c"></script>
+<script src="board-meta.js?v=20261211c"></script>
+<script src="touch-dnd.js?v=20261211c"></script>
+<script src="app.js?v=20261211c"></script>
 </body>
 </html>
