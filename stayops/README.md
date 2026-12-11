@@ -180,7 +180,9 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 
 - Apps Script 계약: `{ secret, action:'create', summary, date, endDate, allDay: true, description }` → `{ ok:true, eventId, title, created:true }`.
   (eventId를 안 돌려주는 옛 스크립트면 성공으로 치지 않고 `pending`으로 남긴다 — 지어내지 않는다.)
-- 웹훅이 없거나 실패하면 `calendarCreate.status: 'pending'`으로 남고, 30분 백업이 같은 표식으로 일정을 만든다.
+- 웹훅이 없거나 실패하면 `calendarCreate.status: 'pending'`으로 남는다. 이때는 30분 백업이 받아
+  일정을 만들어야 하는데, **백업 스크립트도 `kind:'create'`(eventId 없음 · 설명 표식 `[STAYOPS_BOOKING:…]`)를
+  만들도록 함께 넣어야 완전히 닫힌다** — 웹훅이 켜져 있는 운영에서는 즉시 만들어져 문제없다.
 - 아직 만들어지지 않은 예약의 제목이 바뀌면(방 배정 등) 대기 중인 create 쓰기의 제목도 같이 고쳐 둔다 —
   백업이 옛 호실 제목으로 일정을 만드는 일을 막는다.
 
