@@ -342,7 +342,7 @@ function setWeekExpanded(on) {
   weekExpanded = !!on;
   const cal = $('#calendar'), btn = $('#weekToggle'), sum = $('#summary');
   if (cal) cal.classList.toggle('collapsed', !weekExpanded);
-  if (btn) { btn.setAttribute('aria-expanded', String(weekExpanded)); btn.title = weekExpanded ? '달력 접기' : '달력 펼치기'; }
+  if (btn) { btn.setAttribute('aria-expanded', String(weekExpanded)); btn.title = weekExpanded ? '달력 접기' : '달력 펼치기'; btn.setAttribute('aria-label', weekExpanded ? '주간 달력 접기' : '주간 달력 펼치기'); }
   if (sum) sum.hidden = !weekExpanded;
 }
 function scrollBoardIntoView() {
