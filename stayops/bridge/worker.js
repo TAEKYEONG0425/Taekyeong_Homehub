@@ -9,12 +9,14 @@
 //  2) GET /api/channels/queue?status=pending_bridge 로 가져갈 작업을 본다.
 //  3) 작업을 claim(lease)하고 heartbeat로 실행 중임을 알린 뒤,
 //     드라이버가 있으면 그 드라이버로 실행하고, 없으면 "안전 모드"로 기록만 한다.
+//     bulk-apply 작업은 plan.dates(날짜 배열) + plan.rules(타입별 open/price/allotment)를
+//     실행기(드라이버)가 읽어 파트너센터 달력에서 날짜별로 반영한다.
 //  4) POST /api/channels/jobs/:id/complete 에 결과와 evidence를 보낸다.
 //
 // 안전 기본값 — 외부 채널 사이트는 건드리지 않는다
 //  - 이 워커에는 브라우저·쿠키가 없다. 기본값은 `-안전 모드-`로,
-//    close-today / open-today 같은 "실제 마감·열기" 작업은 **claim조차 하지 않고**
-//    큐에 그대로 둔다(다른 실행기가 가져가야 한다).
+//    close-today / open-today / bulk-apply(한 달 캘린더 일괄 적용) 같은
+//    "실제 마감·열기" 작업은 **claim조차 하지 않고** 큐에 그대로 둔다(다른 실행기가 가져가야 한다).
 //  - sync(읽기 전용) 작업만 가져가 "브라우저 세션이 없어 읽지 못했다"는 evidence로 완료한다.
 //  - 실제 클릭은 --allow-live **그리고** --driver <모듈> 이 둘 다 있을 때만 일어난다.
 //    드라이버는 이 저장소 밖(브라우저 프로필을 가진 실행기)에서 구현한다.

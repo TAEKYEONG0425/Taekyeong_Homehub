@@ -508,6 +508,7 @@ async function loadAll() {
   comps = await api('/api/competitors?radiusKm=' + radiusKm);
   await loadChannelStatus();
   await loadChannelJobs();
+  await loadChannelCalendar();
   try { memos = ((await api('/api/memos')).memos) || []; } catch (_) { memos = []; }
   renderMemos();
   // 채널 목록: '직접/전화'(manual)는 폐지 — 현장 결제는 현금·카드 둘로 나뉜다(태경님 2026-12-12).
@@ -1175,7 +1176,7 @@ function renderChannelBadges() {
 }
 
 const JOB_STATUS_KO = { needs_approval: '승인 필요', queued: '대기중', pending_bridge: '브리지 대기중', claimed: '진행 준비', running: '실행 중', done: '완료', failed: '실패' };
-const JOB_ACTION_KO = { 'close-today': '오늘 만실 마감', 'open-today': '1실 열기', 'sync': '채널 동기화', 'update-price': '가격 변경' };
+const JOB_ACTION_KO = { 'close-today': '오늘 만실 마감', 'open-today': '1실 열기', 'sync': '채널 동기화', 'update-price': '가격 변경', 'bulk-apply': '한 달 일괄 적용' };
 async function loadChannelJobs() {
   let list = [], anyOk = false;
   for (const q of ['/api/channels/jobs?limit=20', '/api/channels/jobs?status=pending_bridge&limit=20']) {
@@ -1264,6 +1265,223 @@ $('#syncBtn').onclick = async () => {
     await loadChannelStatus(); await loadChannelJobs();
   } catch (err) { channelActionMsg('동기화 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
 };
+
+// ---- 채널 관리 '한 달 캘린더' + 일괄 적용 (2026-12-12 태경 님 요청) ------------
+// GET /api/channels/calendar?month=YYYY-MM 으로 저장된 판매 계획을 받아 한 달 격자에
+// 뱃지(닫힘/열림/수정)로 보여 주고, 날짜를 여러 개 골라 5개 예약처 × 디럭스·미니룸·대실을
+// POST /api/channels/calendar/apply 로 한 번에 저장한다.
+//  - 저장은 StayOps(data/state.json)까지만. 실제 파트너센터 반영은 실행 작업 큐를 가져간
+//    브리지가 한다 — 화면은 반영됐다고 꾸미지 않고 '작업 N건을 큐에 넣었다'까지만 말한다.
+const CHCAL_TYPES = [
+  { id: 'deluxe', name: '디럭스' },
+  { id: 'mini', name: '미니룸' },
+  { id: 'dayuse', name: '대실' },
+];
+const chcalSelected = new Set(); // 선택한 날짜 'YYYY-MM-DD'
+let chcalMonth = null;           // 지금 보고 있는 달 'YYYY-MM'
+let chcalSelectedMonth = null;   // 그 선택이 속한 달 — 달을 넘기면 선택을 비운다
+let chcalData = null;            // 마지막 GET /api/channels/calendar 응답
+
+function chcalPad2(n) { return String(n).padStart(2, '0'); }
+function chcalMonthOf(dateStr) { return String(dateStr || '').slice(0, 7); }
+function chcalMonthDates(month) {
+  const [y, m] = String(month).split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return Array.from({ length: last }, (_, i) => month + '-' + chcalPad2(i + 1));
+}
+function chcalWeekday(dateStr) { return parseYmd(dateStr).getDay(); }
+
+async function loadChannelCalendar() {
+  const grid = $('#chcalGrid');
+  if (!grid) return;
+  if (!chcalMonth) chcalMonth = chcalMonthOf(todayStr || todayLocal());
+  if (chcalSelectedMonth !== chcalMonth) {
+    // 다른 달 날짜가 선택에 섞이지 않게 — 달이 바뀌면 선택을 비운다.
+    chcalSelected.clear();
+    chcalSelectedMonth = chcalMonth;
+  }
+  try {
+    chcalData = await api('/api/channels/calendar?month=' + encodeURIComponent(chcalMonth));
+  } catch (_) {
+    chcalData = null;
+  }
+  renderChannelCalendar();
+}
+
+function renderChannelCalendar() {
+  const grid = $('#chcalGrid');
+  if (!grid) return;
+  const month = chcalMonth || chcalMonthOf(todayStr || todayLocal());
+  const [y, m] = month.split('-').map(Number);
+  const firstWd = new Date(y, m - 1, 1).getDay();
+  const last = new Date(y, m, 0).getDate();
+  const today = todayStr || todayLocal();
+  const days = (chcalData && chcalData.days) || {};
+  const cells = [];
+  for (let i = 0; i < firstWd; i++) cells.push('<span class="chcal-cell empty" aria-hidden="true"></span>');
+  for (let d = 1; d <= last; d++) {
+    const date = month + '-' + chcalPad2(d);
+    const wd = new Date(y, m - 1, d).getDay();
+    const info = days[date];
+    const s = info && info.summary;
+    const badges = [];
+    if (s) {
+      if (s.closed) badges.push('<span class="chcal-bdg closed">닫힘 ' + s.closed + '</span>');
+      if (s.opened) badges.push('<span class="chcal-bdg opened">열림 ' + s.opened + '</span>');
+      if (s.edited) badges.push('<span class="chcal-bdg edited">수정 ' + s.edited + '</span>');
+    }
+    const sel = chcalSelected.has(date);
+    const cls = ['chcal-cell', 'wd' + wd];
+    if (sel) cls.push('sel');
+    if (date === today) cls.push('today');
+    if (s) cls.push('has-rules');
+    const tip = s ? `${date} · 닫힘 ${s.closed} · 열림 ${s.opened} · 수정 ${s.edited}` : `${date} · 설정 없음`;
+    cells.push('<button type="button" class="' + cls.join(' ') + '" data-date="' + date + '"'
+      + ' aria-pressed="' + (sel ? 'true' : 'false') + '" title="' + tip + '" aria-label="' + tip + '">'
+      + '<span class="chcal-dnum">' + d + '</span>'
+      + '<span class="chcal-badges">' + badges.join('') + '</span></button>');
+  }
+  grid.innerHTML = cells.join('');
+  grid.querySelectorAll('button.chcal-cell[data-date]').forEach((b) => {
+    b.onclick = () => chcalToggleDate(b.dataset.date);
+  });
+  const label = $('#chcalMonthLabel');
+  if (label) label.textContent = y + '년 ' + chcalPad2(m) + '월';
+  renderChcalSelection();
+}
+
+function renderChcalSelection() {
+  const n = chcalSelected.size;
+  const cnt = $('#chcalSelectedCount');
+  if (cnt) cnt.textContent = '선택 ' + n + '일';
+  const btn = $('#chcalApplyBtn');
+  if (btn) btn.textContent = '선택 날짜(' + n + '일)에 일괄 적용';
+}
+
+function chcalToggleDate(date) {
+  if (!date) return;
+  const on = !chcalSelected.has(date);
+  if (on) chcalSelected.add(date); else chcalSelected.delete(date);
+  // 셀 하나만 바로 칠한다(전체 다시 그리지 않음 — 누를 때 깜빡임 없이).
+  const cell = document.querySelector('#chcalGrid button.chcal-cell[data-date="' + date + '"]');
+  if (cell) { cell.classList.toggle('sel', on); cell.setAttribute('aria-pressed', String(on)); }
+  renderChcalSelection();
+}
+
+// 빠른 선택: 그 달의 평일(일~목) / 금 / 토 / 전체 날짜를 한 번에 선택·해제(토글).
+function chcalGroupDates(kind) {
+  const all = chcalMonthDates(chcalMonth || chcalMonthOf(todayStr || todayLocal()));
+  if (kind === 'all') return all;
+  const want = { weekday: [0, 1, 2, 3, 4], fri: [5], sat: [6] }[kind] || [];
+  return all.filter((d) => want.includes(chcalWeekday(d)));
+}
+function chcalToggleGroup(kind) {
+  const list = chcalGroupDates(kind);
+  if (!list.length) return;
+  const allOn = list.every((d) => chcalSelected.has(d));
+  for (const d of list) { if (allOn) chcalSelected.delete(d); else chcalSelected.add(d); }
+  renderChannelCalendar();
+}
+function chcalGoMonth(delta) {
+  const month = chcalMonth || chcalMonthOf(todayStr || todayLocal());
+  const [y, m] = month.split('-').map(Number);
+  const dt = new Date(y, m - 1 + delta, 1);
+  chcalMonth = dt.getFullYear() + '-' + chcalPad2(dt.getMonth() + 1);
+  chcalSelected.clear();
+  chcalSelectedMonth = chcalMonth;
+  loadChannelCalendar();
+}
+
+function chcalChannelBoxes() { return Array.prototype.slice.call(document.querySelectorAll('.chcal-channel')); }
+function chcalCheckedChannels() { return chcalChannelBoxes().filter((i) => i.checked).map((i) => i.value); }
+function chcalSyncChannelAll() {
+  const boxes = chcalChannelBoxes();
+  const allOn = boxes.length > 0 && boxes.every((i) => i.checked);
+  const btn = $('#chcalChannelAll');
+  if (btn) { btn.classList.toggle('on', allOn); btn.setAttribute('aria-pressed', String(allOn)); }
+}
+function chcalNum(input) {
+  if (!input) return null;
+  const raw = String(input.value == null ? '' : input.value).trim();
+  if (raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : NaN;
+}
+function chcalRulesFromForm() {
+  const rules = {};
+  for (const t of CHCAL_TYPES) {
+    const openSel = document.querySelector('.chcal-open[data-type="' + t.id + '"]');
+    const priceIn = document.querySelector('.chcal-price[data-type="' + t.id + '"]');
+    const allotIn = document.querySelector('.chcal-allot[data-type="' + t.id + '"]');
+    const open = openSel && openSel.value ? openSel.value : null;
+    const price = chcalNum(priceIn);
+    const allotment = chcalNum(allotIn);
+    if (open == null && price == null && allotment == null) continue;
+    rules[t.id] = { open: open, price: price, allotment: allotment };
+  }
+  return rules;
+}
+function chcalMsg(text, isErr) {
+  const el = $('#chcalMsg');
+  if (el) { el.textContent = text || ''; el.style.color = isErr ? '#b71c1c' : ''; }
+}
+
+async function chcalApply() {
+  const btn = $('#chcalApplyBtn');
+  const dates = Array.from(chcalSelected).sort();
+  if (!dates.length) { chcalMsg('날짜를 먼저 고르세요. 달력에서 날짜를 누르거나 [평일(일~목)]·[금]·[토]를 쓰면 됩니다.', true); return; }
+  const chs = chcalCheckedChannels();
+  if (!chs.length) { chcalMsg('예약처를 하나 이상 고르세요.', true); return; }
+  const rules = chcalRulesFromForm();
+  if (!Object.keys(rules).length) { chcalMsg('디럭스·미니룸·대실 중 하나에 열기/닫기·금액·객실 수를 정해 주세요.', true); return; }
+  for (const t of CHCAL_TYPES) {
+    const r = rules[t.id];
+    if (!r) continue;
+    if (r.price != null && (!Number.isInteger(r.price) || r.price < 0)) { chcalMsg(t.name + ' 금액은 0원 이상 정수로 넣어 주세요.', true); return; }
+    if (r.allotment != null && (!Number.isInteger(r.allotment) || r.allotment < 0)) { chcalMsg(t.name + ' 열어 둘 객실 수는 0개 이상 정수로 넣어 주세요.', true); return; }
+  }
+  if (btn) btn.disabled = true;
+  chcalMsg('적용 중…');
+  try {
+    const r = await api('/api/channels/calendar/apply', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      // confirm:true — 사용자가 [일괄 적용]을 눌렀으므로 실행 작업을 브리지 대기로 넣는다.
+      //(브리지는 드라이버가 붙은 실행기에서만 실제로 누른다 — 아래 문구로 정직하게 알린다.)
+      body: JSON.stringify({ dates: dates, channels: chs, rules: rules, confirm: true, requestedBy: 'ui' }),
+    });
+    // 응답에 이번 달 날짜 요약이 실려 온다 — 기다리지 않고 바로 칠한다(즉시 갱신).
+    if (r && r.days) {
+      chcalData = Object.assign({}, chcalData || {}, { days: r.days, totals: r.totals, month: r.month || chcalMonth });
+      renderChannelCalendar();
+    }
+    const cells = (r && r.saved && r.saved.cells) || 0;
+    const jobs = (r && Array.isArray(r.jobs)) ? r.jobs.length : 0;
+    chcalMsg((r && r.note) ? r.note : ('저장했습니다. ' + cells + '칸 · 실행 작업 ' + jobs + '건'), false);
+    await loadChannelJobs();
+    await loadChannelCalendar(); // 서버 값으로 최종 확인(다른 화면과 같은 값)
+  } catch (err) {
+    chcalMsg('일괄 적용 실패: ' + err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+if ($('#chcalPrevBtn')) $('#chcalPrevBtn').onclick = () => chcalGoMonth(-1);
+if ($('#chcalNextBtn')) $('#chcalNextBtn').onclick = () => chcalGoMonth(1);
+if ($('#chcalQuickWeekday')) $('#chcalQuickWeekday').onclick = () => chcalToggleGroup('weekday');
+if ($('#chcalQuickFri')) $('#chcalQuickFri').onclick = () => chcalToggleGroup('fri');
+if ($('#chcalQuickSat')) $('#chcalQuickSat').onclick = () => chcalToggleGroup('sat');
+if ($('#chcalQuickAll')) $('#chcalQuickAll').onclick = () => chcalToggleGroup('all');
+if ($('#chcalQuickClear')) $('#chcalQuickClear').onclick = () => { chcalSelected.clear(); renderChannelCalendar(); };
+if ($('#chcalChannelAll')) $('#chcalChannelAll').onclick = () => {
+  const boxes = chcalChannelBoxes();
+  const allOn = boxes.length > 0 && boxes.every((i) => i.checked);
+  for (const b of boxes) b.checked = !allOn;
+  chcalSyncChannelAll();
+};
+for (const box of chcalChannelBoxes()) box.onchange = chcalSyncChannelAll;
+if ($('#chcalApplyBtn')) $('#chcalApplyBtn').onclick = chcalApply;
+
 let jobsOpen = false;
 function setJobsOpen(open) {
   jobsOpen = open;

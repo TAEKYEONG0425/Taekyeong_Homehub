@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212k">
+<link rel="stylesheet" href="style.css?v=20261212l">
 </head>
 <body>
 <header class="app-header">
@@ -199,6 +199,113 @@
       </div>
     </section>
 
+
+    <!-- 한 달 캘린더 + 일괄 적용 (2026-12-12 태경 님 요청): 날짜를 여러 개 골라
+         5개 예약처(여기어때·야놀자(놀)·아고다·네이버·꿀스테이)의 디럭스·미니룸·대실을
+         한 번에 열기/닫기하고 금액·열어 둘 객실 수를 바꾼다.
+         저장은 StayOps(data/state.json)에 하고, 실제 파트너센터 반영은 실행 작업 큐를
+         가져간 브리지가 한다 — 이 화면은 반영됐다고 꾸미지 않는다. -->
+    <section class="card channel-calendar-card" id="channelCalendarCard">
+      <div class="card-head">
+        <h2>한 달 캘린더 <span class="sub">날짜 선택 → 열기·닫기·금액·객실 수 일괄 적용</span></h2>
+      </div>
+
+      <div class="chcal-nav">
+        <button id="chcalPrevBtn" class="nav-arrow" type="button" aria-label="이전 달">◀</button>
+        <span id="chcalMonthLabel" class="chcal-month" aria-live="polite">—</span>
+        <button id="chcalNextBtn" class="nav-arrow" type="button" aria-label="다음 달">▶</button>
+      </div>
+
+      <div class="chcal-quick" role="group" aria-label="빠른 날짜 선택">
+        <button id="chcalQuickWeekday" type="button" title="이 달의 일~목요일을 한 번에 선택/해제">평일(일~목)</button>
+        <button id="chcalQuickFri" type="button" title="이 달의 금요일을 한 번에 선택/해제">금</button>
+        <button id="chcalQuickSat" type="button" title="이 달의 토요일을 한 번에 선택/해제">토</button>
+        <button id="chcalQuickAll" type="button" title="이 달 전체 날짜를 한 번에 선택/해제">전체</button>
+        <button id="chcalQuickClear" class="btn-ghost" type="button" title="선택 모두 해제">해제</button>
+        <span id="chcalSelectedCount" class="chcal-count">선택 0일</span>
+      </div>
+
+      <div class="chcal-weekdays" aria-hidden="true">
+        <span class="wd0">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span class="wd5">금</span><span class="wd6">토</span>
+      </div>
+      <div id="chcalGrid" class="chcal-grid" role="group" aria-label="한 달 날짜 선택"></div>
+      <div class="chcal-legend">
+        <span class="chcal-bdg closed">닫힘</span>
+        <span class="chcal-bdg opened">열림</span>
+        <span class="chcal-bdg edited">수정</span>
+        <span class="hint inline">날짜를 누를 때마다 선택/해제됩니다. 여러 날을 자유롭게 고르세요.</span>
+      </div>
+
+      <h3 class="chcal-subtitle">일괄 적용</h3>
+
+      <div class="chcal-channels" id="chcalChannels">
+        <span class="chcal-ch-label">예약처</span>
+        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="yeogi" checked> 여기어때</label>
+        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="nol" checked> 야놀자(놀)</label>
+        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="agoda" checked> 아고다</label>
+        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="naver" checked> 네이버</label>
+        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="kkulstay" checked> 꿀스테이</label>
+        <button id="chcalChannelAll" class="chcal-ch all" type="button" aria-pressed="true" title="5개 예약처 전체 선택/해제">전체</button>
+      </div>
+
+      <div class="chcal-rules">
+        <div class="chcal-rule" data-type="deluxe">
+          <span class="chcal-type">디럭스</span>
+          <label class="chcal-field">판매
+            <select class="chcal-open" data-type="deluxe" aria-label="디럭스 판매 상태">
+              <option value="">변경 안 함</option>
+              <option value="open">열기</option>
+              <option value="close">닫기</option>
+            </select>
+          </label>
+          <label class="chcal-field">금액(원)
+            <input type="number" class="chcal-price" data-type="deluxe" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="디럭스 금액">
+          </label>
+          <label class="chcal-field">열어 둘 객실 수(개)
+            <input type="number" class="chcal-allot" data-type="deluxe" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="디럭스 열어 둘 객실 수">
+          </label>
+        </div>
+        <div class="chcal-rule" data-type="mini">
+          <span class="chcal-type">미니룸</span>
+          <label class="chcal-field">판매
+            <select class="chcal-open" data-type="mini" aria-label="미니룸 판매 상태">
+              <option value="">변경 안 함</option>
+              <option value="open">열기</option>
+              <option value="close">닫기</option>
+            </select>
+          </label>
+          <label class="chcal-field">금액(원)
+            <input type="number" class="chcal-price" data-type="mini" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="미니룸 금액">
+          </label>
+          <label class="chcal-field">열어 둘 객실 수(개)
+            <input type="number" class="chcal-allot" data-type="mini" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="미니룸 열어 둘 객실 수">
+          </label>
+        </div>
+        <div class="chcal-rule" data-type="dayuse">
+          <span class="chcal-type">대실</span>
+          <label class="chcal-field">판매
+            <select class="chcal-open" data-type="dayuse" aria-label="대실 판매 상태">
+              <option value="">변경 안 함</option>
+              <option value="open">열기</option>
+              <option value="close">닫기</option>
+            </select>
+          </label>
+          <label class="chcal-field">금액(원)
+            <input type="number" class="chcal-price" data-type="dayuse" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="대실 금액">
+          </label>
+          <label class="chcal-field">열어 둘 객실 수(개)
+            <input type="number" class="chcal-allot" data-type="dayuse" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="대실 열어 둘 객실 수">
+          </label>
+        </div>
+      </div>
+
+      <div class="chcal-actions">
+        <button id="chcalApplyBtn" class="btn-gold" type="button">선택 날짜(0일)에 일괄 적용</button>
+        <span id="chcalMsg" class="chcal-msg" role="status"></span>
+      </div>
+      <p class="hint">적용하면 판매 계획이 StayOps에 저장되고 실행 작업이 큐에 들어갑니다. 실제 파트너센터 반영은 로그인 세션을 가진 브리지가 작업을 가져간 뒤에 이뤄지며, 아직 반영되지 않은 것은 화면에도 반영으로 표시하지 않습니다.</p>
+    </section>
+
     <!-- 예약 목록: 기본 접힘 — 탭을 열면 제목 줄만 보이고, 누르면 펼쳐진다(2026-12-12 태경 님 요청) -->
     <section class="card bookings-card">
       <button id="bookingsToggle" class="jobs-toggle" type="button" aria-expanded="false" aria-controls="bookingsBody">
@@ -382,13 +489,13 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212d"></script>
-<script src="business-day.js?v=20261212d"></script>
-<script src="board-meta.js?v=20261212d"></script>
-<script src="room-card.js?v=20261212d"></script>
-<script src="daily-view.js?v=20261212d"></script>
-<script src="rules-view.js?v=20261212d"></script>
-<script src="touch-dnd.js?v=20261212d"></script>
-<script src="app.js?v=20261212k"></script>
+<script src="unassigned-filter.js?v=20261212l"></script>
+<script src="business-day.js?v=20261212l"></script>
+<script src="board-meta.js?v=20261212l"></script>
+<script src="room-card.js?v=20261212l"></script>
+<script src="daily-view.js?v=20261212l"></script>
+<script src="rules-view.js?v=20261212l"></script>
+<script src="touch-dnd.js?v=20261212l"></script>
+<script src="app.js?v=20261212l"></script>
 </body>
 </html>

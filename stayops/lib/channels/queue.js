@@ -10,7 +10,9 @@
 // dryRun 작업은 브리지로 넘기지 않고 즉시 done(applied:false)으로 기록한다.
 const crypto = require('crypto');
 
-const ACTIONS = ['close-today', 'open-today', 'sync'];
+// bulk-apply: 채널 관리 한 달 캘린더에서 날짜 여럿 × 객실 타입 3종을 한 번에 바꾸는 작업.
+// date(첫 날짜) 하나 + dates(날짜 배열) + rules(타입별 open/price/allotment)를 함께 담는다.
+const ACTIONS = ['close-today', 'open-today', 'sync', 'bulk-apply'];
 const STATUSES = ['needs_approval', 'pending_bridge', 'claimed', 'running', 'done', 'failed', 'expired'];
 const LEASE_MS = 120000;
 
@@ -30,12 +32,14 @@ function ensureState(state) {
 function jobFor(state, id) { return (state.channelJobs || []).find((j) => j.id === id) || null; }
 
 // 같은 날짜·같은 채널·같은 동작의 미완료 작업이 있으면 중복 생성하지 않는다.
-function hasOpenDuplicate(state, { channel, action, date }) {
+// bulk-apply는 날짜 배열까지 같아야 같은 작업으로 본다.
+function hasOpenDuplicate(state, { channel, action, date, dates }) {
   return (state.channelJobs || []).some((j) => j.channel === channel && j.action === action && j.date === date
+    && (action !== 'bulk-apply' || String((j.dates || []).join(',')) === String((dates || []).join(',')))
     && ['needs_approval', 'pending_bridge', 'claimed', 'running'].includes(j.status));
 }
 
-function createJobs(state, { channels = [], action, date, dryRun = false, approved = false, requestedBy = 'ui', note = null }) {
+function createJobs(state, { channels = [], action, date, dates = null, rules = null, dryRun = false, approved = false, requestedBy = 'ui', note = null }) {
   ensureState(state);
   if (!ACTIONS.includes(action)) throw new Error(`알 수 없는 작업입니다: ${action}`);
   if (!date) throw new Error('date가 필요합니다.');
@@ -43,8 +47,8 @@ function createJobs(state, { channels = [], action, date, dryRun = false, approv
   const skipped = [];
   const now = Date.now();
   for (const adapter of channels) {
-    if (hasOpenDuplicate(state, { channel: adapter.id, action, date })) { skipped.push({ channel: adapter.id, reason: 'duplicate' }); continue; }
-    const plan = adapter.plan(action, { date });
+    if (hasOpenDuplicate(state, { channel: adapter.id, action, date, dates })) { skipped.push({ channel: adapter.id, reason: 'duplicate' }); continue; }
+    const plan = adapter.plan(action, { date, dates, rules });
     if (!plan) { skipped.push({ channel: adapter.id, reason: 'no-plan' }); continue; }
     const status = dryRun ? 'done' : (approved ? 'pending_bridge' : 'needs_approval');
     const job = {
@@ -53,6 +57,9 @@ function createJobs(state, { channels = [], action, date, dryRun = false, approv
       channelName: adapter.name,
       action,
       date,
+      // bulk-apply 전용 — 날짜 배열과 타입별 규칙(다른 동작이면 null).
+      dates: Array.isArray(dates) && dates.length ? dates.slice() : null,
+      roomRules: action === 'bulk-apply' ? (rules || null) : null,
       dryRun: Boolean(dryRun),
       approved: Boolean(approved),
       status,

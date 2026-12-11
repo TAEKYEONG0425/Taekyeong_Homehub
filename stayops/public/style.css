@@ -1157,3 +1157,76 @@ body.large-text-mode .modal-box{font-size:16px}
 }
 .un-card.press-arming{background:#fffaef}
 #roomBoard .room-card.press-arming{transform:scale(.985)}
+
+/* ---------- 채널 관리 '한 달 캘린더' + 일괄 적용 (2026-12-12 태경 님 요청) ----------
+   날짜 칸을 눌러 여러 날을 고르고, 5개 예약처 × 디럭스·미니룸·대실을 한 번에 바꾼다.
+   한 손(폰)에서도 칸이 작게 보이지 않도록 최소 높이를 주고, 뱃지는 한 줄에 접어 넣는다. */
+.channel-calendar-card .chcal-nav{display:flex;align-items:center;justify-content:center;gap:10px;margin:2px 0 10px}
+.chcal-month{font-weight:700;font-size:16px;letter-spacing:-.01em;min-width:106px;text-align:center}
+.chcal-quick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px}
+.chcal-quick button{
+  font-size:12px;padding:6px 11px;border:1px solid var(--line-strong);border-radius:999px;
+  background:#fff;color:var(--ink);cursor:pointer;
+}
+.chcal-quick button:hover{background:var(--surface-2)}
+.chcal-quick #chcalQuickWeekday{font-weight:600}
+.chcal-count{margin-left:auto;font-size:12px;color:var(--muted);font-weight:600}
+.chcal-weekdays{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:4px}
+.chcal-weekdays span{text-align:center;font-size:11px;color:var(--muted);font-weight:600}
+.chcal-weekdays .wd0{color:var(--red)}
+.chcal-weekdays .wd6{color:#2563eb}
+.chcal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.chcal-cell{
+  position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;
+  min-height:54px;padding:4px 2px;border:1px solid var(--line);border-radius:10px;
+  background:#fff;color:var(--ink);cursor:pointer;font:inherit;overflow:hidden;
+}
+.chcal-cell:hover{background:var(--surface-2)}
+.chcal-cell.empty{border:0;background:transparent;cursor:default;min-height:0}
+.chcal-cell.wd0 .chcal-dnum{color:var(--red)}
+.chcal-cell.wd6 .chcal-dnum{color:#2563eb}
+.chcal-cell.today{box-shadow:inset 0 0 0 1.5px var(--gold)}
+.chcal-cell.has-rules{background:#fbf6ea}
+.chcal-cell.sel{background:#eef4ff;border-color:#7b9ff5;box-shadow:inset 0 0 0 1.5px #7b9ff5}
+.chcal-cell.sel .chcal-dnum{font-weight:800;color:#1d4ed8}
+.chcal-dnum{font-size:12.5px;font-weight:600;line-height:1.1}
+.chcal-badges{display:flex;flex-wrap:wrap;gap:1px 2px;width:100%;align-items:center;justify-content:center;overflow:hidden;max-height:26px}
+.chcal-bdg{
+  display:inline-block;font-size:8.5px;line-height:1.25;padding:0 3px;border-radius:5px;
+  border:1px solid transparent;white-space:nowrap;font-weight:600;
+}
+.chcal-bdg.closed{background:#FBE6E4;border-color:#EFB6B0;color:#A02A24}
+.chcal-bdg.opened{background:#E7F6EC;border-color:#A9DDBE;color:#146B45}
+.chcal-bdg.edited{background:#FFF3D6;border-color:#EBD08A;color:#8A6212}
+.chcal-legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 2px;font-size:11px;color:var(--muted)}
+.chcal-legend .chcal-bdg{font-size:10px;padding:1px 6px}
+.chcal-subtitle{font-size:13px;margin:16px 0 8px}
+.chcal-channels{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}
+.chcal-ch-label{font-size:11.5px;color:var(--muted);margin-right:2px}
+.chcal-ch{
+  display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:5px 10px;
+  border:1px solid var(--line-strong);border-radius:999px;background:#fff;cursor:pointer;
+}
+.chcal-ch input{accent-color:var(--gold);margin:0}
+.chcal-ch.all{font-weight:700;background:var(--surface-2);color:var(--ink)}
+.chcal-ch.all.on{background:linear-gradient(145deg,var(--gold-2),var(--gold));border-color:transparent;color:#172033}
+.chcal-rules{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.chcal-rule{
+  display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;
+  padding:9px 10px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);
+}
+.chcal-type{flex:0 0 auto;font-weight:700;font-size:13px;min-width:52px;padding-bottom:6px}
+.chcal-field{flex:1 1 118px;display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--muted)}
+.chcal-field select,.chcal-field input{
+  font:inherit;font-size:12.5px;padding:6px 8px;border:1px solid var(--line-strong);
+  border-radius:9px;background:#fff;color:var(--ink);width:100%;min-width:0;
+}
+.chcal-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.chcal-msg{font-size:12px;color:var(--ink-2);flex:1 1 180px;min-width:0}
+.chcal-actions .btn-gold{margin-left:0}
+@media (max-width:420px){
+  .chcal-cell{min-height:46px;border-radius:9px}
+  .chcal-dnum{font-size:11.5px}
+  .chcal-bdg{font-size:8px;padding:0 2px}
+  .chcal-quick button{font-size:11.5px;padding:5px 9px}
+}
