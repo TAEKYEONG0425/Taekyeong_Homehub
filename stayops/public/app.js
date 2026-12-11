@@ -784,24 +784,29 @@ function initExtendBar() {
   if ($('#extendPaidBtn')) $('#extendPaidBtn').onclick = () => { if (pendingExtension) postExtension(pendingExtension.bookingId, { minutes: pendingExtension.minutes, payment: 'paid' }); };
 }
 initExtendBar();
+initUnassignedDropTarget();
 async function assignRoom(id, roomId, opts = {}) {
   const u = unassigned.find(x => x.id === id);
   if (!u) return;
   const auto = opts.auto === true || !roomId;
+  // stack: 이미 손님이 있는 방에 맞바꾸지 않고 겹쳐 넣기(2단·3단)
+  const stack = opts.stack === true && !auto;
   const room = roomId ? rooms.find(r => r.id === roomId) : null;
   if (!auto) {
     if (!room) return showAssignMsg('방을 찾을 수 없어요.', true);
     if (!typeFits(u.typeId, room.typeId)) return showAssignMsg('미니 방은 작아서 디럭스 예약을 넣을 수 없어요.', true);
-    if (!freeRoomsFor(u).some(r => r.id === roomId) && !chainable(u, roomId)) {
+    if (!stack && !freeRoomsFor(u).some(r => r.id === roomId) && !chainable(u, roomId)) {
       return showAssignMsg(`${room.number}호는 ${u.checkIn}~${u.checkOut}에 이미 예약이 있어요.`, true);
     }
   }
   try {
-    const res = await api('/api/bookings/' + id + '/assign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(auto ? { auto: true } : { roomId }) });
+    const body = auto ? { auto: true } : (stack ? { roomId, stack: true } : { roomId });
+    const res = await api('/api/bookings/' + id + '/assign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     unassigned = unassigned.filter(x => x.id !== id);
     selectedUnassignedId = null;
     const moved = movedStayText(res);
-    showAssignMsg(`배정 완료: ${u.title} → ${roomNo(res.booking?.roomId || roomId)}` + moved);
+    const stacked = res && res.stacked ? ` — ${res.stackCount || 2}단으로 겹쳐 넣었어요(각자 따로 뺀 수 있어요)` : '';
+    showAssignMsg(`배정 완료: ${u.title} → ${roomNo(res.booking?.roomId || roomId)}${stacked}` + moved);
     await loadAll();
   } catch (err) {
     // 백엔드 assign API 아직 없음 → mock 배정 (화면에서만 반영, 데모용)
@@ -1270,8 +1275,10 @@ function renderBoard() {
             extension: (b.kind === 'dayuse' ? null : (b.extension || null)),
           }));
         const move = card ? card.move : (hits.length > 1 || bookingHasMove(hits[0]));
-        // 대실 칸과 숙박 칸이 위아래로 서는 묶음 — 칸이 둘 이상이면 2단(반틈씩 균형)
-        html += `<div class="room-group droptarget${cells.length > 1 ? ' two-tier' : ''}" data-room="${r.id}" data-date="${baseDate}">`;
+        // 대실 칸과 숙박 칸이 위아래로 서는 묶음 — 칸이 둘 이상이면 2단(반틈씩 균형),
+        // 3단 이상이면 multi-tier(칸 수만큼 세로로 쌓인다). 각 칸은 따로 끌리고 따로 빠진다.
+        const tierCls = cells.length > 2 ? ' multi-tier two-tier' : (cells.length > 1 ? ' two-tier' : '');
+        html += `<div class="room-group droptarget${tierCls}" data-room="${r.id}" data-date="${baseDate}" data-tiers="${cells.length}">`;
         cells.forEach((cell, i) => {
           const ext = cell.extension || null;
           html += occupiedCellHtml({
@@ -1352,6 +1359,7 @@ function renderBoard() {
       e.dataTransfer.effectAllowed = 'move';
       card.classList.add('dragging');
       dragPayload = { kind: 'b', id };
+      setUnassignTargetActive(!!bookedRoomId(id)); // 미배정 칸이 드롭 가능함을 알린다
     };
     card.ondragend = () => { card.classList.remove('dragging'); endDragSession(); };
   });
@@ -1529,6 +1537,13 @@ function extTargetOn(el, roomId) {
 }
 function dropStateFor(el) {
   if (!dragPayload) return 'ok';
+  // 미배정 칸(#unassignedCard)에 놓기 — 방에 배정된 손님 카드를 끌어다 놓으면
+  // 그 방에서 빼서 미배정으로 되돌린다(입실 취소와 같은 동작 · 실행취소 가능).
+  if (el && el.id === 'unassignedCard') {
+    if (dragPayload.kind !== 'b') return 'no';
+    const b = bookings.find(x => x.id === dragPayload.id);
+    return (b && b.roomId) ? 'unassign' : 'no';
+  }
   const roomId = el.dataset.room || null;
   if (!roomId) return 'no';
   const free = el.classList.contains('free');
@@ -1540,8 +1555,10 @@ function dropStateFor(el) {
   if (dragPayload.kind === 'u') {
     const u = unassigned.find(x => x.id === dragPayload.id);
     if (!u) return 'no';
-    if (!free) return 'no'; // 미배정은 이미 손님이 있는 방에 못 들어간다(맞바꾸기는 예약끼리만)
+    // 객실 타입 제약은 그대로 — 미니룸에 디럭스는 겹쳐 넣을 수도 없다.
     if (!room || !typeFits(u.typeId, room.typeId)) return 'no';
+    // 이미 손님이 있는 방 → 맞바꾸지 않고 그 방에 겹쳐 쌓는다(2단·3단, 태경님 2026-12-12).
+    if (!free) return 'stack';
     if (freeRoomsFor(u).some(r => r.id === room.id)) return 'ok';
     // 그 기간에 겨치는 예약이 전부 1박이면 서버가 501~508로 옮겨 주고 연박을 넣는다
     if (chainable(u, room.id)) return 'chain';
@@ -1559,6 +1576,14 @@ function dropStateFor(el) {
 // 실제로 놓았을 때 — 대실은 대실만, 숙박은 숙박만 그 방으로 간다.
 function handleDropOn(el, kind, id) {
   if (!el || !id) return;
+  // 미배정 칸에 놓기 — 그 예약을 방에서 빼서 미배정으로 되돌린다(입실 취소와 같은 API)
+  if (el.id === 'unassignedCard') {
+    if (kind !== 'b') return showAssignMsg('방에 배정된 손님 카드를 끌어다 놓으면 미배정으로 뺄 수 있어요.', true);
+    const target = bookings.find(x => x.id === id);
+    if (!target) return showAssignMsg('미배정으로 뺄 예약을 찾을 수 없어요.', true);
+    if (!target.roomId) return showAssignMsg('이미 미배정인 예약이에요.', true);
+    return unassignBooking(id);
+  }
   const roomId = el.dataset.room || null;
   if (!roomId) return;
   if (kind === 'ext') {
@@ -1572,8 +1597,13 @@ function handleDropOn(el, kind, id) {
     return applyExtension(stay.id, id);
   }
   if (kind === 'u') {
-    if (!el.classList.contains('free')) return showAssignMsg(`${roomNo(roomId)}는 이미 손님이 있어요. 빈 방에 놓아 주세요.`, true);
-    return assignRoom(id, roomId);
+    // 빈 방이면 배정, 이미 손님이 있는 방이면 그 방에 겹쳐 쌓는다(2단·3단)
+    if (el.classList.contains('free')) return assignRoom(id, roomId);
+    const room = rooms.find(r => r.id === roomId);
+    const u = unassigned.find(x => x.id === id);
+    if (!u) return showAssignMsg('배정할 미배정 예약을 찾을 수 없어요.', true);
+    if (!room || !typeFits(u.typeId, room.typeId)) return showAssignMsg('미니 방은 작아서 디럭스 예약을 넣을 수 없어요.', true);
+    return assignRoom(id, roomId, { stack: true });
   }
   const b = bookings.find(x => x.id === id);
   if (!b || b.roomId === roomId) return;
@@ -1583,19 +1613,64 @@ function handleDropOn(el, kind, id) {
 }
 function applyDropHints(el) {
   const st = dropStateFor(el);
+  // 미배정 칸은 '미배정으로 빼기' 하나만 본다 — 빨강(불가) 표시는 달지 않는다.
+  if (el && el.id === 'unassignedCard') {
+    el.classList.toggle('drop-unassign', st === 'unassign');
+    return st;
+  }
   // 입실 취소 칩은 같은 'ext' 판정을 쓰지만 색·라벨을 빨간색으로 달리 보여 준다
   const vacating = st === 'ext' && dragPayload && String(dragPayload.id) === 'vacate';
   el.classList.toggle('drop-ok', st === 'ok');
   el.classList.toggle('drop-swap', st === 'swap');
   el.classList.toggle('drop-chain', st === 'chain');
   el.classList.toggle('drop-no', st === 'no');
+  el.classList.toggle('drop-stack', st === 'stack');
   el.classList.toggle('drop-ext', st === 'ext' && !vacating);
   el.classList.toggle('drop-vacate', vacating);
   return st;
 }
 function endDragSession() {
   dragPayload = null;
+  setUnassignTargetActive(false);
   clearDropHighlight();
+}
+
+// 호실 카드를 끌고 있는 동안 미배정 칸을 "여기에 놓을 수 있어요"로 살짝 깨워 둔다.
+// (칸 위에 올라가면 applyDropHints가 'drop-unassign'으로 더 진하게 보여 준다)
+function setUnassignTargetActive(on) {
+  const el = $('#unassignedCard');
+  if (el) el.classList.toggle('can-unassign', !!on);
+}
+
+// 미배정 칸(#unassignedCard)도 드롭 대상 — 방에 배정된 손님 카드를 여기로 끌어다 놓으면
+// 그 방에서 빼서 미배정으로 되돌린다(POST /api/bookings/:id/unassign-room · 입실 취소와 같다).
+// 카드는 index.html에 정적으로 있어 한 번만 붙인다. 터치는 endTouchDrag가 같은 handleDropOn으로 보낸다.
+function initUnassignedDropTarget() {
+  const el = $('#unassignedCard');
+  if (!el || el.dataset.dropBound === '1') return;
+  el.dataset.dropBound = '1';
+  el.ondragover = e => {
+    if (dropStateFor(el) !== 'unassign') { el.classList.remove('drop-unassign'); return; }
+    e.preventDefault();
+    e.stopPropagation();
+    applyDropHints(el);
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  };
+  el.ondragleave = e => {
+    if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+    el.classList.remove('drop-unassign');
+  };
+  el.ondrop = e => {
+    e.preventDefault();
+    e.stopPropagation();
+    el.classList.remove('drop-unassign');
+    clearDropHighlight();
+    const payload = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
+    const i = payload.indexOf(':');
+    const kind = i > 0 ? payload.slice(0, i) : 'b';
+    const id = i > 0 ? payload.slice(i + 1) : payload;
+    if (id) handleDropOn(el, kind, id);
+  };
 }
 
 // 이미 배정된 예약 두 건의 호실을 맞바꾼다(301 ↔ 302).
@@ -2034,13 +2109,18 @@ function dragPayloadOf(el) {
   return null;
 }
 function clearDropHighlight() {
-  document.querySelectorAll('#roomBoard .drop-ok, #roomBoard .drop-swap, #roomBoard .drop-no, #roomBoard .drop-chain, #roomBoard .drop-ext, #roomBoard .drop-vacate')
-    .forEach(c => { ['drop-ok', 'drop-swap', 'drop-no', 'drop-chain', 'drop-ext', 'drop-vacate'].forEach(k => c.classList.remove(k)); });
+  const CLS = ['drop-ok', 'drop-swap', 'drop-no', 'drop-chain', 'drop-ext', 'drop-vacate', 'drop-stack', 'drop-unassign'];
+  document.querySelectorAll('#roomBoard [class*="drop-"], #unassignedCard.drop-unassign')
+    .forEach(c => CLS.forEach(k => c.classList.remove(k)));
 }
 function touchDropTargetAt(x, y) {
   const el = document.elementFromPoint(x, y);
+  if (!el || !el.closest) return null;
+  // 미배정 칸도 드롭 대상 — 방에 배정된 손님 카드를 여기로 놓으면 미배정으로 뺀다.
+  const un = el.closest('#unassignedCard');
+  if (un && dragPayload && dragPayload.kind === 'b') return un;
   // 방 하나가 드롭 대상 — 예약 칸 · 칸 묶음 · 빈 방 카드 모두 data-room을 갖는다
-  const cell = el && el.closest ? el.closest('#roomBoard .droptarget') : null;
+  const cell = el.closest('#roomBoard .droptarget');
   return cell || null;
 }
 function startTouchDrag(el, x, y) {
@@ -2058,6 +2138,7 @@ function startTouchDrag(el, x, y) {
   el.classList.add('dragging');
   document.body.classList.add('dragging-active');
   dragPayload = { kind: p.kind, id: p.id };
+  if (p.kind === 'b') setUnassignTargetActive(!!bookedRoomId(p.id));
   if (navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} }
   return { el, kind: p.kind, id: p.id, ghost, target: null };
 }
@@ -2077,6 +2158,7 @@ function endTouchDrag() {
   el.classList.remove('dragging');
   document.body.classList.remove('dragging-active');
   clearDropHighlight();
+  setUnassignTargetActive(false);
   touchDrag = null;
   dragPayload = null;
   suppressClickUntil = Date.now() + 500;
@@ -2090,6 +2172,7 @@ function cancelTouchDrag() {
   touchDrag.el.classList.remove('dragging');
   document.body.classList.remove('dragging-active');
   clearDropHighlight();
+  setUnassignTargetActive(false);
   touchDrag = null;
   dragPayload = null;
   suppressClickUntil = Date.now() + 500;
@@ -2148,6 +2231,7 @@ function resetDragArtifacts() {
   document.querySelectorAll('.press-arming').forEach(el => el.classList.remove('press-arming'));
   if (document.body) document.body.classList.remove('dragging-active');
   try { clearDropHighlight(); } catch (_) { /* 아직 방판이 없을 때 */ }
+  try { setUnassignTargetActive(false); } catch (_) { /* 아직 미배정 칸이 없을 때 */ }
   dragPayload = null;
 }
 // 길게 누르기·드래그는 **문서(document)** 에 한 번만 붙인다.

@@ -286,6 +286,13 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 }
 .room-group.two-tier{min-height:calc(var(--rc-slot,56px) * 2 + 4px)}
 .room-group.two-tier .room-card{flex:1 1 auto}
+/* 3단 이상 겹침(태경님 2026-12-12) — 한 방에 여러 손님이 겹쳐 있으면 칸 수만큼 세로로 쌓는다.
+   기본은 --rc-slot × 3 + 간격. 4단은 칸 자체 높이가 밀어 올리므로 따로 계산하지 않는다.
+   행 높이는 그 행에서 가장 높은 묶음이 정하고, 1단 카드는 세로 가운데로 맞춰진다. */
+.room-group.multi-tier{min-height:calc(var(--rc-slot,56px) * 3 + 8px);gap:3px}
+.room-group.multi-tier .room-card{flex:1 1 auto}
+.room-group.multi-tier .room-card .rc-name{-webkit-line-clamp:1}
+.room-group.multi-tier .room-card .rc-ch{font-size:7.5px;padding:0 3px}
 .room-card.free{
   align-items:center;justify-content:center;text-align:center;cursor:pointer;
   background:linear-gradient(180deg,#f4fcf8,#e9f8f0);border:1.5px dashed var(--green-line);
@@ -365,6 +372,12 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .room-group.drop-no{outline:2px solid #e57373;outline-offset:2px;background:#fdecec}
 .room-group.drop-chain{outline:2px solid #7aa7ff;outline-offset:2px;background:#eef4ff}
 .room-group.drop-ext{outline:2px solid #C99A18;outline-offset:2px;background:#FFF7DA}
+/* 이미 손님이 있는 방에 미배정 카드를 놓을 때 — 맞바꾸지 않고 그 방에 겹쳐 넣는다(2단·3단) */
+.room-group.drop-stack{outline:2px solid #0e9f6e;outline-offset:2px;background:#eafaf2}
+.room-group.drop-stack::after{content:'겹쳐 넣기';position:absolute;right:2px;top:-10px;font-size:8.5px;font-weight:900;color:#0b7a54;background:#d9f7ea;border:1px solid #0e9f6e;border-radius:999px;padding:0 5px;line-height:1.5;z-index:2}
+.room-card.drop-stack{border-color:#0e9f6e;background:#eafaf2;box-shadow:0 0 0 3px rgba(14,159,110,.25)}
+.room-card.drop-stack::after{content:'겹쳐 넣기';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#0b7a54}
+.room-card.drop-stack.occupied::after{content:none}
 /* 드롭 불가한 방: 타입이 안 맞거나 그 기간에 이미 예약이 있음 → 끄는 동안 미리 빨갛게 */
 .room-card.drop-no{border-color:#e57373;background:#fdecec;box-shadow:0 0 0 2px rgba(183,28,28,.22)}
 .room-card.drop-no::after{content:'배정 불가';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#b71c1c}
@@ -588,7 +601,22 @@ body.dragging-active{user-select:none}
 #roomBoard.vacate-mode .room-card.occupied{cursor:pointer;border-color:#D98A8A}
 #roomBoard.vacate-mode .room-card.occupied::after{content:'입실 취소';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#8E1B1B}
 
-.un-block{margin-top:9px;border-top:1px dashed var(--line);padding-top:8px;min-width:0;max-width:100%}
+.un-block{margin-top:9px;border-top:1px dashed var(--line);padding-top:8px;min-width:0;max-width:100%;position:relative}
+/* 드래그 중 미배정 칸(태경님 2026-12-12) — 호실 카드를 여기로 끌어다 놓으면 그 방에서 빠진다.
+   칸 전체에 초록 파선 테두리를 그리고, 가운데에 안내 말풍선을 오버레이로 띄운다
+   (목록이 밀리지 않도록 absolute + pointer-events:none — 드롭을 방해하지 않는다). */
+.un-block.drop-unassign{border-top-style:solid;border-top-color:#0e9f6e;outline:2px dashed #0e9f6e;outline-offset:3px;border-radius:10px;background:#eafaf2}
+/* 호실 카드를 끌고 있는 동안(아직 위에 올라가기 전)에도 드롭 가능함을 살짝 보여 준다 */
+.un-block.can-unassign{border-top-style:solid;border-top-color:#0e9f6e;outline:2px dashed rgba(14,159,110,.5);outline-offset:3px;border-radius:10px}
+.un-drop-hint{display:none;pointer-events:none}
+.un-block.drop-unassign .un-drop-hint,
+.un-block.can-unassign .un-drop-hint{
+  display:block;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:3;
+  background:#0e9f6e;color:#fff;font-size:11px;font-weight:900;padding:4px 11px;border-radius:999px;
+  box-shadow:0 6px 16px rgba(14,159,110,.32);white-space:nowrap;
+}
+.un-block.can-unassign .un-drop-hint{opacity:.72}
+.un-block.drop-unassign .un-card,.un-block.drop-unassign .empty-note{opacity:.45}
 /* 미배정 0건이면 한 줄로 슬림하게 — 바로 아래 메모 카드가 스크롤 없이 보이게(태경님 2026-12-11) */
 .un-block.is-empty{margin-top:6px;padding-top:5px}
 .un-block.is-empty .un-head{margin-bottom:2px}
