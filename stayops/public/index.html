@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261211h">
+<link rel="stylesheet" href="style.css?v=20261211i">
 </head>
 <body>
 <header class="app-header">
@@ -113,6 +113,15 @@
         <div id="closeBar" style="display:none">
           <button id="extraOpenBtn" type="button">+1실 열기</button>
           <span id="closeMsg" class="hint"></span>
+        </div>
+        <!-- 호실 연장 칩 바 — 투숙 중인 호실 카드에 끌어다 놓거나(마우스·터치) 칩을 누르고 방을 누른다 -->
+        <div id="extendBar" class="extend-bar" role="group" aria-label="호실 연장">
+          <span class="extend-title">연장</span>
+          <button type="button" class="ext-chip" data-ext="90" draggable="true">1시간 30분 <b>(12:30)</b></button>
+          <button type="button" class="ext-chip" data-ext="180" draggable="true">3시간 <b>(14:00)</b></button>
+          <button type="button" class="ext-chip" data-ext="300" draggable="true">5시간 <b>(16:00)</b></button>
+          <button type="button" class="ext-chip cancel" data-ext="cancel" draggable="true">연장 취소</button>
+          <span id="extendHint" class="extend-hint"></span>
         </div>
         <div class="un-block" id="unassignedCard">
           <div class="un-head">
@@ -276,6 +285,20 @@
   </div>
 </div>
 
+<!-- 호실 연장 결제 확인 -->
+<div id="extendModal" class="modal" style="display:none">
+  <div class="modal-box">
+    <h3>호실 연장</h3>
+    <p id="extendModalText" class="hint"></p>
+    <div class="form">
+      <button type="button" id="extendNeedBtn" class="btn-gold">[결제필요]</button>
+      <button type="button" id="extendPaidBtn" class="btn-ghost">[결제완료]</button>
+      <button type="button" id="extendCloseBtn" class="btn-ghost">닫기</button>
+      <span id="extendMsg"></span>
+    </div>
+  </div>
+</div>
+
 <!-- 예약 추가 -->
 <div id="addModal" class="modal" style="display:none">
   <div class="modal-box">
@@ -296,9 +319,9 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261211h"></script>
-<script src="board-meta.js?v=20261211h"></script>
-<script src="touch-dnd.js?v=20261211h"></script>
-<script src="app.js?v=20261211h"></script>
+<script src="unassigned-filter.js?v=20261211i"></script>
+<script src="board-meta.js?v=20261211i"></script>
+<script src="touch-dnd.js?v=20261211i"></script>
+<script src="app.js?v=20261211i"></script>
 </body>
 </html>

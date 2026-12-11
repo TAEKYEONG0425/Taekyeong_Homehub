@@ -134,3 +134,23 @@ test('여러 박은 요일별 합계, 1박 평균은 반올림', () => {
   // 날짜가 없으면 0
   assert.equal(B.stayQuote('', '').nights, 0);
 });
+
+// ---- 호실 연장 표기 (태경님 2026-12-11) --------------------------------------
+test('연장 시간 표기: 1시간 30분(12:30) · 3시간(14:00) · 5시간(16:00)', () => {
+  assert.deepEqual(B.EXTENSION_OPTIONS.map(o => o.minutes), [90, 180, 300]);
+  assert.equal(B.extensionUntil(90), '12:30');
+  assert.equal(B.extensionUntil(180), '14:00');
+  assert.equal(B.extensionUntil(300), '16:00');
+  assert.equal(B.extensionLabel(90), '1시간 30분');
+  assert.equal(B.extensionLabel(180), '3시간');
+  assert.equal(B.extensionLabel(300), '5시간');
+});
+
+test('카드 연장 문구: 호실번호와 손님 이름 사이에 연장 시간·결제 상태', () => {
+  assert.equal(B.extensionText({ minutes: 90, payment: 'needed' }), '연장 1시간 30분 (12:30) · 결제필요');
+  assert.equal(B.extensionText({ minutes: 300, payment: 'paid' }), '연장 5시간 (16:00) · 결제완료');
+  assert.equal(B.extensionText(null), '');
+  assert.equal(B.extensionText({}), '');
+  // 서버가 until을 같이 저장하면 그 값을 그대로 쓴다
+  assert.equal(B.extensionText({ minutes: 90, until: '13:00', payment: 'paid' }), '연장 1시간 30분 (13:00) · 결제완료');
+});
