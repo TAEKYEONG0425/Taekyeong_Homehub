@@ -68,7 +68,8 @@ node server.js
 ## Google Calendar (.ics) 및 동기화
 
 - `GET /api/calendar/sample.ics` — 샘플 .ics 다운로드.
-- 달력 탭에서 .ics 텍스트를 붙여넣고 “파싱” → 이벤트 후보만 표시 (dry-run, 확정 안 함).
+- 설정 화면 맨 밑 [구글 캘린더 가져오기 (.ics)]에서 .ics 텍스트를 붙여넣고 “파싱” → 이벤트 후보만 표시 (dry-run, 확정 안 함).
+  설정 화면은 웹 서브 탭에 없고 주소 끝 `#settings` 로 연다(헤밀 앱 하단 [설정]과 겹쳐서 웹 탭에서 뺐다). 2026-12-12 이 섹션과 [실행 작업 보기]를 [예약 · 작업] 탭에서 이리로 옮겼다.
 - `POST /api/calendar/ics/confirm` — 파싱한 이벤트를 실제 예약으로 확정. 빈 방을 자동 배정하고, 중복이면 `conflicts`로 돌려주고 저장하지 않음.
 - `GET /api/sync/status` — 채널별 어댑터 설정 상태 (설정됨/미설정, 필요한 환경변수).
 - `GET /api/sync/spec` — 채널별 실연동 필요 값 스펙 (환경변수명만, 값 없음). 열기/닫기 방법(`openClose`) 포함.

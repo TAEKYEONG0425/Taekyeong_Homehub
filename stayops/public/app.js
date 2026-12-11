@@ -92,6 +92,19 @@ $('#viewSelect').onchange = (e) => {
 // 웹 상단 서브 탭 4개(통합 달력 · 가격 엔진 · 경쟁가 대시보드 · 예약 · 작업)로만 쓴다.
 // '설정'도 헤밀 앱 하단 [설정]과 겹치므로 웹 탭에서 뺐다(2026-12-12 #39216)
 // — 화면과 저장 API는 남겨 두고 주소 끝 #settings 로만 열 수 있게 한다.
+// ([실행 작업 보기]·[구글 캘린더 가져오기]도 설정 화면 맨 밑으로 옮겼다 — 2026-12-12 태경 님 요청.)
+function openHashTab() {
+  const h = (location.hash || '').replace(/^#/, '');
+  if (h !== 'settings' && h !== 'tab-settings') return;
+  const page = $('#tab-settings');
+  if (!page) return;
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+  document.querySelectorAll('.tabpage').forEach(x => { if (x !== page) x.classList.remove('active'); });
+  page.classList.add('active');
+  document.querySelector('.toolbar')?.classList.add('not-calendar');
+  loadSettings();
+}
+window.addEventListener('hashchange', openHashTab);
 async function loadRoomsTab() {
   // (옛 웹 객실관리 탭은 헤밀 앱 하단 '객실관리'와 중복이라 화면에서 뺐다. 링크만 설정에 남긴다.)
 }
@@ -1270,12 +1283,14 @@ function setBookingsOpen(open) {
   if (txt) txt.textContent = open ? '예약 목록 접기' : '예약 목록 보기';
 }
 $('#bookingsToggle').onclick = () => setBookingsOpen(!bookingsOpen);
-setBookingsOpen(true); // '예약 · 작업' 탭 안에서는 기본 펼침(바로 보기 좋게)
+setBookingsOpen(false); // '예약 · 작업' 탭에서도 기본 접힘 — 필요할 때만 펼친다(2026-12-12 태경 님 요청)
 $('#jobsToggle').onclick = () => {
   setJobsOpen(!jobsOpen);
   if (jobsOpen) loadChannelJobs();
 };
-setJobsOpen(true);
+// [실행 작업 보기]는 설정 화면 맨 밑에 있고 기본은 접힘(2026-12-12 태경 님 요청).
+// 펼칠 때 목록을 새로 받아 오고, 닫힌 동안 제목에는 '실행 작업 N건 보기'로 건수만 보여 준다.
+setJobsOpen(false);
 $('#jobRefreshBtn').onclick = async () => { await loadChannelJobs(); };
 
 // ---- 주간 달력 (일자로 길게 7일) — 연박은 하나의 긴 바로 이어서 표시 --------
@@ -2483,7 +2498,18 @@ $('#icsBtn').onclick = async () => {
   $('#icsOut').innerHTML = `<div class="summary">파싱됨 ${r.parsed}건 (dry-run, 확정 안 함)<br>${r.events.map(e => `${e.summary} · ${e.checkIn} ~ ${e.checkOut}`).join('<br>') || '이벤트 없음'}</div>`;
 };
 
+// 상단 요약 줄 [↻] — 누르면 곧바로 최신 데이터·화면을 다시 받는다(2026-12-12 금콩 요청).
+// 받는 동안 회전(.loading) + 잠금(disabled), 끝나면 원래대로.
+if ($('#topRefreshBtn')) $('#topRefreshBtn').onclick = async () => {
+  const b = $('#topRefreshBtn');
+  if (b.disabled) return;
+  b.disabled = true; b.classList.add('loading');
+  try { await loadAll(); } finally { b.classList.remove('loading'); b.disabled = false; }
+};
+
 loadAll();
+// 주소 끝 #settings 로 들어오면 설정 화면을 바로 연다(웹 서브 탭에서는 설정을 뺐다 — 2026-12-12).
+openHashTab();
 // 다른 폰·인터넷 창의 변경을 새로고침 없이 따라온다(SSE + 5초 버전 체크).
 initRealtime();
 initLargeText();
