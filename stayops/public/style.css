@@ -448,7 +448,9 @@ h4{font-size:12px;font-weight:800}
   .legend{display:none}
   .subtabs{display:none}
   .view-pill{display:inline-flex}
-  #addOpenBtn{display:none}
+  #addOpenBtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;margin-left:auto;border-radius:50%;font-size:17px;font-weight:900;flex:none;line-height:1}
+  #addOpenBtn .btn-label{display:none}
+  .fab{display:none}
   .board-hint{display:none}
   .assign-row{display:none}
   .un-card{padding:7px 9px;align-self:flex-start}
@@ -464,9 +466,10 @@ h4{font-size:12px;font-weight:800}
   .ch-pend{position:absolute;top:-5px;right:-6px;min-width:14px;height:14px;font-size:8.5px}
   .ch-actions{margin-left:0}
   .mini{padding:5px 10px;font-size:11px}
-  .toolbar{gap:5px}
-  .select-pill{padding:3px 5px 3px 9px;font-size:10px}
-  .select-pill select{font-size:11px;max-width:92px}
+  .toolbar{gap:4px;flex-wrap:nowrap}
+  .select-pill{padding:2px 4px 2px 8px;font-size:9.5px;gap:3px}
+  .select-pill select{font-size:10.5px;max-width:78px}
+  .view-pill select{max-width:86px}
   .btn-gold{margin-left:0;padding:7px 11px;font-size:11.5px}
   .toolbar .btn-gold{margin-left:auto}
   .unassigned-list{
@@ -476,7 +479,6 @@ h4{font-size:12px;font-weight:800}
   .unassigned-list::-webkit-scrollbar{display:none}
   .un-card{flex:0 0 246px;scroll-snap-align:start}
   .summary-line{font-size:10px}
-  .fab{display:flex}
   .hint.inline{display:none}
   .tablewrap{margin:0 -12px}
   th,td{font-size:11px;padding:6px 8px}
