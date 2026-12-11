@@ -4,7 +4,7 @@
 //  [채널 색 6종] 여기어때 #E53935 · 야놀자(놀) #1E88E5 · 꿀스테이 #EAB308 · 네이버 #03C75A
 //                · 아고다 #7E57C2 · 현금/카드 #6B7280
 //    → 채널 칩 · 범례 · 호실 카드 배지 · 일정 배지 전체에 같은 색
-//  [호실 칸 배경 3종] 연장(노랑, 최우선) · 대실(연한 파랑, 기존 유지) · 연박 2박 이상(연한 연두 #DCFCE7 · 테두리 #86EFAC)
+//  [호실 칸 배경 3종] 연장(노랑, 최우선) · 대실(연한 파랑, 기존 유지) · 연박 2박 이상(안쪽 배경만 연한 연두 #DCFCE7, 테두리는 채널 색 유지)
 //  [주간 달력 밀도]
 //   1) 날짜 칸 폭 = 컨테이너의 1/7 → 390px(폴드 접힘)에서도 정확히 7일(일주일)이 한 화면에
 //   2) 펼침 상태는 구글 캘린더식 얇은 1줄 칩 최대 6개 + '··· (+N)' 요약 (전체는 [오늘 일정 보기])
@@ -87,21 +87,58 @@ test('주간 달력 칩도 같은 색을 쓴다 (칩 배경 = 채널 색 막대)
 });
 
 // ---- 호실 칸 배경 3종 --------------------------------------------------------
-test('호실 칸 배경: 연장 노랑(최우선) · 대실 연한 파랑(기존) · 연박 연한 연두(#DCFCE7/#86EFAC)', () => {
+test('호실 칸 배경: 연장 노랑(최우선) · 대실 연한 파랑(기존) · 연박은 안쪽만 연두(#DCFCE7)', () => {
   // 연장 — 기존 머스타드/연한 노랑 유지
   const ext = rule('#roomBoard .room-card.extended');
   assert.ok(ext, '연장 칸 규칙이 없음');
   assert.match(ext, /background:linear-gradient\(180deg,#F8DF86,#F4D56D/);
   // 대실 — 기존 연한 보라·파랑 유지
   assert.match(rule('.room-card.occupied.dayuse'), /background:linear-gradient\(180deg,#fafaff,#eff0ff\)/);
-  // 연박 — 연한 연두 + 연두 테두리
+  // 연박 — 안쪽 배경만 연한 연두
   const long = rule('#roomBoard .room-card.occupied.tone-long');
   assert.ok(long, '연박 칸(.tone-long) 규칙이 없음');
   assert.match(long, /#DCFCE7/i);
-  assert.match(long, /border-color:#86EFAC/i);
+  assert.match(long, /background:linear-gradient/i);
   // 우선순위: 연장 규칙이 연박 규칙보다 뒤에 있어 같은 특이도에서 이긴다
   assert.ok(css.indexOf('#roomBoard .room-card.extended{') > css.indexOf('#roomBoard .room-card.occupied.tone-long{'),
     '연장(extended) 규칙이 연박(tone-long)보다 뒤에 있어야 최우선으로 칠해진다');
+});
+
+test('연박(tone-long)이 테두리를 덮지 않는다 — 채널 색 border-color 유지 회귀', () => {
+  // 채널 색 테두리의 원본은 호실 카드 왼쪽 3px 막대(border-left: 3px solid var(--ch))
+  assert.match(rule('.room-card.occupied'), /border-left:3px solid var\(--ch/);
+  // 화면은 예약마다 --ch(채널 색)를 카드에 넣는다
+  const cell = app.slice(app.indexOf('function occupiedCellHtml'), app.indexOf('function renderBoard() {'));
+  assert.match(cell, /style="--ch:\$\{chColor\(b\.channel\)\}"/);
+
+  const long = rule('#roomBoard .room-card.occupied.tone-long');
+  // 1) border-color 단축 속성으로 네 변(왼쪽 채널 막대 포함)을 덮지 않는다
+  assert.doesNotMatch(long, /[^-]border-color\s*:/, `연박 규칙이 border-color 를 덮고 있음: ${long}`);
+  assert.doesNotMatch(long, /[^-]border\s*:/, `연박 규칙이 border 단축 속성을 덮고 있음: ${long}`);
+  // 2) 왼쪽 막대는 채널 색 그대로 — 연두 테두리로 바뀌면 채널 색(야놀자 파랑 등)이 사라진다
+  assert.match(long, /border-left-color:var\(--ch/);
+  assert.doesNotMatch(long, /#86EFAC/i, '연박 규칙에 예전 연두 테두리(#86EFAC)가 남아 있음');
+
+  // 3) style.css 어디에도 .tone-long 에 테두리 색을 칠하는 규칙이 없다 (앞으로 생겨도 잡아낸다)
+  const rules = css.match(/[^{}]+\{[^{}]*\}/g) || [];
+  const longRules = rules.filter(r => r.slice(0, r.indexOf('{')).includes('tone-long'));
+  assert.ok(longRules.length > 0, '.tone-long 규칙을 하나도 찾지 못함');
+  for (const r of longRules) {
+    const body = r.slice(r.indexOf('{') + 1);
+    assert.doesNotMatch(body, /[^-]border-color\s*:/, `tone-long 규칙이 테두리 색을 덮음: ${r}`);
+    assert.doesNotMatch(body, /[^-]border\s*:/, `tone-long 규칙이 border 단축을 덮음: ${r}`);
+    assert.doesNotMatch(body, /#86EFAC/i, `tone-long 규칙에 연두 테두리: ${r}`);
+  }
+  // 4) 연장(노랑)은 종전대로 최우선 — 네 변을 노랗게 칠하고 연박 규칙보다 뒤에 있다
+  const ext = rule('#roomBoard .room-card.extended');
+  assert.match(ext, /border-color:#E9BE42/);
+  assert.ok(css.indexOf('#roomBoard .room-card.extended{') > css.indexOf('#roomBoard .room-card.occupied.tone-long{'),
+    '연장이 연박보다 뒤에 있어야 노란 테두리가 이긴다');
+
+  // 5) 채널 색 6종이 모두 테두리 색으로 쓰이는 경로가 살아 있다 (칩 색 = --ch = 왼쪽 막대)
+  for (const color of Object.values(FINAL)) {
+    assert.ok(app.includes(color), `app.js 채널 색 표에 ${color} 가 없음`);
+  }
 });
 
 test('칸 색은 room-card.js cellTone 한 곳에서 정하고 화면은 클래스만 붙인다', () => {

@@ -306,8 +306,12 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .room-card.occupied.dayuse{background:linear-gradient(180deg,#fafaff,#eff0ff);border-color:var(--purple-line);border-left-color:var(--ch,#5b5bd6)}
 /* 칸 배경 색 최종 규칙 (태경님 2026-12-12) — 연장(노랑) 최우선 > 대실(연한 파랑) > 연박 2박 이상(연한 연두) > 1박(기본 흰·크림)
    연장은 #roomBoard .room-card.extended(머스타드)가, 대실은 위 .dayuse가 맡고,
-   여기는 그 둘이 아닌 연박 칸만 칠한다. 색은 room-card.js cellTone 이 정한다. */
-#roomBoard .room-card.occupied.tone-long{background:linear-gradient(180deg,#F6FDF9,#DCFCE7);border-color:#86EFAC}
+   여기는 그 둘이 아닌 연박 칸만 칠한다. 색은 room-card.js cellTone 이 정한다.
+   ★ 연박은 '안쪽 배경'만 연두 — 테두리는 건드리지 않는다.
+     border-color 단축 속성으로 칠하면 왼쪽 채널 색 막대(border-left 의 var(--ch))까지
+     연두로 덮여 야놀자 파랑·여기어때 빨강 같은 채널 색이 사라진다(태경님 2026-12-12 지적).
+     그래서 border-color 는 두지 않고, 왼쪽 막대만 채널 색임을 여기서 한 번 더 못 박는다. */
+#roomBoard .room-card.occupied.tone-long{background:linear-gradient(180deg,#F6FDF9,#DCFCE7);border-left-color:var(--ch,#607d8b)}
 #roomBoard .room-card.occupied.tone-long .rc-type.t-dlx{background:rgba(255,255,255,.85)}
 #roomBoard .room-card.occupied.tone-long .rc-amt{background:rgba(255,255,255,.75)}
 .room-card.occupied.move{background:linear-gradient(180deg,#fffaf3,#fff2e2);border-color:var(--orange-line);border-left-color:var(--orange)}
