@@ -5,7 +5,7 @@
 //  - 그 예약의 호실을 비워(roomId=null, assignment='unassigned') 미배정으로 되돌리고
 //  - 걸려 있던 연장 상태도 함께 정리하고
 //  - 캘린더 제목에서 앞 호실 번호를 떼어("306디럭스-황선민(때)도" → "디럭스-황선민(때)도")
-//    구글 캘린더에도 반영(1분 지연 큐)하며
+//    구글 캘린더에도 즉시 반영하며(1분 지연 없음 — 2026-12-12)
 //  - 실행취소(Undo)로 호실·제목·연장이 그대로 돌아온다.
 //
 // 실제 구글 캘린더는 건드리지 않는다(웹훅 없이 큐 상태만 확인).
@@ -31,7 +31,8 @@ async function waitUp() {
 }
 function startServer() {
   proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), STATE_FILE, STAYOPS_CAL_DELAY_MS: '60000' },
+    // 지연을 주지 않는다 — 운영 기본(즉시) 그대로. 웹훅이 없으니 큐에 pending으로 남는다.
+    env: { ...process.env, PORT: String(PORT), STATE_FILE },
     stdio: 'pipe',
   });
   return waitUp();
@@ -86,13 +87,14 @@ test('입실 취소: 호실을 비우고, 연장을 정리하고, 캘린더 제�
   // ③ 캘린더 제목: 앞 호실 번호만 떼고 나머지는 그대로
   assert.equal(body.calendarTitle, '디럭스-황선민(현)도');
   assert.equal(saved.calendarTitle, '디럭스-황선민(현)도');
-  // ④ 1분 지연 큐로 제목 쓰기(그 사이 실행취소하면 취소된다)
-  assert.equal(body.calendarUpdate.status, 'delayed');
+  // ④ 즉시 제목 쓰기를 시도한다 — 이 테스트는 캘린더 웹훅 없이 돌기 때문에 pending(30분 백업 대기)
+  assert.equal(body.calendarUpdate.status, 'pending');
+  assert.match(body.calendarUpdate.note, /30분 백업/);
   const w = await writeById(body.calendarUpdate.writeId);
   assert.equal(w.oldSummary, '306디럭스-황선민(현)도');
   assert.equal(w.newSummary, '디럭스-황선민(현)도');
   assert.equal(w.reason, 'unassign-room');
-  assert.equal(w.status, 'delayed');
+  assert.equal(w.status, 'pending');
   // ⑤ 실행취소 스택에 쌓인다
   assert.match(body.undo.summary, /입실 취소/);
 });

@@ -1,12 +1,11 @@
-// 실행취소(Undo) + 구글 캘린더 1분 지연 반영 테스트. Run: npm test
+// 실행취소(Undo) + 구글 캘린더 즉시 반영 테스트. Run: npm test
 //
-// 태경님 요청(2026-12-11):
+// 태경님 확정(2026-12-12):
 //  - 방 배정·이동·맞바꾸기·연쇄이동은 ▶ 실행취소로 즉시 원상 복구
-//  - 캘린더 반영은 1분 뒤. 그 전에 실행취소하면 대기 쓰기는 cancelled(구글에 안 감)
-//  - 이미 1분이 지나 반영된 뒤 실행취소하면 되돌림 쓰기를 다시 1분 지연 큐에 넣는다
+//  - 캘린더 반영도 즉시(1분 지연 없음) — 요청 안에서 바로 나간다
+//  - 이미 반영된 변경의 실행취소는 되돌림 쓰기를 그 자리에서 즉시 다시 보낸다
 //
 // 실제 구글 캘린더는 절대 건드리지 않는다 — 웹훅은 로컬 목 서버로만 보낸다.
-// 지연 시간은 STAYOPS_CAL_DELAY_MS로 짧게(300ms) 줄여 검증한다(운영 기본 60초).
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -20,7 +19,6 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const MOCK_PORT = 3478;
 const WEBHOOK_URL = `http://127.0.0.1:${MOCK_PORT}/hook`;
 const SECRET = 'undo-test-secret';
-const DELAY_MS = 1200;
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stayops-undo-test-'));
 const STATE_FILE = path.join(tmpDir, 'state.json');
 let proc;
@@ -36,14 +34,14 @@ async function startMock() {
       try { body = JSON.parse(raw); } catch (_) { body = {}; }
       received.push(body);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ ok: true, eventId: body.eventId, title: body.newSummary }));
+      res.end(JSON.stringify({ ok: true, eventId: body.eventId || 'evt-undo-new', title: body.newSummary || body.summary || null }));
     });
   });
   await new Promise(r => mockServer.listen(MOCK_PORT, '127.0.0.1', r));
 }
 async function waitUp() {
   for (let i = 0; i < 60; i++) {
-    try { const r = await fetch(BASE + '/api/status'); if (r.ok) return; } catch (_) {}
+    try { const r = await fetch(BASE + '/api/status'); if (r.ok) return; } catch (_) { /* 아직 */ }
     await new Promise(r => setTimeout(r, 150));
   }
   throw new Error('server did not start');
@@ -53,7 +51,6 @@ function startServer() {
     env: {
       ...process.env, PORT: String(PORT), STATE_FILE,
       STAYOPS_CAL_WEBHOOK_URL: WEBHOOK_URL, STAYOPS_CAL_WEBHOOK_SECRET: SECRET,
-      STAYOPS_CAL_DELAY_MS: String(DELAY_MS), STAYOPS_CAL_FLUSH_TICK_MS: '40',
     },
     stdio: 'pipe',
   });
@@ -66,15 +63,6 @@ async function api(p, opts) {
 }
 const json = (o) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-async function waitFor(fn, ms = 4000, step = 50) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    const v = await fn();
-    if (v) return v;
-    await sleep(step);
-  }
-  return null;
-}
 const bookingById = async (id) => (await api('/api/bookings')).body.find(b => b.id === id);
 const writeById = async (id) => (await api('/api/calendar/writes?limit=100')).body.writes.find(w => w.id === id);
 
@@ -91,7 +79,7 @@ async function createBooking(o) {
   return body;
 }
 
-test('배정 직후에는 캘린더로 보내지 않고 1분 지연 큐에 둔다', async () => {
+test('배정은 응답 전에 이미 캘린더에 반영된다 (1분 대기 없음)', async () => {
   received.length = 0;
   const b = await createBooking({
     roomId: 'R501', typeId: 'DLX', channel: 'yeogi', guestName: '지연손님',
@@ -100,27 +88,19 @@ test('배정 직후에는 캘린더로 보내지 않고 1분 지연 큐에 둔�
   });
   const { status, body } = await api(`/api/bookings/${b.id}/assign-room`, json({ roomId: 'R502' }));
   assert.equal(status, 200, JSON.stringify(body));
-  assert.equal(body.calendarUpdate.status, 'delayed');
-  assert.equal(body.calendarUpdate.delaySec, Math.round(DELAY_MS / 1000));
-  assert.ok(body.calendarUpdate.scheduledAt, 'scheduledAt이 있어야 한다');
-  const w = await writeById(body.calendarUpdate.writeId);
-  assert.equal(w.status, 'delayed');
-  assert.equal(w.oldSummary, '501디럭스-지연손님(때)도');
-  assert.equal(w.newSummary, '502디럭스-지연손님(때)도');
-  // 아직 지연 시간 전 → 웹훅 호출 없음
-  assert.equal(received.filter(x => x.eventId === 'ev_delay_1').length, 0);
-  // 지연 시간이 지나면 자동으로 나간다
-  const sent = await waitFor(() => received.find(x => x.eventId === 'ev_delay_1'));
-  assert.ok(sent, '지연 뒤 웹훅이 나가야 한다');
+  assert.equal(body.calendarUpdate.status, 'sent');
+  assert.equal(body.calendarUpdate.delaySec, 0);
+  assert.ok(body.calendarUpdate.sentAt, '반영 시각이 남아야 한다');
+  // 응답이 온 시점에 이미 웹훅이 나가 있다
+  const sent = received.find(x => x.eventId === 'ev_delay_1');
+  assert.ok(sent, '즉시 반영돼야 한다');
   assert.equal(sent.newSummary, '502디럭스-지연손님(때)도');
-  const done = await waitFor(async () => {
-    const x = await writeById(body.calendarUpdate.writeId);
-    return x && x.status === 'done' ? x : null;
-  });
-  assert.ok(done, '웹훅 성공이면 done');
+  const w = await writeById(body.calendarUpdate.writeId);
+  assert.equal(w.status, 'done');
+  assert.equal(w.delayMs, 0);
 });
 
-test('1분 안에 실행취소 → 호실 원복 + 대기 쓰기 취소(구글에는 아예 안 감)', async () => {
+test('실행취소 → 호실 원복 + 이미 반영된 변경은 되돌림을 즉시 보낸다', async () => {
   received.length = 0;
   const b = await createBooking({
     roomId: 'R503', typeId: 'DLX', channel: 'agoda', guestName: '취소손님',
@@ -128,7 +108,7 @@ test('1분 안에 실행취소 → 호실 원복 + 대기 쓰기 취소(구글�
     calendarEventId: 'ev_undo_1', calendarTitle: '503디럭스-취소손님(아)도',
   });
   const assigned = await api(`/api/bookings/${b.id}/assign-room`, json({ roomId: 'R505' }));
-  assert.equal(assigned.body.calendarUpdate.status, 'delayed');
+  assert.equal(assigned.body.calendarUpdate.status, 'sent');
   assert.equal((await bookingById(b.id)).roomId, 'R505');
 
   const st = await api('/api/bookings/undo');
@@ -137,77 +117,54 @@ test('1분 안에 실행취소 → 호실 원복 + 대기 쓰기 취소(구글�
 
   const undo = await api('/api/bookings/undo', json({}));
   assert.equal(undo.status, 200, JSON.stringify(undo.body));
-  assert.equal(undo.body.calendar.cancelled.length, 1);
+  assert.equal(undo.body.calendar.cancelled.length, 0, '이미 반영됐으므로 취소할 대기 쓰기는 없다');
+  assert.equal(undo.body.calendar.reverts.length, 1);
+  assert.equal(undo.body.calendar.sentReverts, 1, '되돌림이 즉시 전송돼야 한다');
+  assert.match(undo.body.calendar.note, /즉시 원래대로 되돌렸습니다/);
   assert.equal(undo.body.remaining, st.body.count - 1);
   // 호실·제목이 배정 전으로 돌아간다
   const back = await bookingById(b.id);
   assert.equal(back.roomId, 'R503');
   assert.equal(back.calendarTitle, '503디럭스-취소손님(아)도');
+  // 되돌림 요청이 실제로 나갔다(같은 eventId, 옛 제목)
+  const revert = received.find(x => x.eventId === 'ev_undo_1' && x.newSummary === '503디럭스-취소손님(아)도');
+  assert.ok(revert, '되돌림 웹훅이 나가야 한다');
+  await sleep(200);
   const w = await writeById(assigned.body.calendarUpdate.writeId);
-  assert.equal(w.status, 'cancelled');
-  // 지연 시간이 지나도 구글(목 웹훅)에는 가지 않는다
-  await sleep(DELAY_MS + 250);
-  assert.equal(received.filter(x => x.eventId === 'ev_undo_1').length, 0, '취소된 쓰기는 전송되지 않아야 한다');
+  assert.equal(w.status, 'done', '처음 배정 쓰기는 그대로 done(반영됨)');
 });
 
-test('이미 반영된 뒤 실행취소 → 되돌림 쓰기를 다시 1분 지연 큐에 넣는다', async () => {
-  received.length = 0;
-  const b = await createBooking({
-    roomId: 'R506', typeId: 'DLX', channel: 'naver', guestName: '원복손님',
-    checkIn: '2027-04-05', checkOut: '2027-04-06',
-    calendarEventId: 'ev_undo_2', calendarTitle: '506디럭스-원복손님(네)도',
-  });
-  const assigned = await api(`/api/bookings/${b.id}/assign-room`, json({ roomId: 'R507' }));
-  const wid = assigned.body.calendarUpdate.writeId;
-  // 먼저 실제 반영(done)될 때까지 기다린다
-  const done = await waitFor(async () => {
-    const x = await writeById(wid);
-    return x && x.status === 'done' ? x : null;
-  });
-  assert.ok(done, '먼저 구글에 반영되어야 한다');
-  assert.equal(received.filter(x => x.eventId === 'ev_undo_2').length, 1);
-
-  const undo = await api('/api/bookings/undo', json({}));
-  assert.equal(undo.status, 200, JSON.stringify(undo.body));
-  assert.equal(undo.body.calendar.cancelled.length, 0);
-  assert.equal(undo.body.calendar.reverts.length, 1, '원복 쓰기가 큐에 들어가야 한다');
-  assert.match(undo.body.calendar.note, /되돌립니다/);
-  const back = await bookingById(b.id);
-  assert.equal(back.roomId, 'R506');
-  // 원복 쓰기도 1분 지연 → 시간이 지나면 옛 제목으로 되돌린다
-  const revert = await waitFor(() => received.filter(x => x.eventId === 'ev_undo_2' && x.newSummary === '506디럭스-원복손님(네)도')[0]);
-  assert.ok(revert, '원복 웹훅이 나가야 한다');
-});
-
-test('맞바꾸기 실행취소는 두 방을 함께 되돌리고 대기 쓰기 2건을 취소한다', async () => {
+test('맞바꾸기 실행취소는 두 방을 함께 되돌리고 두 건 모두 즉시 원복한다', async () => {
   received.length = 0;
   const a = await createBooking({
-    roomId: 'R301', typeId: 'DLX', channel: 'manual', guestName: '갑',
+    roomId: 'R301', typeId: 'DLX', channel: 'cash', guestName: '갑',
     checkIn: '2027-04-07', checkOut: '2027-04-08', calendarEventId: 'ev_swap_u_a', calendarTitle: '301디럭스-갑(현)',
   });
   const b = await createBooking({
-    roomId: 'R302', typeId: 'DLX', channel: 'manual', guestName: '을',
-    checkIn: '2027-04-07', checkOut: '2027-04-08', calendarEventId: 'ev_swap_u_b', calendarTitle: '302디럭스-을(현)',
+    roomId: 'R302', typeId: 'DLX', channel: 'card', guestName: '을',
+    checkIn: '2027-04-07', checkOut: '2027-04-08', calendarEventId: 'ev_swap_u_b', calendarTitle: '302디럭스-을(카)',
   });
   const sw = await api('/api/bookings/swap-rooms', json({ bookingIdA: a.id, bookingIdB: b.id }));
   assert.equal(sw.status, 200, JSON.stringify(sw.body));
-  assert.equal(sw.body.calendarWrites.every(w => w.status === 'delayed'), true);
+  assert.equal(sw.body.calendarWrites.every(w => w.calendarStatus === 'sent'), true);
 
+  received.length = 0;
   const undo = await api('/api/bookings/undo', json({}));
   assert.equal(undo.status, 200, JSON.stringify(undo.body));
-  assert.equal(undo.body.calendar.cancelled.length, 2);
+  assert.equal(undo.body.calendar.cancelled.length, 0);
+  assert.equal(undo.body.calendar.reverts.length, 2);
   assert.equal((await bookingById(a.id)).roomId, 'R301');
   assert.equal((await bookingById(b.id)).roomId, 'R302');
   assert.equal((await bookingById(a.id)).calendarTitle, '301디럭스-갑(현)');
-  await sleep(DELAY_MS + 200);
-  assert.equal(received.filter(x => x.eventId === 'ev_swap_u_a' || x.eventId === 'ev_swap_u_b').length, 0);
+  const ids = received.map(x => x.eventId);
+  assert.ok(ids.includes('ev_swap_u_a') && ids.includes('ev_swap_u_b'), ids.join(','));
 });
 
 test('연쇄이동(연박 배정)도 한 번에 되돌린다', async () => {
   received.length = 0;
   // 2027-05-01~02 1박 손님이 302호에 있고, 그 방에 2박 연박을 넣으면 1박 손님이 501~508로 밀린다.
   const one = await createBooking({
-    roomId: 'R302', typeId: 'DLX', channel: 'manual', guestName: '일박손님',
+    roomId: 'R302', typeId: 'DLX', channel: 'cash', guestName: '일박손님',
     checkIn: '2027-05-01', checkOut: '2027-05-02',
   });
   // 호실이 없는 캘린더 제목 → 미배정 예약으로 들어온다(실제 흐름과 같게)
@@ -248,9 +205,10 @@ test('되돌릴 내역이 없으면 409 (스택을 다 비운 뒤)', async () =>
   }
 });
 
-test('status: 캘린더 지연 건수와 실행취소 건수를 알려 준다', async () => {
+test('status: 캘린더는 즉시 모드(0초)·실행취소 건수를 알려 준다', async () => {
   const st = await api('/api/status');
   assert.equal(typeof st.body.calendarWritesDelayed, 'number');
   assert.equal(typeof st.body.undoCount, 'number');
-  assert.equal(st.body.calendarDelaySec, Math.round(DELAY_MS / 1000));
+  assert.equal(st.body.calendarDelaySec, 0);
+  assert.equal(st.body.calendarMode, 'instant');
 });
