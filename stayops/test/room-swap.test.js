@@ -61,13 +61,14 @@ test('swap-rooms: 두 예약의 호실이 서로 바뀌고 제목·쓰기 큐 2�
   assert.equal(byId[b.id].roomId, 'R301');
   assert.equal(byId[a.id].calendarTitle, '302디럭스-갑손님(때)');
   assert.equal(byId[b.id].calendarTitle, '301디럭스-을손님(아)');
-  // 두 건 모두 캘린더 제목 쓰기 큐에 1분 지연(delayed)으로 들어간다 (2026-12-11 요청)
+  // 두 건 모두 캘린더 쓰기 큐에 들어가고 **즉시** 처리된다(1분 대기 없음 — 2026-12-12).
+  // 이 예약들은 연결된 캘린더 일정(eventId)이 없어 로컬 제목만 바뀐다(local).
   assert.equal(body.calendarWrites.length, 2);
-  assert.ok(body.calendarWrites.every(w => w.status === 'delayed' && w.scheduledAt));
+  assert.ok(body.calendarWrites.every(w => w.calendarStatus === 'local' && w.scheduledAt));
   const queued = (await api('/api/calendar/writes?limit=50')).body.writes
     .filter(w => body.calendarWrites.some(x => x.id === w.id));
   assert.equal(queued.length, 2);
-  assert.ok(queued.every(w => w.status === 'delayed' && w.reason === 'swap-rooms'));
+  assert.ok(queued.every(w => w.status === 'done' && w.reason === 'swap-rooms'));
 
   // 저장된 상태 확인 (요금·상품 타입은 그대로)
   const list = await api('/api/bookings?from=2026-12-20&to=2026-12-21');

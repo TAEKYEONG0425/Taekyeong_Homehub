@@ -32,7 +32,7 @@ node server.js
 
 ## 화면
 
-1. **예약관리** — 통합 달력(채널 5곳 + Google Calendar + 직접 예약, 일간/주간/월간,
+1. **예약관리** — 통합 달력(채널 5곳 + Google Calendar + 현금·카드 예약, 일간/주간/월간,
    예약 추가/취소, 오버부킹 배지·미배정 표시, 화면 맨 아래 접이식 **[오늘 일정 보기 · N건]** 바),
    가격 엔진(규칙 목록/토글/추가, 시뮬레이션 dry-run),
    경쟁가 대시보드(반경 기본 3km, 내 가격과 차이, 추천가, 막대 차트).
@@ -112,8 +112,10 @@ node scripts/push-calendar.js --file events.json --window 2026-12-01,2027-02-01 
 미배정: 미니-윤승주(때)차 / 디럭스-정효진(때)도
 ```
 
-- 채널 코드: `(때)`여기어때, `(야)`놀, `(아)`아고다, `(꿀)`꿀스테이, `(네)`네이버.
+- 채널 코드: `(때)`여기어때, `(야)`놀, `(아)`아고다, `(꿀)`꿀스테이, `(네)`네이버, `(현)`현금, `(카)`카드.
   `(도)`도보, `(차)`차량. `15-20`은 대실 시간대(15시–20시).
+- **채널 표기가 없는 현장·전화 예약**은 제목/이름에 `카드`가 있으면 **카드(card)**, 그 외는 **현금(cash)**으로 읽는다
+  (`303디럭스-카드5만` → 카드). 옛 `직접/전화`(manual) 채널은 없어졌고, 저장된 manual/direct 예약도 불러올 때 자동으로 카드/현금으로 바뀐다(`lib/store.js`).
 - `301,302,303,305,306,307,308,309 / 501,502,503,505,506,507,508,509`로 시작하는 이벤트만 객실 예약으로 가져오고 (304호·504호는 없는 호실이라 제외),
   그 외(노르·해밀·개인 일정 등)는 제외한다. 같은 이벤트를 두 번 가져오면 건너뛴다.
 - 같은 날짜·같은 호실에 숙박이 2건 이상 겹치면 저장하고 `overbooked: true`로 표시한다
@@ -124,22 +126,30 @@ node scripts/push-calendar.js --file events.json --window 2026-12-01,2027-02-01 
   처럼 손님이 덧붙인 뒷부분은 한 글자도 건드리지 않는다 (`lib/calendar.js` `titleForRoom`).
   제목 전체를 파싱값으로 재조립하면 뒷부분이 변형되므로(실제 사고: `...미리주(현)차`) 쓰지 않는다.
 
-### 캘린더 제목 쓰기 — 1분 지연(Apps Script) + 30분 백업 + 실행취소
+### 캘린더 반영 — 즉시(Apps Script) + 30분 백업 + 실행취소
 
-호실 배정·이동·맞바꾸기로 제목이 바뀌면 `calendarWrites` 큐에 **`status: 'delayed'` + `scheduledAt`(기본 1분 뒤)** 로 넣는다.
-바로 쏘지 않는 이유는 태경님 요청대로 **1분 안에 `실행취소`를 누르면 구글 캘린더에는 아예 보내지 않기** 위해서다.
-`STAYOPS_CAL_DELAY_MS`(기본 `60000`, `0`이면 즉시)로 지연 시간을 바꾼다.
+태경님 확정(2026-12-12): **1분 지연은 없앴다.** 예약 추가·방 배정·방 이동·맞바꾸기·입실 취소·연장·실행취소가
+**모두 즉시** 구글 캘린더에 반영된다(`CAL_DELAY_MS = 0`). 요청을 처리하는 자리에서 바로 `lib/calwebhook.js`로
+사장님 계정의 Google Apps Script 웹앱에 보내고, 응답의 `calendarUpdate.status`로 실제 결과를 알려 준다.
 
-1. **지연 반영** — 서버가 1초(`STAYOPS_CAL_FLUSH_TICK_MS`)마다 due가 된 쓰기를 골라 `lib/calwebhook.js`로
-   사장님 계정의 Google Apps Script 웹앱에 `{ secret, eventId, newSummary }`를 POST한다
+| status | 뜻 |
+| --- | --- |
+| `sent` | 구글 캘린더에 즉시 반영됨 (`sentAt`·`eventId`) |
+| `local` | 연결된 캘린더 일정이 없어 로컬 제목만 바뀜 |
+| `pending` | 웹훅이 없거나 실패 — 30분 백업이 마무리 (`lastError`) |
+| `none` | 바뀐 것이 없음 |
+
+1. **실시간 반영** — Apps Script 웹앱에 `{ secret, eventId, newSummary }`를 POST
    (Apps Script는 302로 응답하므로 `redirect: 'follow'`). `{ ok: true }`면 `done`, `resultNote: 'apps-script-realtime'`.
-   실패·시간초과는 `status: 'pending'`으로 남겨 30분 백업이 처리한다. `eventId` 없는 수기 예약은 1분 뒤 로컬 완료 처리.
 2. **백업(30분)** — 워크스페이스 `scripts/stayops/flush-calendar-writes.py`가 pending을 읽어
    `gog calendar update <calendarId> <eventId> --summary '<새 제목>'`로 고친다.
 3. **실행취소** — `POST /api/bookings/undo`가 직전 배정/이동/맞바꾸기/연쇄이동을 즉시 원상 복구한다(`undoHistory`, 최근 20건).
-   - 아직 delayed/pending이면 `cancelled` — 구글에는 요청이 가지 않는다.
-   - 이미 반영(done)됐으면 **되돌림 쓰기를 다시 1분 지연 큐**에 넣어 원래 제목으로 되돌린다.
-   - 본보기: `GET /api/bookings/undo` → `count`/`last`/`calendarDelayed`. `/api/status`에도 `undoCount`·`calendarWritesDelayed`·`calendarDelaySec`.
+   - 이미 반영(done)됐으면 **되돌림 쓰기를 바로 넣고 그 자리에서 즉시 보낸다** — 다시 기다리지 않는다.
+   - 응답의 `calendar.note`가 "이미 반영된 N건을 즉시 원래대로 되돌렸습니다"로 나온다.
+   - 보기: `GET /api/bookings/undo` → `count`/`last`/`calendarDelayed`. `/api/status`에도 `undoCount`·`calendarDelaySec`(0)·`calendarMode`(`instant`).
+
+`STAYOPS_CAL_DELAY_MS`는 **테스트 전용** 스위치다(운영 기본 `0` = 즉시, 값을 주면 그만큼 미룬다).
+즉시 큐를 훑는 타이머(`STAYOPS_CAL_FLUSH_TICK_MS`)는 실패한 pending 재시도용으로 남아 있다.
 
 웹훅 설정(위가 우선, 파일은 `chmod 600` · git 커밋 금지):
 
@@ -150,14 +160,29 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 ~/.config/stayops-cal.json                             { "url": "...", "secret": "..." }
 ```
 
-- 설정이 없으면 실시간 단계를 건너뛰고 예전처럼 30분 백업만 돈다. `STAYOPS_CAL_WEBHOOK_DISABLED=1`이면 끈다.
-- 화면이 캘린더 응답을 기다리지 않도록 응답 대기 예산을 둔다: `STAYOPS_CAL_WEBHOOK_BUDGET_MS` (기본 `1200`,
-  `0`이면 끝까지 기다림). 예산을 넘으면 `calendarUpdate.status: 'pending'`(반영 중)으로 바로 응답하고,
-  실제 반영은 백그라운드에서 이어져 끝나면 `done`으로 저장된다. 실패하면 `pending` + `lastError`로 남아 30분 백업이 처리한다.
-- `GET /api/status`의 `calendarWebhook`에 `enabled`·`source`·`host`만 노출한다(secret은 절대 응답·로그에 나가지 않는다).
-- Apps Script는 `doPost(e)` → secret 확인 → `CalendarApp.getCalendarById(해밀스테이 캘린더)` →
-  `getEventById(id)` → `setTitle(newSummary)` → `{ ok: true }` / `{ ok: false, error: 'event_not_found' }`.
+- 설정이 없으면 실시간 단계를 건너뛰고 30분 백업만 돈다. `STAYOPS_CAL_WEBHOOK_DISABLED=1`이면 끈다.
+- Apps Script 구현본은 저장소 `apps-script/Code.gs`에 있다(제목 수정·연장 일정 upsert/delete·**새 일정 create**).
+  사장님 계정의 Apps Script 프로젝트에 붙여 넣고 웹앱으로 배포한 뒤, 그 URL/secret을 위 설정에 넣으면 된다.
   동작 확인은 실제 예약을 건드리지 않는 `python3 scripts/stayops/probe-webhook.py`(존재하지 않는 `test_nonexistent`).
+
+### `+ 예약 추가` → 구글 캘린더에 새 일정 (태경님 2026-12-12)
+
+화면의 `+ 예약 추가`(`POST /api/bookings`)는 예약을 저장하는 그 자리에서 해밀스테이 캘린더에
+**종일 일정을 바로 만들고**, 돌려받은 `eventId`를 예약의 `calendarEventId`에 저장한다.
+그래서 이후 방 배정·이동·연장·입실 취소도 같은 일정을 고친다(새 일정을 또 만들지 않는다).
+
+| 항목 | 값 |
+| --- | --- |
+| 제목 | 제목 포맷 그대로 — 호실이 있으면 `305디럭스-김수기(현)`, 미배정이면 `디럭스-김손님(카)` |
+| 날짜 | 체크인 ~ 체크아웃 종일 일정(대실은 체크인 하루) |
+| 표식 | 설명(description)에 `[STAYOPS_BOOKING:<예약ID>]` |
+| 응답 | `calendarCreate: { status: 'sent', eventId, title, date, endDate, allDay: true, note }` |
+
+- Apps Script 계약: `{ secret, action:'create', summary, date, endDate, allDay: true, description }` → `{ ok:true, eventId, title, created:true }`.
+  (eventId를 안 돌려주는 옛 스크립트면 성공으로 치지 않고 `pending`으로 남긴다 — 지어내지 않는다.)
+- 웹훅이 없거나 실패하면 `calendarCreate.status: 'pending'`으로 남고, 30분 백업이 같은 표식으로 일정을 만든다.
+- 아직 만들어지지 않은 예약의 제목이 바뀌면(방 배정 등) 대기 중인 create 쓰기의 제목도 같이 고쳐 둔다 —
+  백업이 옛 호실 제목으로 일정을 만드는 일을 막는다.
 
 ### 호실 연장 → 구글 캘린더 '노란색' 일정 (태경님 요구, 2026-12-11)
 
@@ -171,7 +196,7 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 | 날짜 | 그 예약의 체크아웃 날 종일 일정(대실은 체크인 날). `{date:'YYYY-MM-DD'}`를 보내면 그 날로 적는다 |
 | 표식 | 설명(description)에 `[STAYOPS_EXT:<예약ID>]` — Apps Script·백업이 같은 일정을 찾아 고치거나 지우는 열쇠 |
 
-동작 규칙(예약 제목 쓰기와 같은 1분 지연 큐를 쓴다):
+동작 규칙(예약 제목 쓰기와 같은 **즉시** 큐를 쓴다):
 
 - 큐 항목은 `kind: 'extension'`, `action: 'upsert' | 'delete'`, `colorId: '5'`, `date`, `summary`, `marker`를 가진다.
 - **결제필요 → 결제완료**나 기간 변경은 같은 노란 일정을 **고쳐 쓴다**(`eventId` 재사용). 처음 만들 때는 `eventId`가 없고,
@@ -182,7 +207,7 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 - **호실 이동** — 연장이 걸린 예약의 호실을 배정·이동·맞바꾸면 연장 일정 제목도 새 호실로 다시 쓴다
   (`301호 연장 …` → `507호 연장 …`).
 - 같은 예약의 연장을 다시 저장하면 아직 안 나간 이전 연장 쓰기는 `superseded`로 닫힌다.
-- 응답의 `calendar`에 `title`·`date`·`colorId`·`color: '노란색'`·`queued`·`scheduledAt`·`delaySec`·`note`가 들어간다.
+- 응답의 `calendar`에 `title`·`date`·`colorId`·`color: '노란색'`·`status`(`sent`/`pending`)·`scheduledAt`·`delaySec`·`note`가 들어간다.
 - Apps Script `doPost` 계약: `{ secret, action:'upsertExtension', eventId?, key:<예약ID>, date, summary, colorId:'5' }` → `{ ok:true, eventId, title, created }`,
   `{ secret, action:'deleteExtension', eventId?, key }` → `{ ok:true, deleted:true }`. `action`이 없으면 예전처럼
   `{ eventId, newSummary }` 제목 수정이다(예약 본체 일정은 색을 건드리지 않는다).
@@ -204,7 +229,7 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
    새 예약 생성 / 바뀐 예약 갱신 / 사라진 예약 취소를 한다. 캘린더에 없는 게 아니라
    "이번 목록에 없다"는 것만으로 취소하므로 구간(window) 밖 예약은 건드리지 않는다.
    `mode: 'changes'` 로 보내면 목록에 없는 예약을 취소하지 않는다.
-3. **호실 보호** — 1분 지연 큐에서 아직 구글에 반영되지 않은(`delayed`/`pending`/`sending`)
+3. **호실 보호** — 캘린더 쓰기가 아직 구글에 반영되지 않았거나(`delayed`/`pending`/`sending`)
    또는 방금 반영된(기본 10분, `STAYOPS_CAL_ROOM_GUARD_MS`) 예약은 **호실만 덮어쓰지 않는다**.
    드래그로 옮긴 방이 구버전 캘린더 제목 때문에 되돌아가는 일을 막는다. 응답의 `roomProtected`에 남는다.
 
@@ -298,6 +323,43 @@ GET  /api/calendar/webhook-sync/status   (브리지 토큰) — 마지막 수신
 - 월 바(파란 바) 오른쪽에 **주간 범위**(`2026년 12월 (12.08 ~ 12.14)`)를 보여 준다.
   범위는 가운데 놓인 날짜 기준 7일이고, 스크롤하는 동안 하루씩 실시간으로 따라 움직인다.
 - 보조 문구(`좌우로 끝없이 넘기기`)와 `기준일 …` 요약 줄은 없앴다 — 핵심 정보만 남긴다.
+
+## 최종 색상 규칙 · 주간 달력 밀도 (태경님 확정, 2026-12-12)
+
+### 채널 색 6종
+
+채널 칩 · 범례 · 호실 카드 배지 · 일간 일정/미배정 배지 · 주간 달력 칩 색막대가 모두 같은 색을 쓴다
+(`server.js` `CONFIG.channels` → 범례·칩, `public/style.css` → 배지, `public/app.js` `CH_BRAND` → 유입 칩).
+
+| 채널 | id | 색 |
+| --- | --- | --- |
+| 여기어때 | `yeogi` | **#E53935** (빨강) |
+| 야놀자(놀) | `nol` | **#1E88E5** (파랑) |
+| 꿀스테이 | `kkulstay` | **#EAB308** (노랑 · 글자는 진한 갈색) |
+| 네이버 | `naver` | **#03C75A** (초록) |
+| 아고다 | `agoda` | **#7E57C2** (보라) |
+| 현금 / 카드 | `cash` / `card` | **#6B7280** (회색 · 글자로 구분) |
+
+옛 채널 `직접/전화`(manual)는 없어졌다 — 파서·저장·화면 어디에도 나오지 않는다.
+
+### 호실 칸 배경 3종
+
+| 칸 | 배경 | 규칙 |
+| --- | --- | --- |
+| **연장** | 노랑(머스타드, 기존 유지) | **최우선** — 연박이어도 연장이 이긴다 (`#roomBoard .room-card.extended`) |
+| **대실** | 연한 파랑(기존 유지) | `.room-card.occupied.dayuse` |
+| **연박(2박 이상)** | 연한 연두 `#DCFCE7` · 테두리 `#86EFAC` | `#roomBoard .room-card.occupied.tone-long` |
+| 일반 1박 | 기본 흰·크림 | — |
+
+색 판단은 `public/room-card.js` `cellTone(booking)` **한 곳**에서만 한다(`ext` > `dayuse` > `long` > `single`).
+
+### 주간 달력이 한 화면에 더 많이 보인다
+
+- **좁은 화면(≤480px · 폴드 접힘 390px)**: 날짜 칸을 `--wcal-cell: 64px`로 줄여 한 화면에 5~7일이 나란히 보인다.
+  가운데 고정 선택 프레임과 날짜별 스냅 스크롤은 그대로다(같은 `--wcal-cell`을 쓴다).
+- **펼친 달력은 구글 캘린더식 컴팩트 요약**: 한 칸에 얇은 1줄 칩(왼쪽 색막대 = 채널 색)을 **최대 6개**(`WEEK_CHIP_MAX`),
+  넘으면 **`··· (+N)`** 한 줄로 접는다. `··· (+N)`을 누르면 그 날짜가 선택되고 아래 **[오늘 일정 보기]**가 펼쳐진다
+  (전체 제목·미배정·연장까지 한 글자도 안 자르고 본다).
 
 ## 파트너 계정 + 채널 열기/닫기 (설정 탭)
 
@@ -446,7 +508,9 @@ node bridge/worker.js --status          # 채널 상태·대기 작업만 출력
 ## 검증 (테스트)
 
 ```bash
-npm test            # test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js test/channels.test.js test/calsync.test.js test/bridge-worker.test.js — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·조기 퇴실 재오픈·16개 초과 오버부킹 (55개)
+TZ=Asia/Seoul npm test   # 33개 파일 290개 테스트 — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·오버부킹·
+                          #   연장 노란 일정·실행취소·캘린더 인바운드·메모·일간 일정·2단 카드·현금/카드 금액·입실 취소·
+                          #   즉시 캘린더 반영(instant-calendar) · 직접 채널 폐지(channel-cash-card) · 최종 색상/주간 달력 밀도(ui-final-colors)
 node --check server.js
 node --check public/app.js
 node server.js & curl http://localhost:3000/ | head

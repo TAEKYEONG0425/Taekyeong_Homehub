@@ -5,6 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const { REAL_COMPETITORS, collectCompetitors } = require('./competitors');
+// 채널 표기가 없는 예약(현장·전화)의 분류는 lib/calendar.js 한 곳에서만 한다.
+const { channelFromText } = require('./calendar');
 
 // Seed = the previous in-memory sample data (해밀스테이, 2026-12-11 기준).
 // 실제 호실: 3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509,
@@ -13,7 +15,7 @@ const { REAL_COMPETITORS, collectCompetitors } = require('./competitors');
 // 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 6,
+    version: 7,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
     nextCalendarWrite: 1,
@@ -25,7 +27,7 @@ function defaultState() {
       { id: 'B0004', roomId: 'R309', typeId: 'MINI', channel: 'agoda', guestName: '박*민', checkIn: '2026-12-12', checkOut: '2026-12-15', pricePerNight: 45000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0005', roomId: 'R305', typeId: 'DLX', channel: 'kkulstay', guestName: '최*아', checkIn: '2026-12-13', checkOut: '2026-12-14', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0006', roomId: 'R306', typeId: 'DLX', channel: 'google', guestName: '정*훈', checkIn: '2026-12-13', checkOut: '2026-12-16', pricePerNight: 85000, status: 'confirmed', source: 'ics', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
-      { id: 'B0007', roomId: 'R307', typeId: 'DLX', channel: 'manual', guestName: '강*호', checkIn: '2026-12-14', checkOut: '2026-12-15', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0007', roomId: 'R307', typeId: 'DLX', channel: 'cash', guestName: '강*호', checkIn: '2026-12-14', checkOut: '2026-12-15', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0008', roomId: 'R509', typeId: 'MINI', channel: 'naver', guestName: '윤*지', checkIn: '2026-12-15', checkOut: '2026-12-17', pricePerNight: 45000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0009', roomId: 'R301', typeId: 'DLX', channel: 'yeogi', guestName: '신*범', checkIn: '2026-12-15', checkOut: '2026-12-16', pricePerNight: 85000, status: 'cancelled', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0010', roomId: 'R503', typeId: 'DLX', channel: 'nol', guestName: '문*희', checkIn: '2026-12-18', checkOut: '2026-12-20', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
@@ -87,6 +89,7 @@ function defaultState() {
 // v1: 구 호실 R201/R101 등, settings 없음.
 // v2: 301~309/501~509 18실 체계 — 304호·504호는 없는 호실이라 R308/R508로 옮긴다
 //   (없는 호실을 그대로 두면 캘린더 가져오기·오버부킹 판정이 어긋난다).
+// v7: '직접/전화'(manual) 채널 폐지 — 카드·현금 둘로 나눈다(아래 normalize).
 const ROOM_REMAP = { R201: 'R302', R202: 'R303', R203: 'R305', R204: 'R307', R205: 'R309', R206: 'R306', R207: 'R308', R101: 'R301', R102: 'R509', R304: 'R308', R504: 'R508' };
 function normalize(state) {
   if (!state.settings) state.settings = defaultState().settings;
@@ -124,7 +127,7 @@ function normalize(state) {
   if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
   if (!state.bridge.channels) state.bridge.channels = {};
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;
-  if (typeof state.version !== 'number' || state.version < 6) state.version = 6;
+  if (typeof state.version !== 'number' || state.version < 7) state.version = 7;
   for (const b of state.bookings) {
     if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];
     if (!b.kind) b.kind = 'stay';
@@ -133,6 +136,12 @@ function normalize(state) {
     if (!('timeRange' in b)) b.timeRange = null;
     if (!('calendarEventId' in b)) b.calendarEventId = null;
     if (!('calendarTitle' in b)) b.calendarTitle = null;
+    // v7: 옛 '직접/전화'(manual)·'direct' 채널 폐지 — 제목·이름에 '카드'가 있으면 카드,
+    // 아니면 현금으로 바로잡는다(예: '최우혁(3809-7252)카드5.5만' → card).
+    // 저장된 값을 고쳐 두므로 화면·집계에서 다시 매길 필요가 없다.
+    if (!b.channel || b.channel === 'manual' || b.channel === 'direct') {
+      b.channel = channelFromText(`${b.calendarTitle || ''} ${b.guestName || ''}`);
+    }
   }
   return state;
 }

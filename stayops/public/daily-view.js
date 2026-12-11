@@ -74,7 +74,7 @@
     const o = opts || {};
     const rooms = o.rooms || [];
     const types = o.types || [];
-    const channelName = o.channelName || (id => id || '직접');
+    const channelName = o.channelName || (id => id || '현금');
     const room = b.roomId ? rooms.find(r => r.id === b.roomId) : null;
     const unassigned = !b.roomId || b.assignment === 'unassigned';
     const day = isDayuse(b);

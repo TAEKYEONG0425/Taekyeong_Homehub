@@ -27,22 +27,27 @@ const RulesView = (typeof window !== 'undefined' && window.StayOpsRulesView) || 
 const LONG_PRESS_MS = TouchDnd ? TouchDnd.LONG_PRESS_MS : 1000;
 const TOUCH_SLOP_PX = TouchDnd ? TouchDnd.TOUCH_SLOP_PX : 10;
 const ARMING_MS = TouchDnd ? TouchDnd.ARMING_MS : 250;
+// 펼친 주간 달력 한 칸에 보이는 얇은 칩 최대 개수 — 넘으면 '··· (+N)' 한 줄로 접는다.
+// (태경님 2026-12-12: 구글 캘린더처럼 컴팩트하게, 전체는 [오늘 일정 보기]에서)
+const WEEK_CHIP_MAX = 6;
 
 async function api(path, opts) { const r = await fetch(path, opts); const t = await r.json().catch(() => ({})); if (!r.ok) throw new Error(t.error || r.status); return t; }
 function chColor(id) { const c = channels.find(x => x.id === id); return c ? c.color : '#999'; }
 function chName(id) { const c = channels.find(x => x.id === id); return c ? c.name : id; }
 // 채널 한 글자 배지 (주간 달력 칩: 야·때·아·꿀·네)
-const CH_SHORT = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', google: '구', manual: '직', cash: '현', card: '카' };
+const CH_SHORT = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', google: '구', cash: '현', card: '카' };
 function chShort(id) { return CH_SHORT[id] || chName(id); }
-// 호실 카드용 채널 풀네임 배지 — 태경님 요청: 1글자 대신 '야놀자·여기어때…'와 실제 로고 색
-//   야놀자 #FF3478 · 여기어때 #FF3B5C · 아고다 #6C2FF2 · 꿀스테이 #FFB300 · 네이버 #03C75A · 직접 #607D8B
-const CH_FULL = { nol: '야놀자', yeogi: '여기어때', agoda: '아고다', kkulstay: '꿀스테이', naver: '네이버', manual: '직접', google: '구글', cash: '현금', card: '카드' };
-const CH_CLASS = { nol: 'ch-nol', yeogi: 'ch-yeogi', agoda: 'ch-agoda', kkulstay: 'ch-kkulstay', naver: 'ch-naver', manual: 'ch-direct', google: 'ch-google', cash: 'ch-cash', card: 'ch-card' };
-const CH_BRAND = { nol: '#FF3478', yeogi: '#FF3B5C', agoda: '#6C2FF2', kkulstay: '#FFB300', naver: '#03C75A', manual: '#607D8B', google: '#4285F4', cash: '#6B7280', card: '#6B7280' };
+// 호실 카드용 채널 풀네임 배지 — 태경님 최종 채널 색상 6종(2026-12-12):
+//   여기어때 #E53935 · 야놀자 #1E88E5 · 꿀스테이 #EAB308 · 네이버 #03C75A · 아고다 #7E57C2 · 현금/카드 #6B7280
+// '직접/전화'(manual)는 폐지 — 현장 결제는 현금(cash)·카드(card) 둘로 나뉜다.
+const CH_FULL = { nol: '야놀자', yeogi: '여기어때', agoda: '아고다', kkulstay: '꿀스테이', naver: '네이버', google: '구글', cash: '현금', card: '카드' };
+const CH_CLASS = { nol: 'ch-nol', yeogi: 'ch-yeogi', agoda: 'ch-agoda', kkulstay: 'ch-kkulstay', naver: 'ch-naver', google: 'ch-google', cash: 'ch-cash', card: 'ch-card' };
+const CH_BRAND = { nol: '#1E88E5', yeogi: '#E53935', agoda: '#7E57C2', kkulstay: '#EAB308', naver: '#03C75A', google: '#4285F4', cash: '#6B7280', card: '#6B7280' };
 // 현금·카드는 둘 다 회색으로 통일한다(태경님 2026-12-12) — 색이 아니라 배지 글자('현금'·'카드')로 구분한다.
 function chFull(id) { return CH_FULL[id] || chName(id); }
 function chBrand(id) { return CH_BRAND[id] || chColor(id); }
-function chBadgeClass(id) { return CH_CLASS[id] || 'ch-direct'; }
+// 채널을 모를 때는 회색(현금·카드와 같은 색)으로 그린다 — 예전 '직접'(보라회색)은 없앴다.
+function chBadgeClass(id) { return CH_CLASS[id] || 'ch-cash'; }
 // 캘린더 제목에서 딸려온 채널·차량·메모(\"차유미(때)차 3257. 미리주\")를 카드용 이름으로 정리
 function guestShort(name) {
   if (!name) return '—';
@@ -300,13 +305,11 @@ async function loadAll() {
   await loadChannelJobs();
   try { memos = ((await api('/api/memos')).memos) || []; } catch (_) { memos = []; }
   renderMemos();
-  // 채널 목록: 현금·카드 분리(태경님 2026-12-11). 옛 '직접/전화'(manual) 예약이 남아 있으면
-  // 필터·범례에만 같이 보여 주고, 새 예약 선택지에서는 뺀다(데이터 호환).
-  // 'Google Calendar'(google)는 예약 채널이 아니라 일정 동기화 원본이라 범례·필터에서 뺀다
-  // — 실제 예약 채널 + 현금/카드/직접만 보인다 (태경님 2026-12-12).
-  const legacyManualUsed = bookings.some(b => b.channel === 'manual');
-  const visibleChannels = channels.filter(c => c.id !== 'google' && (c.id !== 'manual' || legacyManualUsed));
-  const pickChannels = channels.filter(c => c.id !== 'manual');
+  // 채널 목록: '직접/전화'(manual)는 폐지 — 현장 결제는 현금·카드 둘로 나뉜다(태경님 2026-12-12).
+  // 'Google Calendar'(google)는 예약 채널이 아니라 일정 동기화 원본이라 범례·필터·예약 추가에서 뺀다
+  // — 실제 예약 채널 + 현금/카드만 보인다.
+  const visibleChannels = channels.filter(c => c.id !== 'google');
+  const pickChannels = channels.filter(c => c.id !== 'google');
   $('#legend').innerHTML = visibleChannels.map(c => `<span class="lg"><i style="background:${c.color}"></i>${c.name.replace(' (NOL)', '')}</span>`).join('');
   const tf = $('#typeFilter');
   if (tf) tf.innerHTML = '<option value="">전체</option>' + types.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
@@ -318,7 +321,9 @@ async function loadAll() {
   }
   const prevFc = $('#fChannel').value;
   $('#fChannel').innerHTML = pickChannels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+  // 새 예약은 현장 결제(현금/카드)가 대부분 — 고른 적이 없으면 '현금'으로 놓는다.
   if (prevFc && pickChannels.some(c => c.id === prevFc)) $('#fChannel').value = prevFc;
+  else if (pickChannels.some(c => c.id === 'cash')) $('#fChannel').value = 'cash';
   $('#simType').innerHTML = types.map(t => `<option value="${t.id}">${t.name} (${fmt(t.basePrice)})</option>`).join('');
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderBookings(); renderRules(); renderComps();
   // 일간 일정을 펼쳐 두었으면 새 데이터로 다시 그린다(배정·연장·캘린더 반영 직후에도 최신)
@@ -515,7 +520,7 @@ if ($('#dailyTodayBtn')) $('#dailyTodayBtn').onclick = (e) => {
   setBaseDate(todayStr);
   setTimeout(centerSelectedDay, 60);
 };
-// 달력 안 어디를 눌러도(날짜 칸 포함) 접혀 있으면 먼저 펼린다
+// 달력 안 어디를 눌러도(날짜 칸 포함) 접혀 있으면 먼저 펼친다
 $('#calendar').addEventListener('click', () => { if (!weekExpanded) setWeekExpanded(true); });
 
 // ---- 미배정 예약 ------------------------------------------------------------
@@ -527,7 +532,7 @@ const TYPE_CODE = { '디럭스': 'DLX', '미니룸': 'MINI', '미니': 'MINI', '
 function normalizeUnassigned(b) {
   const title = b.title || b.summary || b.guestName || '미배정 예약';
   const m = title.match(/^(디럭스|미니룸|미니|대실)-(.+?)\((때|야|아|꿀|네|현|카)\)(도|차)?(?:\s+(\d{1,2})-(\d{1,2}))?/);
-  let typeId = b.typeId || null, channel = b.channel || 'manual', guestName = b.guestName || '';
+  let typeId = b.typeId || null, channel = b.channel || 'cash', guestName = b.guestName || '';
   let stayType = '숙박', timeRange = b.timeRange || null, transport = null;
   if (m) {
     typeId = TYPE_CODE[m[1]] !== undefined ? TYPE_CODE[m[1]] : typeId;
@@ -1111,14 +1116,22 @@ function renderWeekly(opts) {
       <div class="wday-head"><span class="wd">${d.slice(8) === '01' ? (Number(d.slice(5, 7)) + '월') : weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span><span class="wc-count${list.length ? '' : ' empty'}">${dayCount}</span></div>
       <div class="wday-body">`;
     if (!list.length) html += '<span class="wempty2">—</span>';
-    for (const b of list) {
+    // 펼친 달력은 구글 캘린더식 '얇은 1줄 색상 칩'으로 요약한다 (태경님 2026-12-12).
+    //  - 한 칸에 최대 6개, 그 이상은 '··· (+N)' 한 줄로 접는다.
+    //  - 전체 내역(제목 그대로 · 한 글자도 안 잘림)은 아래 [오늘 일정 보기]에서 본다.
+    const shown = list.slice(0, WEEK_CHIP_MAX);
+    const hidden = list.length - shown.length;
+    for (const b of shown) {
       const isDay = b.kind === 'dayuse';
       const move = bookingHasMove(b);
       const nights = isDay ? 0 : Math.max(1, Math.round((parseYmd(b.checkOut) - parseYmd(b.checkIn)) / 86400000));
       const tip = `${chName(b.channel)} · ${guestShort(b.guestName)} · ${b.roomId ? roomNo(b.roomId) : '미배정'} · ${b.checkIn}~${b.checkOut}${isDay && b.timeRange ? ` · 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : ''}${move ? ' · 방 이동 필요' : ''}`;
-      html += `<div class="wchip${isDay ? ' day' : ''}${move ? ' move' : ''}" style="${isDay ? '' : 'background:' + chColor(b.channel)}" title="${tip}">
-        <span class="wc-ch">${chShort(b.channel)}</span><span class="wc-room">${b.roomId ? roomNo(b.roomId).replace('호', '') : '미정'}</span><span class="wc-name">${guestDisplay(b.guestName)}</span>${nights > 1 && b.checkIn === d ? `<span class="wc-nights">${nights}박</span>` : ''}${isDay ? '<span class="wc-tag">대실</span>' : ''}
+      html += `<div class="wchip${isDay ? ' day' : ''}${move ? ' move' : ''}" style="--ch:${chColor(b.channel)}" title="${tip}">
+        <i class="wc-bar"></i><span class="wc-room">${b.roomId ? roomNo(b.roomId).replace('호', '') : '미정'}</span><span class="wc-name">${guestDisplay(b.guestName)}</span>${nights > 1 && b.checkIn === d ? `<span class="wc-nights">${nights}박</span>` : ''}
       </div>`;
+    }
+    if (hidden > 0) {
+      html += `<button type="button" class="wmore" data-day="${d}" title="${d} 일정 ${list.length}건을 오늘 일정에서 전부 보기">··· (+${hidden})</button>`;
     }
     html += '</div></div>';
   }
@@ -1138,6 +1151,15 @@ function renderWeekly(opts) {
   $('#calendar').querySelectorAll('.wday').forEach(w => {
     w.onclick = () => pickDay(w.dataset.day);
     w.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickDay(w.dataset.day); } };
+  });
+  // '··· (+N)' — 그 날 일정을 아래 [오늘 일정 보기]에 전부 편다(달력 칸 선택과 함께).
+  $('#calendar').querySelectorAll('.wmore').forEach(btn => {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      pickDay(btn.dataset.day);
+      setDailyOpen(true);
+      setTimeout(() => $('#dailyBody')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60);
+    };
   });
   if (!o.keepScroll && !scrollSelecting) centerSelectedDay();
   updateMonthBar();
@@ -1200,13 +1222,16 @@ function occupiedCellHtml(p) {
   const type = BoardMeta ? BoardMeta.typeLabel(b, room) : null;
   const typeTag = type ? `<span class="rc-type t-${type.kind}" title="${escHtml(type.title)}">${escHtml(type.label)}</span>` : '';
   const dayTime = (isDay && BoardMeta && BoardMeta.dayHoursText) ? BoardMeta.dayHoursText(b) : '';
+  // 칸 배경 색 — 연장(노랑) 최우선 > 대실(연한 파랑) > 연박 2박 이상(연한 연두) > 1박(기본)
+  const tone = RoomCard && RoomCard.cellTone ? RoomCard.cellTone(b) : ((b.extension && b.extension.minutes) ? 'ext' : (isDay ? 'dayuse' : 'single'));
   // 현금·카드 예약은 이름 옆에 결제 금액 — 금액 없음/이름에 이미 금액이면 amountText가 빈 값(room-card.js)
   const label = RoomCard
     ? RoomCard.guestNameWithAmount(b, guestDisplay)
     : { name: guestDisplay(b.guestName) || b.calendarTitle || '', amountText: '' };
   const name = escHtml(label.name);
   const cls = ['room-card', 'occupied', 'draggable-card', 'droptarget',
-    isDay ? 'dayuse' : '', p.move ? 'move' : '', p.extText ? 'extended' : '', p.moved ? 'just-moved' : ''].filter(Boolean).join(' ');
+    isDay ? 'dayuse' : '', p.move ? 'move' : '', p.extText ? 'extended' : '',
+    tone === 'long' ? 'tone-long' : '', p.moved ? 'just-moved' : ''].filter(Boolean).join(' ');
   const tipParts = [`${room.number}호`, chName(b.channel), guestDisplay(b.guestName)];
   if (type) tipParts.push(type.title);
   if (dayTime) tipParts.push('대실 ' + dayTime);
@@ -1416,7 +1441,7 @@ function renderBoardActions(info) {
   if (badge) {
     badge.hidden = calendarDelayed <= 0;
     badge.textContent = `⏳ 캘린더 반영 대기 ${calendarDelayed}건`;
-    badge.title = `대기 ${calendarDelayed}건은 1분 뒤 구글 캘린더에 반영됩니다. 그 전에 실행취소를 누르면 반영하지 않습니다.`;
+    badge.title = `대기 ${calendarDelayed}건은 30분 백업이 마무리합니다(실패한 반영을 재시도).`;
   }
 }
 async function refreshUndoState() {
@@ -1436,7 +1461,7 @@ async function doUndo() {
     const c = r.calendar || {};
     let extra = '';
     if (c.cancelled && c.cancelled.length) extra = ` · 캘린더 반영 대기 ${c.cancelled.length}건 취소(구글에 안 보냄)`;
-    else if (c.reverts && c.reverts.length) extra = ` · 캘린더 원복 ${c.reverts.length}건을 1분 뒤 반영`;
+    else if (c.reverts && c.reverts.length) extra = ` · 캘린더 원복 ${c.reverts.length}건 즉시 반영`;
     showAssignMsg(`실행취소: ${r.summary || '직전 변경을 되돌렸습니다.'}${extra}`);
     await loadAll();
   } catch (err) {
@@ -1894,8 +1919,15 @@ $('#addForm').onsubmit = async e => {
   if (!isDayuse && !typedPrice) { $('#addMsg').textContent = '1박 요금을 넣어 주세요.'; return; }
   if (isDayuse) body.timeRange = { startHour: Number($('#fStartHour').value), endHour: Number($('#fEndHour').value) };
   try {
-    await api('/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    $('#addMsg').textContent = '예약 추가됨 (미배정으로 들어갔어요)';
+    const r = await api('/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    // 구글 캘린더에도 새 일정을 만들었는지 함께 알려 준다(태경님 2026-12-12).
+    const cal = (r && r.calendarCreate) || {};
+    const calMsg = cal.status === 'sent'
+      ? ' · 구글 캘린더에 일정도 만들었어요'
+      : cal.status === 'pending'
+        ? ' · 캘린더 일정은 30분 백업이 만듭니다'
+        : '';
+    $('#addMsg').textContent = '예약 추가됨 (미배정으로 들어갔어요)' + calMsg;
     $('#addModal').style.display = 'none';
     $('#fGuest').value = '';
     await loadAll();

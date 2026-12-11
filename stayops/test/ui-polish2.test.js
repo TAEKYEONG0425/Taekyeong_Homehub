@@ -3,8 +3,10 @@
 //  - [▶ 오늘 일정 보기 · N건] 토글은 왼쪽 정렬이 아니라 정중앙(justify-content:center)
 //  - 2단 칸(대실+숙박)은 위·아래 칸 모두 자기 호실 번호를 보여 준다
 //  - 현금·카드는 둘 다 회색(#6B7280) — 호실 카드 배지·범례 dot·유입 건수 칩·일간 일정 배지 동일
+//  - 채널 색상은 최종 6종(2026-12-12 확정): 여기어때 #E53935 · 야놀자 #1E88E5 · 꿀스테이 #EAB308
+//    · 네이버 #03C75A · 아고다 #7E57C2 · 현금/카드 #6B7280
 //  - 주간 달력 아래 색상 범례·채널 필터에 'Google Calendar'는 남지 않는다
-//    (실제 예약 채널 + 현금/카드/직접만 표시. 서버 채널 목록에는 동기화 원본으로 남겨 둔다)
+//    (실제 예약 채널 + 현금/카드만 표시 — '직접/전화'(manual)는 폐지. 서버 채널 목록에는 동기화 원본으로 google만 남긴다)
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -69,17 +71,36 @@ test('현금·카드는 둘 다 회색(#6B7280) — 배지·범례·유입 칩·
   assert.doesNotMatch(css, /ch-card\{background:#2563EB/);
   assert.doesNotMatch(app, /cash: '#0E9F6E'/);
   assert.doesNotMatch(app, /card: '#2563EB'/);
-  // 다른 채널 색은 그대로 (네이버 녹색·여기어때 빨강·야놀자 파랑·꿀스테이 주황·아고다 보라)
+  // 다른 채널 색은 최종 6종 (태경님 2026-12-12 확정) — 여기어때 빨강·야놀자 파랑·꿀스테이 노랑
+  // · 네이버 초록·아고다 보라·현금/카드 회색
   assert.match(rule('.rc-ch.ch-naver'), /background:#03C75A/);
-  assert.match(rule('.rc-ch.ch-yeogi'), /background:#FF3B5C/);
-  assert.match(rule('.rc-ch.ch-kkulstay'), /background:#FFB300/);
-  assert.match(rule('.rc-ch.ch-agoda'), /background:#6C2FF2/);
-  assert.match(server, /\{ id: 'nol', name: '놀 \(NOL\)', color: '#7B61FF' \}/);
+  assert.match(rule('.rc-ch.ch-yeogi'), /background:#E53935/);
+  assert.match(rule('.rc-ch.ch-nol'), /background:#1E88E5/);
+  assert.match(rule('.rc-ch.ch-kkulstay'), /background:#EAB308/);
+  assert.match(rule('.rc-ch.ch-agoda'), /background:#7E57C2/);
+  // 일간 일정 배지·미배정 배지도 같은 색
+  assert.match(rule('.dv-ch.ch-nol'), /background:#1E88E5/);
+  assert.match(rule('.dv-ch.ch-yeogi'), /background:#E53935/);
+  assert.match(rule('.un-ch.ch-nol'), /background:#1E88E5/);
+  assert.match(rule('.un-ch.ch-yeogi'), /background:#E53935/);
+  // 서버 채널 목록(범례 dot·주간 달력 칩 색의 원본)도 같은 값
+  assert.match(server, /\{ id: 'yeogi', name: '여기어때', color: '#E53935' \}/);
+  assert.match(server, /\{ id: 'nol', name: '놀 \(NOL\)', color: '#1E88E5' \}/);
+  assert.match(server, /\{ id: 'kkulstay', name: '꿀스테이', color: '#EAB308' \}/);
+  assert.match(server, /\{ id: 'agoda', name: '아고다', color: '#7E57C2' \}/);
+  // 화면의 브랜드 색 표(칩 --ch)도 같다
+  assert.match(app, /nol: '#1E88E5', yeogi: '#E53935', agoda: '#7E57C2', kkulstay: '#EAB308', naver: '#03C75A'/);
+  // 예전 로고 색은 채널 어디에도 남지 않는다
+  for (const old of ['#FF3478', '#FF3B5C', '#6C2FF2', '#FFB300', '#7B61FF', '#607D8B']) {
+    assert.equal(css.includes(old), false, `style.css에 예전 색 ${old} 가 남아 있음`);
+    assert.equal(app.includes(old), false, `app.js에 예전 색 ${old} 가 남아 있음`);
+    assert.equal(server.includes(old), false, `server.js에 예전 색 ${old} 가 남아 있음`);
+  }
 });
 
 test('색상 범례·채널 필터에서 Google Calendar 항목이 빠진다', () => {
-  // 범례는 실제 예약 채널 + 현금/카드/직접만 — 'google'은 뺀다
-  assert.match(app, /const visibleChannels = channels\.filter\(c => c\.id !== 'google' &&/);
+  // 범례는 실제 예약 채널 + 현금/카드만 — 'google'은 뺀다
+  assert.match(app, /const visibleChannels = channels\.filter\(c => c\.id !== 'google'\)/);
   // 범례 그리기·채널 필터 모두 그 목록만 쓴다
   const legend = app.slice(app.indexOf("#legend').innerHTML ="), app.indexOf("#legend').innerHTML =") + 300);
   assert.match(legend, /visibleChannels\.map/);
@@ -94,7 +115,7 @@ test('색상 범례·채널 필터에서 Google Calendar 항목이 빠진다', (
 // 현금(cash)·카드(card) 예약은 호실 카드판 손님 이름 옆에 결제 금액을 함께 보여 준다.
 //   예: '차유미 50,000원'. 금액이 0/비어 있으면 표시하지 않고, 이름에 이미 금액이
 //   적혀 있으면(50,000 · 5만원 · 5만 등) 중복 표기하지 않는다.
-//   다른 채널(야놀자·여기어때·아고다·꿀스테이·네이버·직접)은 이름만 그린다.
+//   다른 채널(야놀자·여기어때·아고다·꿀스테이·네이버)은 이름만 그린다.
 test('현금·카드 예약은 이름 옆에 결제 금액을 보여 준다', () => {
   // 현금 + amount
   assert.deepEqual(
@@ -143,7 +164,7 @@ test('이름에 이미 금액이 적혀 있으면 중복 표기하지 않는다'
   assert.deepEqual(RoomCard.nameAmounts('차유미 5만원'), [50000]);
 });
 
-test('현금·카드가 아닌 채널(야놀자·여기어때·아고다·꿀스테이·네이버·직접)은 금액을 표시하지 않는다', () => {
+test('현금·카드가 아닌 채널(야놀자·여기어때·아고다·꿀스테이·네이버·옛 직접)은 금액을 표시하지 않는다', () => {
   for (const channel of ['nol', 'yeogi', 'agoda', 'kkulstay', 'naver', 'manual', 'google', undefined, null]) {
     const out = RoomCard.guestNameWithAmount({ channel, guestName: '홍길동', amount: 85000 });
     assert.equal(out.amountText, '', `채널 ${channel} 에 금액이 붙음`);

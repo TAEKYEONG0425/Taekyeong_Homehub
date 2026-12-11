@@ -6,9 +6,12 @@
 //       "301미니-daeseop kim(아)도"
 //   미배정: "미니-윤승주(때)차", "디럭스-정효진(때)도" (호실 없음)
 //   실제 캘린더에서 확인된 변형: "306대실-김동혁(꿀)차 18:30-23:30" (분 단위 시간),
-//       "508디럭스-박미래(현)도" (현장=manual), "303디럭스-카드5만" (채널 표기 없음 → manual)
+//       "508디럭스-박미래(현)도" (현금), "303디럭스-카드5만" (채널 표기 없음 + '카드' → 카드)
 //
-// 채널 코드: (때)=여기어때, (야)=놀/야놀자, (아)=아고다, (꿀)=꿀스테이, (네)=네이버, (현)=현장/직접
+// 채널 코드: (때)=여기어때, (야)=놀/야놀자, (아)=아고다, (꿀)=꿀스테이, (네)=네이버,
+//   (현)=현금, (카)=카드.
+//   채널 표기가 없는 예약은 제목/이름에 '카드'가 있으면 카드, 없으면 현금으로 본다
+//   (태경님 2026-12-12: '직접/전화'(manual) 채널을 없애고 카드·현금 둘로 통일).
 // 이동 수단: (도)=도보, (차)=차량. 시간 "15-20"은 대실 시간대(15시-20시), "18:30-23:30"은 분까지.
 // 숙박은 체크인 당일~체크아웃일, 대실은 당일 시간대(kind='dayuse').
 //
@@ -16,8 +19,13 @@
 // lib/adapters.js의 GoogleCalendarAdapter 스텁에 있다 (토큰 없음).
 
 const CHANNEL_BY_CODE = { '때': 'yeogi', '야': 'nol', '아': 'agoda', '꿀': 'kkulstay', '네': 'naver', '현': 'cash', '카': 'card' };
-// 캘린더 제목에 쓰는 코드는 기존 그대로: 현장결제는 (현), 카드결제는 (카).
-const CODE_BY_CHANNEL = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', cash: '현', card: '카', manual: '현' };
+// 캘린더 제목에 쓰는 코드는 기존 그대로: 현금결제는 (현), 카드결제는 (카).
+// 옛 '직접/전화'(manual) 예약은 현금으로 적어 둔다(채널 자체는 더 이상 쓰지 않는다).
+const CODE_BY_CHANNEL = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', cash: '현', card: '카', manual: '현', direct: '현' };
+// 채널 표기가 없는 현장·전화 예약의 분류 — 제목/이름에 '카드'가 있으면 카드, 아니면 현금.
+function channelFromText(text) {
+  return /카드/.test(String(text == null ? '' : text)) ? 'card' : 'cash';
+}
 // 화면 표기는 '미니룸'으로 통일했지만, 구글 캘린더 제목은 오래 쓴 '미니'를 그대로 쓰고 둘 다 읽는다.
 const TYPE_BY_WORD = { '디럭스': 'DLX', '미니룸': 'MINI', '미니': 'MINI', '대실': null };
 // 사람이 손으로 적는 제목이라 오타가 흔하다(태경님 2026-12-12 #39302:
@@ -108,7 +116,7 @@ function parseCalendarTitle(title) {
     typeId: typeKey === 'dayuse' ? null : typeKey,
     kind,
     guestName,
-    channel: channelCode ? CHANNEL_BY_CODE[channelCode] : 'manual',
+    channel: channelCode ? CHANNEL_BY_CODE[channelCode] : channelFromText(t),
     transport: transportChar ? TRANSPORT_BY_CHAR[transportChar] : null,
     timeRange,
     // 오타/띄어쓰기로 읽은 제목은 화면·로그에서 구분할 수 있게 표시해 둔다(원문은 그대로).
@@ -173,5 +181,5 @@ module.exports = {
   CHANNEL_BY_CODE, CODE_BY_CHANNEL, TRANSPORT_BY_CHAR, CHAR_BY_TRANSPORT,
   isOurRoomNumber, parseCalendarTitle, buildCalendarTitle, VALID_ROOM_NUMBERS,
   replaceRoomNumber, titleForRoom, LEADING_ROOM_RE, removeRoomNumber,
-  EXTENSION_TITLE_RE, isExtensionTitle,
+  EXTENSION_TITLE_RE, isExtensionTitle, channelFromText,
 };

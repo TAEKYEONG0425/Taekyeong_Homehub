@@ -115,6 +115,17 @@
     return { name, amount, amountText: amountText(amount) };
   }
 
+  // ---- 칸 배경색 (태경님 2026-12-12 최종 색상 규칙) ---------------------------
+  //   우선순위: 연장(노랑) > 대실(연한 파랑) > 연박 2박 이상(연한 연두) > 1박 숙박(기본 흰·크림)
+  //   화면은 이 값을 클래스(tone-long)로만 쓴다 — 색상은 style.css 한 곳.
+  function cellTone(b) {
+    if (!b) return 'single';
+    if (b.extension && b.extension.minutes) return 'ext';
+    if (isDayuse(b)) return 'dayuse';
+    const nights = (B && B.nightsOf) ? B.nightsOf(b) : 0;
+    return nights >= 2 ? 'long' : 'single';
+  }
+
   // 대실 줄: '대실 15-20 홍길동'
   function dayuseLine(b, formatName) {
     const time = (B && B.dayHoursText) ? B.dayHoursText(b) : '';
@@ -203,5 +214,6 @@
     nameAmounts,
     nameHasAmount,
     guestNameWithAmount,
+    cellTone,
   };
 });
