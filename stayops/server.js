@@ -117,6 +117,57 @@ let nextMemo = Number(state.nextMemo) || 1;
 if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
 if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
 if (!state.bridge.channels) state.bridge.channels = {};
+
+// ---- 실시간 동기화(SSE) ----------------------------------------------------
+// 태경님 요청(2026-12-12): 폰·아이패드·인터넷 창 어디서 바꿔도 1초 안에 다른 화면이 따라온다.
+//  - GET /api/events : text/event-stream. 상태가 바뀔 때마다 'state-changed' 한 줄을 보낸다.
+//  - persist() 끝에서 broadcastStateChanged()를 부르므로, 저장되는 모든 변경 지점
+//    (배정·이동·맞바꾸기·입실취소·연장·삭제·실행취소·메모·캘린더 인바운드 동기화 등)이
+//    자동으로 알림 대상이 된다. 알림은 저장을 막지 않는다(쓰기 실패는 무시).
+//  - rev는 단조 증가 카운터 — 폰이 SSE를 놓쳤을 때 GET /api/version(rev)로 따라잡는다.
+const sseClients = new Set();
+let sseSeq = 0;
+let stateRev = 0;
+let lastStateChangeAt = new Date().toISOString();
+let ssePingTimer = null;
+// 25초마다 ': ping' — 중간 프록시·터널이 유휴 연결을 끊지 않게 한다(테스트에서 줄일 수 있다).
+const SSE_PING_MS = (() => {
+  const n = Number(process.env.STAYOPS_SSE_PING_MS);
+  return Number.isFinite(n) && n > 0 ? n : 25000;
+})();
+function sseWrite(client, chunk) {
+  try { client.res.write(chunk); return true; } catch (_) { sseDropClient(client); return false; }
+}
+function sseDropClient(client) {
+  if (!client) return;
+  sseClients.delete(client);
+  try { client.res.end(); } catch (_) { /* 이미 닫힘 */ }
+}
+function ssePingAll() {
+  const chunk = ': ping\n\n';
+  for (const client of [...sseClients]) sseWrite(client, chunk);
+}
+function ensureSsePing() {
+  if (ssePingTimer || !sseClients.size) return;
+  ssePingTimer = setInterval(ssePingAll, SSE_PING_MS);
+  if (ssePingTimer.unref) ssePingTimer.unref();
+}
+function sseFrame(event, data) {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+// 모든 연결에 '상태가 바뀌었다'를 알린다. rev는 연결이 없어도 오른다(재접속한 폰이 차이를 안다).
+function broadcastStateChanged(reason) {
+  stateRev += 1;
+  lastStateChangeAt = new Date().toISOString();
+  const payload = sseFrame('state-changed', { type: 'state-changed', rev: stateRev, at: lastStateChangeAt, reason: reason || null });
+  for (const client of [...sseClients]) sseWrite(client, payload);
+  return stateRev;
+}
+function sseCloseAll() {
+  if (ssePingTimer) { clearInterval(ssePingTimer); ssePingTimer = null; }
+  for (const client of [...sseClients]) sseDropClient(client);
+  sseClients.clear();
+}
 function persist() {
   state.bookings = bookings; state.pricingRules = pricingRules;
   state.competitors = competitors;
@@ -136,6 +187,8 @@ function persist() {
   state.memos = memos;
   state.nextMemo = nextMemo;
   saveState(STATE_FILE, state);
+  // 저장이 끝났으니 다른 화면에 알린다 — SSE가 없거나 실패해도 저장은 그대로 성공이다.
+  try { broadcastStateChanged(); } catch (_) { /* 알림 실패는 무시 */ }
 }
 // 파트너 계정은 응답·로그에 절대 평문으로 나가지 않는다.
 // settings를 외부에 줄 때는 비밀번호를 빼고 마스킹된 형태만 준다.
@@ -1145,12 +1198,38 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     // --- APIs ---
+    // 실시간 변경 알림(SSE). 다른 폰·인터넷 창이 새로고침 없이 따라오게 한다.
+    // 형식: event: state-changed / data: { type, rev, at, reason }
+    if (p === '/api/events' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        // 클라우드플레어 터널·nginx가 event-stream을 묶어 두지 않게
+        'X-Accel-Buffering': 'no',
+      });
+      // 끊기면 2초 뒤 다시 붙으라고 알려 준다(EventSource 기본 동작).
+      res.write('retry: 2000\n\n');
+      res.write(sseFrame('hello', { type: 'hello', rev: stateRev, at: lastStateChangeAt }));
+      const client = { id: ++sseSeq, res, connectedAt: Date.now() };
+      sseClients.add(client);
+      ensureSsePing();
+      // 연결이 끊기면 목록에서 빼고 소켓을 닫는다(열린 소켓이 서버 종료를 막지 않는다).
+      req.on('close', () => sseDropClient(client));
+      res.on('close', () => sseClients.delete(client));
+      res.on('error', () => { sseClients.delete(client); try { res.end(); } catch (_) { } });
+      return; // 응답을 닫지 않고 계속 쓴다
+    }
+    // 가벼운 버전 체크 — 폰 WebView에서 SSE가 끊겨도 5초마다 rev만 받아 따라잡는다.
+    if (p === '/api/version' && req.method === 'GET') {
+      return send(res, 200, { ok: true, rev: stateRev, at: lastStateChangeAt, clients: sseClients.size });
+    }
     if (p === '/api/status') {
       const today = businessToday();
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, memoCount: memos.length });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
@@ -1256,12 +1335,16 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/channels/queue' && req.method === 'GET') {
       if (!bridgeAuthed()) return needBridge();
-      queue.expireLeases(state); persist();
+      // 만료된 lease가 실제로 있을 때만 저장한다 — 없으면 저장도 SSE 알림도 없다
+      // (화면이 1초마다 새로 불러도 rev가 계속 오르는 순환을 막는다).
+      if (queue.expireLeases(state).length) persist();
       const limit = Number(url.searchParams.get('limit') || 20);
       return send(res, 200, { ok: true, jobs: queue.listJobs(state, { status: url.searchParams.get('status'), channel: url.searchParams.get('channel'), limit }) });
     }
     if (p === '/api/channels/jobs' && req.method === 'GET') {
-      queue.expireLeases(state); persist();
+      // 만료된 lease가 실제로 있을 때만 저장한다 — 없으면 저장도 SSE 알림도 없다
+      // (화면이 1초마다 새로 불러도 rev가 계속 오르는 순환을 막는다).
+      if (queue.expireLeases(state).length) persist();
       const limit = Number(url.searchParams.get('limit') || 20);
       return send(res, 200, { ok: true, jobs: queue.listJobs(state, { status: url.searchParams.get('status'), channel: url.searchParams.get('channel'), limit }) });
     }
@@ -2524,6 +2607,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// 서버가 닿으면 열려 있는 SSE 소켓을 모두 닫는다 — 테스트·재시작에서 프로세스가 매달리지 않는다.
+server.on('close', sseCloseAll);
+
 if (require.main === module) {
   server.listen(PORT, () => console.log(`StayOps running at http://localhost:${PORT} (state: ${STATE_FILE}${seeded ? ', seeded sample data' : ''})`));
   // 1분 지연 캘린더 큐 — due가 된 쓰기를 실제로 내보낸다(서버가 살아 있는 동안 계속).
@@ -2535,4 +2621,4 @@ if (require.main === module) {
   flushDueCalendarWrites().catch(() => {});
 }
 
-module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber };
+module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, broadcastStateChanged, sseClients, sseCloseAll };
