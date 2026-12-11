@@ -258,8 +258,195 @@ $('#settingsForm').onsubmit = async e => {
 let memos = []; // 공용 메모 (예약 목록 위)
 let isSampleData = true;
 let dateDefaultsApplied = false;
+// ---- 0초 즉시 반영(낙관적 UI) ------------------------------------------------
+// 서버는 구글 캘린더 flushWritesNow()까지 기다려서 배정·이동·연장 응답이 1~2초 걸린다.
+// 손에 딜레이가 느껴지지 않도록 API를 보내기 **직전**에 화면 상태를 먼저 바꿔 0ms로 그린다.
+//  - 성공하면 서버 정식 상태(res·loadAll)로 맞춘다.
+//  - 실패(409 등)하면 미리 떠 둔 스냅샷으로 깔끔하게 되돌리고 에러 토스트를 띄운다.
+function boardSnapshot() {
+  return { bookings: JSON.parse(JSON.stringify(bookings)), unassigned: JSON.parse(JSON.stringify(unassigned)) };
+}
+function restoreBoardSnapshot(snap) {
+  if (!snap) return;
+  if (Array.isArray(snap.bookings)) bookings = snap.bookings;
+  if (Array.isArray(snap.unassigned)) unassigned = snap.unassigned;
+  selectedUnassignedId = null;
+}
+// 변경 직전 호출 — 스냅샷을 떠 두고 내 변경의 echo를 무시하게 표시한다.
+function beginOptimistic() {
+  markLocalChange();
+  return boardSnapshot();
+}
+function rollbackOptimistic(snap) {
+  restoreBoardSnapshot(snap);
+  paintBoardInstant();
+}
+// 호실 카드판·미배정 칸만 즉시 다시 그린다(서버 응답을 기다리지 않는다).
+function paintBoardInstant() {
+  try {
+    renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned();
+    renderBookings(); renderKpis(); renderDailyView();
+    const cnt = $('#bookingCount');
+    if (cnt) cnt.textContent = '확정 ' + bookings.length + '건';
+  } catch (_) { /* 그리기 오류는 곧 오는 loadAll이 회복한다 */ }
+}
+// 미배정 카드 → 호실 카드(화면용 임시 예약). 서버 응답이 오면 loadAll이 진짜 값으로 바꾼다.
+function optimisticBookingFromUnassigned(u, roomId) {
+  const room = rooms.find(r => r.id === roomId) || null;
+  const typeId = u.typeId || (room && room.typeId) || null;
+  const type = types.find(t => t.id === typeId);
+  return {
+    id: u.id, roomId, typeId, channel: u.channel,
+    guestName: u.guestName || u.title || '손님',
+    checkIn: u.checkIn, checkOut: u.checkOut,
+    kind: u.kind || (u.stayType === '대실' ? 'dayuse' : 'stay'),
+    pricePerNight: type ? type.basePrice : 0, totalPrice: 0,
+    status: 'confirmed', assignment: 'assigned',
+    calendarTitle: u.calendarTitle || u.title || null,
+    transport: u.transport || null, timeRange: u.timeRange || null,
+    extension: u.extension || null,
+    source: u.source || 'optimistic-ui', optimistic: true,
+  };
+}
+
+// ---- 실시간 동기화(SSE + 가시성·버전 폴백) ----------------------------------
+// 다른 폰·인터넷 창에서 바꾼 내용이 새로고침 없이 1초 안에 따라온다.
+//  - EventSource('/api/events')의 'state-changed' → 150ms 디바운스 후 loadAll()
+//  - 드래그 중·입력 중·모달 열림이면 화면을 덮어쓰지 않고 pendingReload로 미뤄 둔다
+//  - WebView에서 SSE가 끊겨도 5초마다 GET /api/version(rev)로 따라잡는다
+let stateEventSource = null;
+let lastKnownRev = 0;
+let pendingReload = false;      // 드래그·입력·모달 때문에 미뤄 둔 새로고침
+let pendingSince = 0;
+let reloadTimer = null;
+let suppressRemoteUntil = 0;    // 내가 보낸 변경의 echo는 무시(어차피 곧 loadAll이 따라온다)
+let reloadInFlight = false;
+let streamRetryTimer = null;
+let streamRetryDelay = 1000;
+// 남이 바꾼 내용이 와도 지금은 화면을 덮어쓰면 안 되는 순간인가.
+function isBoardBusy() {
+  if (dragPayload || touchDrag) return true;             // 카드를 끌고 있는 중
+  const el = document.activeElement;
+  if (el) {
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;  // 입력 중
+    if (el.isContentEditable) return true;
+  }
+  for (const m of document.querySelectorAll('.modal')) {  // 확인창·예약 추가 창이 떠 있음
+    if (m.style.display && m.style.display !== 'none') return true;
+    if (!m.style.display && window.getComputedStyle && window.getComputedStyle(m).display !== 'none') return true;
+  }
+  return false;
+}
+function markLocalChange() { suppressRemoteUntil = Date.now() + 1200; }
+function requestReload(reason, waitMs) {
+  if (Date.now() < suppressRemoteUntil) return;   // 방금 내가 보낸 변경의 echo
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(flushRemoteReload, waitMs == null ? 150 : waitMs);
+}
+function flushRemoteReload() {
+  reloadTimer = null;
+  // 끌고 있는 카드·입력 중인 글자·열어 둔 창을 덮어쓰면 안 될 것 같으면 끝난 뒤로 미룬다.
+  // (20초가 넘도록 손을 안 때면 최신 데이터가 더 중요하므로 그냥 새로 그린다)
+  if (isBoardBusy() && Date.now() - pendingSince < 20000) {
+    if (!pendingReload) { pendingReload = true; pendingSince = Date.now(); }
+    return;
+  }
+  pendingReload = false; pendingSince = 0;
+  reloadBoardFromServer();
+}
+function reloadBoardFromServer() {
+  if (reloadInFlight) {
+    if (!pendingReload) { pendingReload = true; pendingSince = Date.now(); }
+    return;
+  }
+  reloadInFlight = true;
+  loadAll()
+    .catch(() => { /* 잠깐 서버가 없으면 다음 알림·5초 폴백이 다시 시도한다 */ })
+    .then(() => {
+      reloadInFlight = false;
+      if (pendingReload && (!isBoardBusy() || Date.now() - pendingSince > 20000)) {
+        pendingReload = false; pendingSince = 0;
+        reloadBoardFromServer();
+      }
+    });
+}
+// 드래그·입력·모달이 끝났으면 미뤄 둔 새로고침을 바로 적용한다.
+function flushPendingReloadIfReady() {
+  if (!pendingReload || document.hidden) return;
+  if (isBoardBusy() && Date.now() - pendingSince < 20000) return;
+  pendingReload = false; pendingSince = 0;
+  reloadBoardFromServer();
+}
+function onStateChangedFrame(ev) {
+  let data = null;
+  try { data = JSON.parse((ev && ev.data) || '{}'); } catch (_) { data = null; }
+  if (!data || data.type !== 'state-changed') return;   // hello·ping은 무시
+  const rev = Number(data.rev) || 0;
+  if (rev && rev <= lastKnownRev) return;               // 이미 화면에 반영된 변경
+  requestReload('sse');
+}
+function closeStateStream() {
+  if (!stateEventSource) return;
+  try { stateEventSource.close(); } catch (_) { /* 이미 닫힘 */ }
+  stateEventSource = null;
+}
+function scheduleStreamReconnect() {
+  if (streamRetryTimer) return;
+  streamRetryTimer = setTimeout(() => { streamRetryTimer = null; startStateStream(); }, streamRetryDelay);
+  streamRetryDelay = Math.min(streamRetryDelay * 2, 15000);
+}
+function startStateStream() {
+  if (typeof EventSource !== 'function' || stateEventSource) return;
+  try {
+    const es = new EventSource('/api/events');
+    stateEventSource = es;
+    es.addEventListener('state-changed', onStateChangedFrame);
+    es.onmessage = onStateChangedFrame;      // data-only 프레임도 같은 길로(onmessage)
+    es.onopen = () => { streamRetryDelay = 1000; pollVersion(); };  // 다시 붙으면 놓친 변경을 당긴다
+    es.onerror = () => {
+      // WebView·백그라운드 전환으로 끊기면 스스로 다시 붙는다(죽은 객체는 새로 만든다).
+      if (es.readyState === 2 || es.readyState === 0) {
+        closeStateStream();
+        scheduleStreamReconnect();
+      }
+    };
+  } catch (_) { scheduleStreamReconnect(); }
+}
+// SSE가 막혀도 5초마다 rev만 받아 비교한다(백그라운드에서는 쉰다).
+async function pollVersion() {
+  if (document.hidden) return;
+  if (Date.now() < suppressRemoteUntil || isBoardBusy()) return;
+  try {
+    const v = await api('/api/version');
+    const rev = Number(v && v.rev) || 0;
+    if (rev > lastKnownRev) requestReload('version', 0);
+  } catch (_) { /* 서버가 잠깐 안 뜨면 다음 차례에 */ }
+}
+function handleVisibilityChange() {
+  if (document.hidden) return;
+  // 화면이 다시 보이면 SSE를 새로 붙이고, 놓친 변경을 한 번 당겨 온다.
+  closeStateStream();
+  streamRetryDelay = 1000;
+  startStateStream();
+  requestReload('visible', 0);
+}
+function initRealtime() {
+  startStateStream();
+  document.addEventListener('dragend', flushPendingReloadIfReady);
+  document.addEventListener('drop', () => setTimeout(flushPendingReloadIfReady, 60));
+  document.addEventListener('pointerup', () => setTimeout(flushPendingReloadIfReady, 60));
+  document.addEventListener('touchend', () => setTimeout(flushPendingReloadIfReady, 60));
+  document.addEventListener('focusout', () => setTimeout(flushPendingReloadIfReady, 60));
+  document.addEventListener('change', () => setTimeout(flushPendingReloadIfReady, 60));
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  setInterval(flushPendingReloadIfReady, 1000);   // 미뤄 둔 새로고침이 있는지 1초마다 확인
+  setInterval(pollVersion, 5000);                 // SSE가 막힌 폰도 5초 안에 따라잡는다
+}
+
 async function loadAll() {
   const st = await api('/api/status');
+  lastKnownRev = Number(st.rev) || lastKnownRev;  // 실시간 알림(rev) 기준점
   isSampleData = !!st.sampleData;
   // 영업일(11:00 KST 기준)은 서버가 알려 준다. 서버가 없거나 값을 안 주면 브라우저에서 같은 규칙로 계산.
   todayStr = st.today || (BusinessDay ? BusinessDay.businessToday() : todayLocal());
@@ -750,39 +937,61 @@ async function postExtension(bookingId, payload) {
   const body = payload && !payload.cancel
     ? { ...payload, date: payload.date || extensionBoardDate(b) }
     : payload;
+  const until = BoardMeta && BoardMeta.extensionUntil ? BoardMeta.extensionUntil(payload && payload.minutes) : '';
+  const label = b ? roomNo(b.roomId) + ' ' + (guestDisplay(b.guestName) || b.guestName) : bookingId;
+  // 0초 즉시 반영: 노란 연장 표시를 바로 그리고 확인 창을 먼저 닫는다. 실패하면 스냅샷으로 되돌린다.
+  const snap = beginOptimistic();
+  const prevPending = pendingExtension;
+  bookings = bookings.map(x => x.id === bookingId
+    ? { ...x, extension: payload && payload.cancel ? null : { minutes: payload.minutes, until, payment: payload.payment, at: new Date().toISOString() } }
+    : x);
+  setExtendSelection(null);
+  const extModal = $('#extendModal'); if (extModal) extModal.style.display = 'none';
+  pendingExtension = null;
+  paintBoardInstant();
   try {
     await api('/api/bookings/' + bookingId + '/extension', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    setExtendSelection(null);
-    $('#extendModal').style.display = 'none';
-    pendingExtension = null;
-    if (payload.cancel) showAssignMsg(`연장 취소: ${b ? roomNo(b.roomId) + ' ' + (guestDisplay(b.guestName) || b.guestName) : bookingId}`);
-    else {
-      const until = BoardMeta && BoardMeta.extensionUntil ? BoardMeta.extensionUntil(payload.minutes) : '';
-      showAssignMsg(`연장 저장: ${b ? roomNo(b.roomId) + ' ' + (guestDisplay(b.guestName) || b.guestName) : bookingId} — ${extendSelText(payload.minutes)} (${until}) · ${payload.payment === 'paid' ? '결제완료' : '결제필요'}`);
-    }
-    await loadAll();
   } catch (err) {
-    if ($('#extendMsg')) $('#extendMsg').textContent = '실패: ' + err.message;
-    else showAssignMsg('연장 실패: ' + err.message, true);
+    rollbackOptimistic(snap);
+    pendingExtension = prevPending;  // 확인 창을 다시 열어야 버튼이 살아 있다
+    if ($('#extendMsg')) {
+      $('#extendMsg').textContent = '실패: ' + err.message;
+      if (extModal) extModal.style.display = 'flex';
+    } else showAssignMsg('연장 실패: ' + err.message, true);
+    return;
   }
+  if (payload && payload.cancel) showAssignMsg(`연장 취소: ${label}`);
+  else showAssignMsg(`연장 저장: ${label} — ${extendSelText(payload.minutes)} (${until}) · ${payload.payment === 'paid' ? '결제완료' : '결제필요'}`);
+  await loadAll();
 }
 // 입실 취소 — 호실을 비워 미배정으로 돌리고 방을 빈 방으로 초기화한다.
 //   서버가 roomId=null·assignment='unassigned'로 저장하고, 캘린더 제목에서 호실 번호를 떼고,
 //   걸려 있던 연장(노란 일정)도 정리한다. 실행취소(↶)로 되돌릴 수 있다.
 async function unassignBooking(bookingId) {
+  // 입실 취소 = 호실을 비우고 미배정으로 되돌리기(POST /api/bookings/:id/unassign-room)
+  const url = '/api/bookings/' + bookingId + '/unassign-room';
   const b = bookings.find(x => x.id === bookingId);
   if (!b) return showAssignMsg('입실 취소할 예약을 찾을 수 없어요.', true);
   if (!b.roomId) return showAssignMsg('이미 미배정인 예약이에요.', true);
   const label = `${roomNo(b.roomId)} ${guestDisplay(b.guestName) || b.guestName || bookingId}`;
+  // 0초 즉시 반영: 방에서 빼고 미배정 칸에 바로 올린다. 실패하면 스냅샷으로 되돌린다.
+  const snap = beginOptimistic();
+  bookings = bookings.filter(x => x.id !== bookingId);
+  unassigned = unassigned.concat([normalizeUnassigned({ ...b, roomId: null, assignment: 'unassigned', extension: null })]);
+  justMovedIds = [];
+  paintBoardInstant();
+  let r = null;
   try {
-    const r = await api('/api/bookings/' + bookingId + '/unassign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    setExtendSelection(null);
-    showAssignMsg(`입실 취소: ${label} → 미배정 · 방 초기화${r && r.extensionRemoved ? ' · 연장 정리' : ''} (↶ 실행취소로 되돌릴 수 있어요)`);
-    justMovedIds = [];
-    await loadAll();
+    r = await api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   } catch (err) {
+    rollbackOptimistic(snap);
     showAssignMsg('입실 취소 실패: ' + err.message, true);
+    return;
   }
+  setExtendSelection(null);
+  showAssignMsg(`입실 취소: ${label} → 미배정 · 방 초기화${r && r.extensionRemoved ? ' · 연장 정리' : ''} (↶ 실행취소로 되돌릴 수 있어요)`);
+  justMovedIds = [];
+  await loadAll();
 }
 function initExtendBar() {
   const bar = $('#extendBar');
@@ -831,16 +1040,26 @@ async function assignRoom(id, roomId, opts = {}) {
       return showAssignMsg(`${room.number}호는 ${u.checkIn}~${u.checkOut}에 이미 예약이 있어요.`, true);
     }
   }
-  try {
-    const body = auto ? { auto: true } : (stack ? { roomId, stack: true } : { roomId });
-    const res = await api('/api/bookings/' + id + '/assign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // 0초 즉시 반영(낙관적 UI)
+  //  - auto: 서버가 빈 방을 고르므로 응답을 기다린다.
+  //  - chain(연쇄 이동): 다른 손님까지 옮겨지므로 서버 결과로만 그린다.
+  //  - 나머지(빈 방·겹치기): 지금 바로 카드를 옮겨 그린다.
+  const chain = !auto && chainable(u, roomId);
+  const instant = !auto && !chain;
+  const snap = instant ? beginOptimistic() : null;
+  if (instant) {
+    bookings = bookings.concat([optimisticBookingFromUnassigned(u, roomId)]);
     unassigned = unassigned.filter(x => x.id !== id);
     selectedUnassignedId = null;
-    const moved = movedStayText(res);
-    const stacked = res && res.stacked ? ` — ${res.stackCount || 2}단으로 겹쳐 넣었어요(각자 따로 뺀 수 있어요)` : '';
-    showAssignMsg(`배정 완료: ${u.title} → ${roomNo(res.booking?.roomId || roomId)}${stacked}` + moved);
-    await loadAll();
+    justMovedIds = [id];
+    paintBoardInstant();
+  }
+  let res = null;
+  try {
+    const body = auto ? { auto: true } : (stack ? { roomId, stack: true } : { roomId });
+    res = await api('/api/bookings/' + id + '/assign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   } catch (err) {
+    if (snap) rollbackOptimistic(snap);
     // 백엔드 assign API 아직 없음 → mock 배정 (화면에서만 반영, 데모용)
     if (u.mock) {
       const typeId = u.typeId || (room && room.typeId);
@@ -854,7 +1073,15 @@ async function assignRoom(id, roomId, opts = {}) {
     } else {
       showAssignMsg(err.message.includes('연박') ? err.message : '배정 실패: ' + err.message, true);
     }
+    return;
   }
+  unassigned = unassigned.filter(x => x.id !== id);
+  selectedUnassignedId = null;
+  if (!instant) justMovedIds = [id];
+  const moved = movedStayText(res);
+  const stacked = res && res.stacked ? ` — ${res.stackCount || 2}단으로 겹쳐 넣었어요(각자 따로 뺄 수 있어요)` : '';
+  showAssignMsg(`배정 완료: ${u.title} → ${roomNo(res.booking?.roomId || roomId)}${stacked}` + moved);
+  await loadAll();
 }
 
 // ---- 겹침·오버부킹 판정 (프론트 기준) ----------------------------------------
@@ -1801,22 +2028,28 @@ async function deleteUnassignedBooking(id) {
   const btn = $('#trashConfirmBtn'); if (btn) btn.disabled = true;
   const u = unassigned.find(x => x.id === id);
   const label = u ? trashLabel(u) : id;
+  // 0초 즉시 반영: 확인 창을 닫고 미배정 카드를 바로 치운다. 실패하면 스냅샷으로 되돌린다.
+  const snap = beginOptimistic();
+  closeTrashConfirm();
+  unassigned = unassigned.filter(x => x.id !== id);
+  if (selectedUnassignedId === id) selectedUnassignedId = null;
+  paintBoardInstant();
+  let r = null;
   try {
-    const r = await api('/api/bookings/' + encodeURIComponent(id), { method: 'DELETE' });
-    closeTrashConfirm();
-    const cal = (r && r.calendarUpdate) || {};
-    const calNote = cal.status === 'sent' ? ' · 구글 캘린더 일정도 지웠어요'
-      : cal.status === 'pending' ? ' · 캘린더 일정은 30분 백업이 지웁니다'
-        : '';
-    showAssignMsg(`삭제: ${label} (미배정 예약)${calNote}`);
-    await loadAll();
+    r = await api('/api/bookings/' + encodeURIComponent(id), { method: 'DELETE' });
   } catch (err) {
+    rollbackOptimistic(snap);
     trashDeleting = false;
     if (btn) btn.disabled = false;
-    const msg = $('#trashMsg');
-    if (msg) msg.textContent = '삭제 실패: ' + err.message;
-    else showAssignMsg('삭제 실패: ' + err.message, true);
+    showAssignMsg('삭제 실패: ' + err.message, true);
+    return;
   }
+  const cal = (r && r.calendarUpdate) || {};
+  const calNote = cal.status === 'sent' ? ' · 구글 캘린더 일정도 지웠어요'
+    : cal.status === 'pending' ? ' · 캘린더 일정은 30분 백업이 지웁니다'
+      : '';
+  showAssignMsg(`삭제: ${label} (미배정 예약)${calNote}`);
+  await loadAll();
 }
 // 휴지통도 드롭 대상 — 미배정 카드를 여기로 끌어다 놓으면 확인 창을 띄운다.
 // (터치는 endTouchDrag가 같은 handleDropOn으로 보낸다.)
@@ -1859,15 +2092,27 @@ async function swapRooms(idA, idB) {
   const b = bookings.find(x => x.id === idB);
   if (!a || !b) return;
   if (a.roomId === b.roomId) return showAssignMsg('같은 호실끼리는 바꿀 수 없어요.', true);
-  try {
-    const r = await api('/api/bookings/swap-rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bookingIdA: idA, bookingIdB: idB }) });
-    const moved = (r && r.swapped ? r.swapped : []).map(s => roomNo(s.roomId)).join(' ↔ ');
-    showAssignMsg(`맞바꿈: ${guestDisplay(a.guestName)} ↔ ${guestDisplay(b.guestName)}${moved ? ' (' + moved + ')' : ''}`);
+  const roomA = a.roomId, roomB = b.roomId;
+  // 0초 즉시 반영: 두 카드를 지금 자리에서 맞바꿔 그린다(호실이 둘 다 있어야 한다).
+  const instant = !!(roomA && roomB);
+  const snap = instant ? beginOptimistic() : null;
+  if (instant) {
+    bookings = bookings.map(x => (x.id === idA ? { ...x, roomId: roomB } : x.id === idB ? { ...x, roomId: roomA } : x));
     justMovedIds = [idA, idB];
-    await loadAll();
-  } catch (err) {
-    showAssignMsg('맞바꾸기 실패: ' + err.message, true);
+    paintBoardInstant();
   }
+  let r = null;
+  try {
+    r = await api('/api/bookings/swap-rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bookingIdA: idA, bookingIdB: idB }) });
+  } catch (err) {
+    if (snap) rollbackOptimistic(snap);
+    showAssignMsg('맞바꾸기 실패: ' + err.message, true);
+    return;
+  }
+  const moved = (r && r.swapped ? r.swapped : []).map(s => roomNo(s.roomId)).join(' ↔ ');
+  showAssignMsg(`맞바꿈: ${guestDisplay(a.guestName)} ↔ ${guestDisplay(b.guestName)}${moved ? ' (' + moved + ')' : ''}`);
+  justMovedIds = [idA, idB];
+  await loadAll();
 }
 // 이미 배정된 예약을 다른 빈 방으로 옮긴다(방 이동).
 async function moveBooking(id, roomId) {
@@ -1878,14 +2123,25 @@ async function moveBooking(id, roomId) {
   if (!typeFits(b.typeId, room.typeId)) return showAssignMsg('미니 방은 작아서 디럭스 예약을 옮길 수 없어요.', true);
   const clash = bookings.some(x => x.id !== id && x.status === 'confirmed' && x.roomId === roomId && x.checkIn < b.checkOut && b.checkIn < x.checkOut);
   if (clash && !chainable(b, roomId)) return showAssignMsg(`${room.number}호는 ${b.checkIn}~${b.checkOut}에 이미 예약이 있어요.`, true);
-  try {
-    const res = await api('/api/bookings/' + id + '/assign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) });
-    showAssignMsg(`방 이동: ${b.roomId ? roomNo(b.roomId) : '미배정'} → ${room.number}호 (${guestDisplay(b.guestName) || b.guestName})` + movedStayText(res));
+  // 0초 즉시 반영: 카드를 새 호실로 바로 옮겨 그린다. 연쇄 이동(clash)은 서버가 정하므로 기다린다.
+  const instant = !clash;
+  const snap = instant ? beginOptimistic() : null;
+  if (instant) {
+    bookings = bookings.map(x => (x.id === id ? { ...x, roomId } : x));
     justMovedIds = [id];
-    await loadAll();
-  } catch (err) {
-    showAssignMsg(err.message.includes('연박') ? err.message : '방 이동 실패: ' + err.message, true);
+    paintBoardInstant();
   }
+  let res = null;
+  try {
+    res = await api('/api/bookings/' + id + '/assign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) });
+  } catch (err) {
+    if (snap) rollbackOptimistic(snap);
+    showAssignMsg(err.message.includes('연박') ? err.message : '방 이동 실패: ' + err.message, true);
+    return;
+  }
+  showAssignMsg(`방 이동: ${b.roomId ? roomNo(b.roomId) : '미배정'} → ${room.number}호 (${guestDisplay(b.guestName) || b.guestName})` + movedStayText(res));
+  justMovedIds = [id];
+  await loadAll();
 }
 
 function roomNo(id) { const r = rooms.find(x => x.id === id); return (r ? r.number : String(id).replace(/^R/, '')) + '호'; }
@@ -2228,6 +2484,8 @@ $('#icsBtn').onclick = async () => {
 };
 
 loadAll();
+// 다른 폰·인터넷 창의 변경을 새로고침 없이 따라온다(SSE + 5초 버전 체크).
+initRealtime();
 initLargeText();
 $('#undoBtn').onclick = doUndo;
 if ($('#memoAddBtn')) $('#memoAddBtn').onclick = addMemo;
