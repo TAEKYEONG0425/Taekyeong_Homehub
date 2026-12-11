@@ -3,16 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>StayOps — 모텔 통합 예약/가격/경쟁가 (프로토타입)</title>
+<title>해밀 — 모텔 통합 예약/가격/경쟁가</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icon-512.png">
+<link rel="apple-touch-icon" href="icon-512.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <h1>StayOps <span class="badge" id="dataBadge">샘플 데이터</span></h1>
+  <h1><span class="logo">H</span> 해밀 <span class="badge" id="dataBadge">샘플 데이터</span></h1>
   <p id="motelName">모텔 이름 불러오는 중…</p>
-  <p><span id="remainBadge" class="remain-badge">잔여 확인 중…</span></p>
+  <div class="datenav">
+    <button id="prevBtn" type="button">◀</button>
+    <span id="dateLabel">—</span>
+    <span id="remainBadge" class="remain-badge">잔여 확인 중…</span>
+    <button id="nextBtn" type="button">▶</button>
+  </div>
   <p class="note" id="dataNote">이 화면의 예약·가격·경쟁가 숫자는 모두 샘플/데모 데이터입니다. 실제 예약이 아닙니다.</p>
-  <!-- 3단 메뉴 (링콩앱식): 예약관리 / 객실관리 / 설정. 프론트 다듬기는 콩 담당, 여기는 탭 전환 뼈대만. -->
+  <!-- 3단 메뉴 (링콩앱식): 예약관리 / 객실관리 / 설정 -->
   <nav id="mainNav">
     <button class="maintab active" data-main="bookings">예약관리</button>
     <button class="maintab" data-main="rooms">객실관리</button>
@@ -28,16 +36,21 @@
   <div id="main-bookings" class="mainpage active">
   <section id="tab-calendar" class="tabpage active">
     <div class="controls">
-      <label>보기 <select id="viewSel"><option value="day">일간</option><option value="week" selected>주간</option><option value="month">월간</option></select></label>
       <label>객실 타입 <select id="typeFilter"><option value="">전체</option></select></label>
       <label>채널 <select id="channelFilter"><option value="">전체</option></select></label>
-      <label>기준일 <input type="date" id="baseDate"></label>
-      <button id="prevBtn">◀ 이전</button><button id="nextBtn">다음 ▶</button>
     </div>
     <div id="legend" class="legend"></div>
     <div id="summary" class="summary"></div>
     <div id="typeRemain" class="type-remain"></div>
-    <div id="calendar" class="calendar"></div>
+    <h3>주간 달력 (7일)</h3>
+    <div id="calendar" class="weekcal"></div>
+    <h3>호실 카드판</h3>
+    <p class="hint">배정된 방은 채널 배지 + 손님 이름, 빈 방은 점선 카드입니다. 미배정 손님을 빈 방 카드로 끌어다 놓거나, 손님을 눌러 선택한 뒤 빈 방 카드를 누르면 바로 배정됩니다.</p>
+    <div id="roomBoard"></div>
+    <h3>미배정 예약 <span id="unassignedCount" class="badge">0건</span></h3>
+    <p class="hint">호실이 정해지지 않은 예약입니다 (캘린더 제목이 "디럭스-·미니-·대실-"로 시작). 카드를 빈 방 카드로 끌어다 놓거나, 카드를 눌러 선택한 뒤 빈 방 카드를 누르세요. 모바일에서는 선택 후 방 누르기를 쓰세요.</p>
+    <div id="unassignedList" class="unassigned-list"></div>
+    <div id="assignMsg" class="summary" style="display:none"></div>
     <h3>예약 추가 (수기)</h3>
     <form id="addForm" class="form">
       <label>객실 <select id="fRoom" required></select></label>
@@ -101,7 +114,14 @@
   </div>
   <div id="main-rooms" class="mainpage">
     <section>
-      <h2>객실관리 (입실/퇴실/청소)</h2>
+      <h2>객실관리</h2>
+      <div class="embed">
+        <b>해밀스테이 · 객실 화면</b>
+        <span class="url" id="roomsScreenUrl">https://williams-dive-contributing-aspects.trycloudflare.com/</span>
+        <a class="go" id="roomsScreenLink" href="https://williams-dive-contributing-aspects.trycloudflare.com/" target="_blank" rel="noopener">객실 화면 열기</a>
+        <p class="embed-note">직접 가져오면 403이라 화면을 안에 넣지 못하고 링크로 연결합니다. 주소는 설정 탭에서 바꿀 수 있습니다.</p>
+      </div>
+      <h3>객실 상태 (입실/퇴실/청소)</h3>
       <p class="note">오늘 기준 객실 상태입니다. 입실/퇴실 버튼을 누르면 해당 객실의 예약 상태가 바뀝니다.</p>
       <table id="roomControlTable"><thead><tr><th>객실</th><th>타입</th><th>상태</th><th>오늘 손님</th><th>관리</th></tr></thead><tbody></tbody></table>
     </section>
@@ -110,7 +130,7 @@
     <section>
       <h2>설정</h2>
       <form id="settingsForm" class="form">
-        <label>객실 화면 외부 URL <input id="setRoomsScreen" placeholder="https://… (없으면 비워둠)"></label>
+        <label>객실 화면 외부 URL <input id="setRoomsScreen" placeholder="https://williams-dive-contributing-aspects.trycloudflare.com/"></label>
         <label>대시보드 외부 URL <input id="setDashboard" placeholder="https://… (없으면 비워둠)"></label>
         <label>경쟁 모텔 반경(km) <input type="number" id="setRadius" value="3" step="0.5"></label>
         <button type="submit">설정 저장</button>
