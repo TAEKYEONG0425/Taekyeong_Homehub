@@ -118,8 +118,7 @@ async function loadAll() {
     if ($('#fIn')) $('#fIn').value = st.today;
     if ($('#fOut')) $('#fOut').value = addDays(st.today, 1);
   }
-  $('#motelName').textContent = st.motelName + ' · 오늘 ' + st.today + ' · 잔여 ' + st.remainingToday + '/' + st.roomsTotal + '실'
-    + (st.unassignedCount ? ' · 미배정 ' + st.unassignedCount + '건' : '');
+  $('#motelName').textContent = st.motelName;
   // 실제 캘린더 데이터면 머리말의 '샘플 데이터' 표기를 바꾼다.
   const badge = $('#dataBadge'), note = $('#dataNote');
   if (badge && note) {
@@ -133,10 +132,11 @@ async function loadAll() {
   }
   const rb = $('#remainBadge');
   const rem = st.remainingToday, tot = st.roomsTotal;
-  if (rem <= 0) { rb.className = 'remain-badge danger'; rb.textContent = '잔여 ' + rem + '실 — 만실'; }
-  else if (rem <= 2) { rb.className = 'remain-badge danger'; rb.textContent = '잔여 ' + rem + '실 — 마감 임박!'; }
-  else if (rem <= 4) { rb.className = 'remain-badge warn'; rb.textContent = '잔여 ' + rem + '실 — 얼마 안 남음'; }
-  else { rb.className = 'remain-badge'; rb.textContent = '잔여 ' + rem + '실 / 총 ' + tot + '실'; }
+  if (rem <= 0) { rb.className = 'remain-badge danger'; rb.textContent = '만실 0/' + tot + '실'; }
+  else if (rem <= 2) { rb.className = 'remain-badge danger'; rb.textContent = '잔여 ' + rem + '/' + tot + '실 · 마감 임박'; }
+  else if (rem <= 4) { rb.className = 'remain-badge warn'; rb.textContent = '잔여 ' + rem + '/' + tot + '실 · 거의 만실'; }
+  else { rb.className = 'remain-badge'; rb.textContent = '잔여 ' + rem + '/' + tot + '실'; }
+  rb.title = '오늘 기준 · 대실 포함 잔여';
   ({ rooms, roomTypes: types } = await api('/api/rooms'));
   channels = await api('/api/channels');
   const allBookings = await api('/api/bookings');
@@ -148,16 +148,31 @@ async function loadAll() {
   comps = await api('/api/competitors?radiusKm=' + radiusKm);
   await loadChannelStatus();
   await loadChannelJobs();
-  $('#legend').innerHTML = channels.map(c => `<span style="background:${c.color}">${c.name}</span>`).join('');
+  $('#legend').innerHTML = channels.map(c => `<span class="lg"><i style="background:${c.color}"></i>${c.name.replace(' (NOL)', '')}</span>`).join('');
   const tf = $('#typeFilter'); tf.innerHTML = '<option value="">전체</option>' + types.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
   const cf = $('#channelFilter'); cf.innerHTML = '<option value="">전체</option>' + channels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
   $('#fChannel').innerHTML = channels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
   $('#simType').innerHTML = types.map(t => `<option value="${t.id}">${t.name} (${fmt(t.basePrice)})</option>`).join('');
-  renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderBookings(); renderRules(); renderComps();
+  renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderBookings(); renderRules(); renderComps();
+  $('#bookingCount').textContent = '확정 ' + bookings.length + '건';
+}
+
+// 헤더 요약(숙박·대실·미배정) — 기준일에 맞춰 갱신
+function renderKpis() {
+  const day = baseDate || todayStr;
+  const stay = bookings.filter(b => b.status === 'confirmed' && b.kind !== 'dayuse' && b.checkIn <= day && day < b.checkOut).length;
+  const dayuse = bookings.filter(b => b.status === 'confirmed' && b.kind === 'dayuse' && b.checkIn === day).length;
+  const un = unassigned.length;
+  const s = $('#kpiStay'), d = $('#kpiDayuse'), u = $('#kpiUnassigned');
+  if (s) s.innerHTML = '숙박 <b>' + stay + '</b>';
+  if (d) d.innerHTML = '대실 <b>' + dayuse + '</b>';
+  if (u) { u.innerHTML = '미배정 <b>' + un + '</b>'; u.classList.toggle('has', un > 0); }
 }
 
 function renderDateNav() {
-  $('#dateLabel').textContent = baseDate.slice(5, 7) + '/' + baseDate.slice(8) + ' (' + weekdayOf(baseDate) + ')';
+  const m = Number(baseDate.slice(5, 7)), d = Number(baseDate.slice(8));
+  $('#dateLabel').innerHTML = m + '/' + d + ' <span class="dw">(' + weekdayOf(baseDate) + ')</span>'
+    + (baseDate === todayStr ? ' <span class="today-dot">오늘</span>' : '');
 }
 
 // ---- 미배정 예약 ------------------------------------------------------------
@@ -181,7 +196,7 @@ function normalizeUnassigned(b) {
   }
   return { id: b.id, title, typeId, stayType, channel, guestName: guestName || title, checkIn: b.checkIn, checkOut: b.checkOut, timeRange, transport, mock: !!b.mock };
 }
-// 백엔드 미배정 API가 아직 없어서 화면 확인용 mock 데이터.
+// 샘플 모드에서 미배정 목록이 비어 있을 때만 쓰는 화면 확인용 데이터.
 // 실제 백엔드(쿵: 구글 캘린더 파서 + POST /api/bookings/:id/assign-room)가 올라오면
 // /api/bookings/unassigned 응답을 쓰게 되고 이 mock은 안 뜬다.
 function mockUnassigned() {
@@ -192,16 +207,9 @@ function mockUnassigned() {
   ];
 }
 async function loadUnassigned() {
-  try {
-    const list = await api('/api/bookings/unassigned');
-    const seen = new Set(unassigned.map(u => u.id));
-    for (const b of (Array.isArray(list) ? list : [])) {
-      const u = normalizeUnassigned(b);
-      if (!seen.has(u.id)) { unassigned.push(u); seen.add(u.id); }
-    }
-    return;
-  } catch (e) { /* 백엔드 미구현: mock으로 동작 확인 */ }
-  if (!unassigned.length) unassigned = mockUnassigned();
+  // 미배정은 /api/bookings의 assignment:'unassigned'(roomId 없음)에서 이미 분리해 왔다.
+  // 예전 /api/bookings/unassigned 호출은 서버에 없어 404 콘솔 오류만 만들었다.
+  if (!unassigned.length && isSampleData) unassigned = mockUnassigned();
 }
 // 방 크기 순서: 미니(1) < 디럭스(2). 미니 손님은 디럭스 방에도 배정 가능(실제 캘린더에도 302·305·506 같은 디럭스 호실에 미니 손님이 있음).
 // 반대로 디럭스 예약을 미니 방에 넣는 것만 막는다. 대실·타입 미확인은 막지 않음.
@@ -221,13 +229,17 @@ function renderUnassigned() {
   const n = unassigned.length;
   $('#unassignedCount').textContent = n + '건';
   const wrap = $('#unassignedList');
-  if (!n) { wrap.innerHTML = '<div class="summary">미배정 예약이 없습니다.</div>'; return; }
+  if (!n) { wrap.innerHTML = '<div class="empty-note">미배정 예약이 없습니다.</div>'; return; }
   wrap.innerHTML = unassigned.map(u => {
     const free = freeRoomsFor(u);
-    const typeName = u.typeId ? (types.find(t => t.id === u.typeId)?.name || u.typeId) : '대실(아무 방)';
-    return `<div class="un-card${selectedUnassignedId === u.id ? ' selected' : ''}" draggable="true" data-uid="${u.id}" style="border-left-color:${chColor(u.channel)}">
-      <div class="un-title">${u.title}</div>
-      <div class="un-meta">${chName(u.channel)} · ${typeName} · ${u.stayType}${u.timeRange ? ' ' + u.timeRange : ''}${u.transport ? ' · ' + (u.transport === '차' ? '차량' : '도보') : ''} · ${u.checkIn || ''} ~ ${u.checkOut || ''}</div>
+    const typeName = u.typeId ? (types.find(t => t.id === u.typeId)?.name || u.typeId) : '대실';
+    const inD = u.checkIn ? u.checkIn.slice(5, 7) + '/' + u.checkIn.slice(8) : '';
+    const outD = u.checkOut ? u.checkOut.slice(5, 7) + '/' + u.checkOut.slice(8) : '';
+    const dateStr = inD ? inD + (outD && outD !== inD ? '–' + outD : '') : '날짜 미정';
+    return `<div class="un-card${selectedUnassignedId === u.id ? ' selected' : ''}" draggable="true" data-uid="${u.id}" style="--ch:${chColor(u.channel)}" title="${u.title}">
+      <div class="un-top"><span class="un-name">${u.guestName || u.title}</span><span class="un-ch" style="background:${chColor(u.channel)}">${chShort(u.channel)}</span></div>
+      <div class="un-meta">${typeName} · ${u.stayType}${u.timeRange ? ' ' + u.timeRange : ''}${u.transport ? ' · ' + (u.transport === '차' ? '차량' : '도보') : ''}</div>
+      <div class="un-meta2">${dateStr} · ${chName(u.channel)}</div>
       <div class="assign-row">
         <select data-room-sel="${u.id}">${free.length ? free.map(r => `<option value="${r.id}">${r.number}호 (${types.find(t => t.id === r.typeId)?.name || ''})</option>`).join('') : '<option value="">배정 가능한 방 없음</option>'}</select>
         <button data-assign="${u.id}" ${free.length ? '' : 'disabled'}>배정</button>
@@ -253,8 +265,11 @@ function renderUnassigned() {
 function selectUnassigned(id) {
   selectedUnassignedId = id;
   document.querySelectorAll('.un-card').forEach(c => c.classList.toggle('selected', c.dataset.uid === id));
+  $('#roomBoard').classList.toggle('assigning', !!id);
   const u = unassigned.find(x => x.id === id);
-  showAssignMsg(`선택됨: ${u ? u.title : id} — 배정할 빈 방 카드를 눌러주세요.`);
+  showAssignMsg(`선택됨: ${u ? (u.guestName || u.title) : id} — 아래 호실 카드판의 빈 방을 눌러주세요.`);
+  const board = $('#roomBoard');
+  if (board && window.innerWidth > 1000) board.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 function showAssignMsg(text, isErr) {
   const el = $('#assignMsg');
@@ -370,17 +385,21 @@ function renderChannelBadges() {
   if (!wrap) return;
   wrap.innerHTML = CHANNEL_ORDER.map(id => {
     const meta = channels.find(c => c.id === id);
-    const name = meta ? meta.name : id;
+    const name = meta ? meta.name.replace(' (NOL)', '') : id;
     const color = meta ? meta.color : '#999';
     const s = chStatusById(id);
-    if (!s) return `<span class="ch-badge unknown"><span class="dot"></span><b>${name}</b> 미연결/확인 중</span>`;
-    const conn = s.hasSession ? '연결됨' : '미연결';
-    const cls = s.hasSession ? 'on' : 'off';
-    const closed = s.todayClosed ? '<span class="closed">오늘 마감</span>' : '';
-    const sync = s.lastSyncAt ? `<span class="sync">동기화 ${fmtSyncTime(s.lastSyncAt)}</span>` : '<span class="sync">동기화 —</span>';
-    const pend = s.pendingJobs ? `<span class="sync">대기 ${s.pendingJobs}건</span>` : '';
-    const err = s.lastError ? `<span class="sync" style="color:#b71c1c">${s.lastError}</span>` : '';
-    return `<span class="ch-badge ${cls}"><span class="dot" style="background:${s.hasSession ? color : '#b71c1c'}"></span><b>${name}</b> ${conn} ${closed} ${sync} ${pend} ${err}</span>`;
+    if (!s) return `<span class="ch-chip unknown" title="${name} · 미연결/확인 중"><i class="dot"></i><span class="ch-name">${name}</span><span class="ch-meta">확인 중</span></span>`;
+    const on = !!s.hasSession;
+    const bits = [on ? '연결됨' : '미연결'];
+    if (s.lastSyncAt) bits.push('동기화 ' + fmtSyncTime(s.lastSyncAt));
+    if (s.pendingJobs) bits.push('대기 ' + s.pendingJobs + '건');
+    if (s.todayClosed) bits.push('오늘 마감');
+    if (s.lastError) bits.push('오류: ' + s.lastError);
+    const tip = name + ' · ' + bits.join(' · ');
+    const closed = s.todayClosed ? '<span class="ch-closed">마감</span>' : '';
+    const pend = s.pendingJobs ? `<span class="ch-pend" title="대기 ${s.pendingJobs}건">${s.pendingJobs}</span>` : '';
+    const metaTxt = s.lastSyncAt ? fmtSyncTime(s.lastSyncAt) : (on ? '연결' : '미연결');
+    return `<span class="ch-chip ${on ? 'on' : 'off'}" style="--ch:${on ? color : '#e06a6a'}" title="${tip}" aria-label="${tip}"><i class="dot"></i><span class="ch-name">${name}</span>${closed}${pend}<span class="ch-meta">${metaTxt}</span></span>`;
   }).join('');
 }
 
@@ -411,6 +430,8 @@ function renderChannelJobs(anyOk) {
     return;
   }
   if (cnt) cnt.textContent = channelJobs.length + '건';
+  const tt = $('#jobsToggleText');
+  if (tt && !jobsOpen) tt.textContent = '실행 작업 ' + channelJobs.length + '건 보기';
   if (!channelJobs.length) { wrap.innerHTML = '<div class="summary">최근 채널 실행 작업이 없습니다.</div>'; return; }
   wrap.innerHTML = channelJobs.map(j => {
     const st = JOB_STATUS_KO[j.status] || j.status;
@@ -472,6 +493,18 @@ $('#syncBtn').onclick = async () => {
     await loadChannelStatus(); await loadChannelJobs();
   } catch (err) { channelActionMsg('동기화 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
 };
+let jobsOpen = false;
+function setJobsOpen(open) {
+  jobsOpen = open;
+  const btn = $('#jobsToggle'), body = $('#jobsBody'), txt = $('#jobsToggleText');
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+  if (body) body.hidden = !open;
+  if (txt) txt.textContent = open ? '채널 실행 작업 접기' : '실행 작업 ' + channelJobs.length + '건 보기';
+}
+$('#jobsToggle').onclick = () => {
+  setJobsOpen(!jobsOpen);
+  if (jobsOpen) loadChannelJobs();
+};
 $('#jobRefreshBtn').onclick = async () => { await loadChannelJobs(); };
 
 // ---- 주간 달력 (일자로 길게 7일) — 연박은 하나의 긴 바로 이어서 표시 --------
@@ -531,18 +564,24 @@ function renderWeekly() {
   assignLanes(bars);
   let html = '<div class="weekgrid">';
   dates.forEach((d, i) => {
-    html += `<div class="weekday-head" style="grid-column:${i + 1};grid-row:1">${d.slice(5, 7)}/${d.slice(8)} (${weekdayOf(d)})${d === todayStr ? ' · 오늘' : ''}${obDates.has(d) ? '<span class="ob-badge">오버부킹!</span>' : ''}</div>`;
+    const ob = obDates.has(d);
+    html += `<div class="weekday-head${d === todayStr ? ' today' : ''}" style="grid-column:${i + 1};grid-row:1" title="${d} (${weekdayOf(d)})"><span class="wd">${weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${ob ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}</div>`;
   });
   if (!bars.length) {
     html += '<div class="wempty" style="grid-column:1 / -1;grid-row:2">예약 없음</div>';
   } else {
     for (const bar of bars) {
       const b = bar.b;
-      const tag = b.kind === 'dayuse' && b.timeRange ? ` 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : '';
-      const moveTag = bookingHasMove(b) ? '<span class="wbk-tag move">방 이동</span>' : '';
+      const isDay = b.kind === 'dayuse';
+      const move = bookingHasMove(b);
+      const cls = 'wbk-bar' + (isDay ? ' dayuse' : '') + (move ? ' move' : '');
+      const tag = isDay && b.timeRange
+        ? `<span class="wbk-tag">대실 ${b.timeRange.startHour}–${b.timeRange.endHour}</span>`
+        : (move ? '<span class="wbk-tag">이동</span>' : '');
       const contL = bar.contL ? '<span class="wbk-cont">◀</span>' : '';
       const contR = bar.contR ? '<span class="wbk-cont">▶</span>' : '';
-      html += `<div class="wbk-bar" data-bid="${b.id}" data-start="${b.checkIn}" data-nights="${bar.span}" style="grid-column:${bar.start + 1} / span ${bar.span};grid-row:${bar.lane + 2};background:${chColor(b.channel)}">${contL}<span class="wbk-ch">${chShort(b.channel)}</span> <span class="wbk-name">${b.guestName || ''}</span> <span class="wbk-room">${b.roomId ? roomNo(b.roomId) : '미배정'}</span>${tag ? `<span class="wbk-tag">${tag}</span>` : ''}${moveTag}${contR}</div>`;
+      const tip = `${chName(b.channel)} · ${b.guestName || ''} · ${b.roomId ? roomNo(b.roomId) : '미배정'} · ${b.checkIn}~${b.checkOut}${isDay && b.timeRange ? ` · 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : ''}${move ? ' · 방 이동 필요' : ''}`;
+      html += `<div class="${cls}" data-bid="${b.id}" data-start="${b.checkIn}" data-nights="${bar.span}" style="grid-column:${bar.start + 1} / span ${bar.span};grid-row:${bar.lane + 2};${isDay ? '' : 'background:' + chColor(b.channel)}" title="${tip}">${contL}<span class="wbk-ch">${chShort(b.channel)}</span><span class="wbk-room">${b.roomId ? roomNo(b.roomId).replace('호', '') : '미정'}</span><span class="wbk-name">${b.guestName || ''}</span>${tag}${contR}</div>`;
     }
   }
   html += '</div>';
@@ -551,15 +590,15 @@ function renderWeekly() {
   const inRange = bookings.filter(b => b.status === 'confirmed' && b.checkIn <= end && baseDate < b.checkOut).length;
   const obList = [...obDates].map(d => `${d} 숙박 ${overnightCount(d)}건`).join(', ');
   $('#summary').innerHTML = `<b>${baseDate} ~ ${end} (7일)</b> · 예약 ${inRange}건 · 표시 객실 ${rooms.length}개${isSampleData ? ' (샘플)' : ''}${obList ? ` · <b style="color:red">오버부킹: ${obList}</b>` : ''}`;
-  // 타입별 잔여 (기준일 기준): 1실 이하 빨강, 2실 이하 주황
+  // 타입별 잔여 (기준일): 대실 포함 — 헤더 '잔여'와 같은 기준
   const typeChips = types.map(t => {
     const tRooms = rooms.filter(r => r.typeId === t.id);
     if (!tRooms.length) return '';
-    const tRem = tRooms.filter(r => !bookings.some(x => x.roomId === r.id && x.status === 'confirmed' && x.checkIn <= baseDate && baseDate < x.checkOut)).length;
+    const tRem = tRooms.filter(r => !bookings.some(x => x.roomId === r.id && x.status === 'confirmed' && (x.kind === 'dayuse' ? x.checkIn === baseDate : (x.checkIn <= baseDate && baseDate < x.checkOut)))).length;
     const low = tRem < tRooms.length; // 전실이 비어 있으면 경고 아님
     const cls = low && tRem <= 1 ? 'chip danger' : low && tRem <= 2 ? 'chip warn' : 'chip';
-    const warn = low && tRem <= 1 ? ' — 얼마 안 남음!' : low && tRem <= 2 ? ' — 주의' : '';
-    return `<span class="${cls}">${t.name} 잔여 ${tRem}/${tRooms.length}실${warn}</span>`;
+    const warn = low && tRem <= 1 ? ' · 마감 임박' : low && tRem <= 2 ? ' · 주의' : '';
+    return `<span class="${cls}" title="${t.name} 잔여 (대실 포함)">${t.name} ${tRem}/${tRooms.length}실${warn}</span>`;
   }).join('');
   $('#typeRemain').innerHTML = typeChips;
   renderCloseBar();
@@ -574,21 +613,34 @@ function renderBoard() {
     const floorRooms = nums.map(n => rooms.find(r => r.number === n)).filter(Boolean)
       .filter(r => !tf || !r.typeId || r.typeId === tf);
     if (!floorRooms.length) continue;
-    html += `<h4>${floorName}</h4><div class="board">`;
+    const floorOcc = floorRooms.filter(r => bookings.some(b => b.roomId === r.id && occupiesOn(b, baseDate))).length;
+    html += `<div class="floor"><div class="floor-head"><b>${floorName}</b><span>투숙 ${floorOcc} · 빈 방 ${floorRooms.length - floorOcc}</span></div><div class="board">`;
     for (const r of floorRooms) {
       const hits = bookingsOn(baseDate, r.id);
       if (hits.length) {
         const b = hits[0];
-        const tag = b.kind === 'dayuse' && b.timeRange ? ` 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : '';
-        const extra = hits.length > 1 ? `<span class="rc-extra">방 이동</span>` : '';
-        html += `<div class="room-card occupied"><span class="rc-no">${r.number}호</span><span class="rc-badge" style="background:${chColor(b.channel)}">${chShort(b.channel)}</span><span class="rc-name">${b.guestName || ''}${tag}</span>${extra}</div>`;
+        const isDay = b.kind === 'dayuse';
+        const move = hits.length > 1 || bookingHasMove(b);
+        const cls = ['room-card', 'occupied', isDay ? 'dayuse' : '', move ? 'move' : ''].filter(Boolean).join(' ');
+        const dayTag = isDay ? `<span class="rc-tag day">대실${b.timeRange ? ' ' + b.timeRange.startHour + '–' + b.timeRange.endHour : ''}</span>` : '';
+        const moveTag = move ? '<span class="rc-tag move">이동</span>' : '';
+        const tip = `${r.number}호 · ${chName(b.channel)} · ${b.guestName || ''}${isDay ? ' · 대실' : ''}${move ? ' · 방 이동 필요' : ''}`;
+        html += `<div class="${cls}" style="--ch:${chColor(b.channel)}" title="${tip}">
+          <div class="rc-top"><span class="rc-no">${r.number}</span><span class="rc-chip">${chShort(b.channel)}</span></div>
+          <span class="rc-name">${b.guestName || '—'}</span>
+          <span class="rc-tags">${dayTag}${moveTag}</span>
+        </div>`;
       } else {
-        html += `<div class="room-card free droptarget" data-room="${r.id}" data-date="${baseDate}"><span class="rc-no">${r.number}호</span><span class="rc-empty">빈 방</span></div>`;
+        html += `<div class="room-card free droptarget" data-room="${r.id}" data-date="${baseDate}" title="${r.number}호 빈 방"><span class="rc-no">${r.number}</span><span class="rc-empty">빈 방</span></div>`;
       }
     }
-    html += '</div>';
+    html += '</div></div>';
   }
   $('#roomBoard').innerHTML = html;
+  $('#roomBoard').classList.toggle('assigning', !!selectedUnassignedId);
+  const occAll = rooms.filter(r => bookings.some(b => b.roomId === r.id && occupiesOn(b, baseDate))).length;
+  const bs = $('#boardSub');
+  if (bs) bs.textContent = `${baseDate.slice(5, 7)}/${baseDate.slice(8)} (${weekdayOf(baseDate)})${baseDate === todayStr ? ' · 오늘' : ''} · 빈 방 ${rooms.length - occAll}`;
   // 미배정 카드 드롭: 빈 방 카드에 떨어뜨리면 해당 방으로 배정
   document.querySelectorAll('#roomBoard .droptarget').forEach(cell => {
     cell.ondragover = e => { e.preventDefault(); cell.classList.add('drop-ok'); };
@@ -600,7 +652,11 @@ function renderBoard() {
     };
     // 터치 배정: 미배정 손님을 먼저 선택한 뒤 빈 방 카드를 누르면 배정
     cell.onclick = () => {
-      if (!selectedUnassignedId) return;
+      if (!selectedUnassignedId) {
+        showAssignMsg(cell.dataset.room.replace(/^R/, '') + '호 빈 방 — 배정할 미배정 손님을 먼저 선택하세요.');
+        $('#unassignedCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
       assignRoom(selectedUnassignedId, cell.dataset.room);
     };
   });
@@ -656,7 +712,13 @@ $('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(
 $('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); };
 
 // 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니/대실)으로 받는다. 호실은 미배정으로 들어간다.
-$('#addOpenBtn').onclick = () => { $('#addModal').style.display = 'block'; };
+function openAddModal() { $('#addModal').style.display = 'flex'; }
+$('#addOpenBtn').onclick = openAddModal;
+$('#fabAdd').onclick = openAddModal;
+$('#kpiUnassigned').onclick = () => {
+  const el = $('#unassignedCard');
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
 $('#addCloseBtn').onclick = () => { $('#addModal').style.display = 'none'; };
 $('#addModal').onclick = (e) => { if (e.target.id === 'addModal') $('#addModal').style.display = 'none'; };
 $('#fType').onchange = () => { $('#fTimeWrap').style.display = $('#fType').value === 'DAYUSE' ? '' : 'none'; };
