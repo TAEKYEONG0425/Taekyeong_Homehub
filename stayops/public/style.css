@@ -149,3 +149,31 @@ textarea{width:100%}
   .wbk-bar{font-size:10px}
   .wbk{font-size:10px}
 }
+/* 5개 채널 연동 */
+.ch-badges{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.ch-badge{background:#fff;border:1px solid #ddd;border-radius:16px;padding:6px 12px;font-size:13px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.ch-badge .dot{width:10px;height:10px;border-radius:50%;background:#bdbdbd;flex:none}
+.ch-badge.on .dot{background:#1a7f4b}
+.ch-badge.off .dot{background:#b71c1c}
+.ch-badge .closed{color:#b71c1c;font-weight:700}
+.ch-badge .sync{color:#555;font-size:12px}
+.ch-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+#closeTodayBtn{background:#b71c1c}
+#openOneBtn{background:#1a7f4b}
+#syncBtn{background:#1a2a3a}
+.job-list{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.job-card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px 12px;font-size:13px}
+.job-card .job-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.job-status{border-radius:10px;padding:2px 8px;font-size:12px;font-weight:700}
+.job-status.done{background:#e8f5e9;color:#1b5e20}
+.job-status.failed{background:#fdecea;color:#b71c1c}
+.job-status.needs_approval{background:#fff3e0;color:#e65100}
+.job-status.queued,.job-status.pending_bridge{background:#eceff1;color:#37474f}
+.job-status.claimed,.job-status.running{background:#e3f2fd;color:#1565c0}
+.job-meta{color:#555;font-size:12px;margin-top:4px}
+.job-error{color:#b71c1c;font-size:12px;margin-top:4px}
+.job-evidence{font-size:12px;margin-top:4px}
+.dryrun-tag{background:#fff3e0;color:#e65100;border-radius:10px;padding:1px 7px;font-size:11px;font-weight:700}
+@media (max-width:640px){
+  .ch-actions button{width:100%}
+}

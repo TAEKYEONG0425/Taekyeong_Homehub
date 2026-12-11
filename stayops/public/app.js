@@ -61,10 +61,38 @@ async function loadSettings() {
   $('#setRoomsScreen').value = s.externalUrls?.roomsScreen || '';
   $('#setDashboard').value = s.externalUrls?.dashboard || '';
   $('#setRadius').value = s.competitorRadiusKm ?? 3;
+  // 채널 연동 설정 (백엔드 없으면 기본값/확인 중)
+  const ac = $('#setAutoClose');
+  if (ac) ac.checked = s.autoCloseChannels === true;
+  const accounts = s.channelAccounts || {};
+  for (const id of CHANNEL_ORDER) {
+    const input = $('#setAcct-' + id);
+    if (input) input.placeholder = accounts[id] ? ('저장됨: ' + maskAccount(accounts[id])) : '현행 유지 (비워두면 그대로)';
+  }
+  renderBridgeStatus(s.bridge || bridgeInfo);
+}
+function maskAccount(v) {
+  const s = String(v || '');
+  if (s.length <= 2) return '••';
+  return s.slice(0, 2) + '•••' + s.slice(-1);
+}
+function renderBridgeStatus(bridge) {
+  const el = $('#bridgeStatus');
+  if (!el) return;
+  if (!bridge) { el.textContent = '브리지 연결 상태: 확인 중 (채널 백엔드 준비 중)'; return; }
+  const on = bridge.connected === true || bridge.online === true;
+  const last = bridge.lastPresenceAt || bridge.lastSeenAt || bridge.lastPresence || null;
+  el.textContent = '브리지 연결 상태: ' + (on ? '연결됨' : '끊김') + (last ? ' · 마지막 presence ' + last : ' · 마지막 presence —');
 }
 $('#settingsForm').onsubmit = async e => {
   e.preventDefault();
-  await api('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ externalUrls: { roomsScreen: $('#setRoomsScreen').value, dashboard: $('#setDashboard').value }, competitorRadiusKm: Number($('#setRadius').value) || 3 }) });
+  const accounts = {};
+  for (const id of CHANNEL_ORDER) {
+    const input = $('#setAcct-' + id);
+    const v = input ? input.value.trim() : '';
+    if (v) accounts[id] = v; // 비워두면 현행 유지 (보내지 않음)
+  }
+  await api('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ externalUrls: { roomsScreen: $('#setRoomsScreen').value, dashboard: $('#setDashboard').value }, competitorRadiusKm: Number($('#setRadius').value) || 3, autoCloseChannels: $('#setAutoClose') ? $('#setAutoClose').checked : false, channelAccounts: accounts }) });
   $('#settingsMsg').textContent = '저장됨';
   // 객실관리 탭 임베드 주소도 바로 바꾼다
   const url = $('#setRoomsScreen').value || ROOMS_SCREEN_DEFAULT;
@@ -113,6 +141,8 @@ async function loadAll() {
   await loadUnassigned(); // 백엔드 미배정 API 시도, 없으면 mock
   rules = await api('/api/pricing/rules');
   comps = await api('/api/competitors?radiusKm=' + radiusKm);
+  await loadChannelStatus();
+  await loadChannelJobs();
   $('#legend').innerHTML = channels.map(c => `<span style="background:${c.color}">${c.name}</span>`).join('');
   const tf = $('#typeFilter'); tf.innerHTML = '<option value="">전체</option>' + types.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
   const cf = $('#channelFilter'); cf.innerHTML = '<option value="">전체</option>' + channels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
@@ -301,6 +331,143 @@ function renderCloseBar() {
     bar.style.display = 'none';
   }
 }
+
+// ---- 5개 채널 연동 ----------------------------------------------------------
+// 쿵 백엔드 /api/channels/* 스펙 그대로. API가 아직 없으면 "미연결/확인 중"으로만
+// 표시하고, 가짜 연결/성공을 꾸미지 않는다. 실제 외부 마감/오픈 테스트 금지.
+// 실제 enqueue는 confirm:true일 때만 서버가 받아들인다.
+const CHANNEL_ORDER = ['agoda', 'yeogi', 'nol', 'kkulstay', 'naver'];
+let channelStatus = null; // GET /api/channels/status 응답 (배열 또는 {channels, bridge})
+let channelJobs = [];
+let bridgeInfo = null;
+
+function chStatusById(id) {
+  if (!channelStatus) return null;
+  const list = Array.isArray(channelStatus) ? channelStatus : channelStatus.channels;
+  return (list || []).find(s => s.id === id) || null;
+}
+function fmtSyncTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d)) return '—';
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+async function loadChannelStatus() {
+  try {
+    const data = await api('/api/channels/status');
+    channelStatus = data;
+    if (data && !Array.isArray(data) && data.bridge) bridgeInfo = data.bridge;
+  } catch (e) { channelStatus = null; }
+  renderChannelBadges();
+}
+function renderChannelBadges() {
+  const wrap = $('#channelBadges');
+  if (!wrap) return;
+  wrap.innerHTML = CHANNEL_ORDER.map(id => {
+    const meta = channels.find(c => c.id === id);
+    const name = meta ? meta.name : id;
+    const color = meta ? meta.color : '#999';
+    const s = chStatusById(id);
+    if (!s) return `<span class="ch-badge unknown"><span class="dot"></span><b>${name}</b> 미연결/확인 중</span>`;
+    const conn = s.hasSession ? '연결됨' : '미연결';
+    const cls = s.hasSession ? 'on' : 'off';
+    const closed = s.todayClosed ? '<span class="closed">오늘 마감</span>' : '';
+    const sync = s.lastSyncAt ? `<span class="sync">동기화 ${fmtSyncTime(s.lastSyncAt)}</span>` : '<span class="sync">동기화 —</span>';
+    const pend = s.pendingJobs ? `<span class="sync">대기 ${s.pendingJobs}건</span>` : '';
+    const err = s.lastError ? `<span class="sync" style="color:#b71c1c">${s.lastError}</span>` : '';
+    return `<span class="ch-badge ${cls}"><span class="dot" style="background:${s.hasSession ? color : '#b71c1c'}"></span><b>${name}</b> ${conn} ${closed} ${sync} ${pend} ${err}</span>`;
+  }).join('');
+}
+
+const JOB_STATUS_KO = { needs_approval: '승인 필요', queued: '대기중', pending_bridge: '브리지 대기중', claimed: '진행 준비', running: '실행 중', done: '완료', failed: '실패' };
+const JOB_ACTION_KO = { 'close-today': '오늘 만실 마감', 'open-today': '1실 열기', 'sync': '채널 동기화', 'update-price': '가격 변경' };
+async function loadChannelJobs() {
+  let list = [], anyOk = false;
+  for (const q of ['/api/channels/jobs?limit=20', '/api/channels/jobs?status=pending_bridge&limit=20']) {
+    try {
+      const r = await api(q);
+      anyOk = true;
+      const arr = Array.isArray(r) ? r : (Array.isArray(r.jobs) ? r.jobs : []);
+      const seen = new Set(list.map(j => j.id));
+      for (const j of arr) if (!seen.has(j.id)) { list.push(j); seen.add(j.id); }
+    } catch (e) { /* 이 쿼리 실패 — 다른 쿼리 결과만 사용 */ }
+  }
+  list.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
+  channelJobs = list.slice(0, 20);
+  renderChannelJobs(anyOk);
+}
+function renderChannelJobs(anyOk) {
+  const wrap = $('#jobList');
+  const cnt = $('#jobCount');
+  if (!wrap) return;
+  if (!anyOk) {
+    if (cnt) cnt.textContent = '확인 중';
+    wrap.innerHTML = '<div class="summary">작업 목록을 불러올 수 없어요 (채널 백엔드 준비 중). 실제 작업이 아닙니다.</div>';
+    return;
+  }
+  if (cnt) cnt.textContent = channelJobs.length + '건';
+  if (!channelJobs.length) { wrap.innerHTML = '<div class="summary">최근 채널 실행 작업이 없습니다.</div>'; return; }
+  wrap.innerHTML = channelJobs.map(j => {
+    const st = JOB_STATUS_KO[j.status] || j.status;
+    const act = JOB_ACTION_KO[j.action] || j.action;
+    const dry = j.dryRun ? '<span class="dryrun-tag">모의 실행</span>' : '';
+    const err = j.status === 'failed' && j.error ? `<div class="job-error">실패 사유: ${j.error}</div>` : '';
+    const ev = j.evidence && j.evidence.url ? `<div class="job-evidence"><a href="${j.evidence.url}" target="_blank" rel="noopener">${j.evidence.title || '증거 보기'}</a></div>` : '';
+    const plan = j.plan && j.plan.url ? `<div class="job-meta">대상: ${j.plan.url}</div>` : '';
+    const when = j.updatedAt || j.createdAt || '';
+    return `<div class="job-card"><div class="job-head"><b>${chName(j.channel)}</b><span>${act}</span>${dry}<span class="job-status ${j.status}">${st}</span></div>
+      <div class="job-meta">${j.date || ''}${j.roomType ? ' · ' + j.roomType : ''} · 시도 ${j.attempts ?? 0}회 · 요청 ${j.requestedBy || '—'} · ${when}</div>${plan}${err}${ev}</div>`;
+  }).join('');
+}
+function describeChannelResult(r) {
+  if (!r) return '';
+  if (r.dryRun) return '모의 실행 — 실제 반영 안 됨' + (r.summary ? ' (' + r.summary + ')' : '');
+  if (r.jobId) return '작업 ' + r.jobId + ' 접수됨';
+  if (r.message) return r.message;
+  return '요청됨';
+}
+function channelActionMsg(text, isErr) {
+  const el = $('#channelActionMsg');
+  if (el) { el.textContent = text; el.style.color = isErr ? '#b71c1c' : ''; }
+}
+// 실제 마감: 확인 다이얼로그를 한 번 더 띄우고 confirm:true로 보낸다.
+$('#closeTodayBtn').onclick = () => {
+  const d = baseDate || todayStr;
+  $('#closeConfirmText').textContent = `${d} 5개 채널(아고다·여기어때·놀·꿀스테이·네이버)을 모두 만실 마감할까요? 실제 외부 사이트에 반영됩니다.`;
+  $('#closeConfirmMsg').textContent = '';
+  $('#closeConfirmModal').style.display = 'flex';
+};
+$('#closeCancelBtn').onclick = () => { $('#closeConfirmModal').style.display = 'none'; };
+$('#closeConfirmModal').onclick = (e) => { if (e.target.id === 'closeConfirmModal') $('#closeConfirmModal').style.display = 'none'; };
+$('#closeDryRunBtn').onclick = async () => {
+  try {
+    const r = await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, dryRun: true }) });
+    $('#closeConfirmMsg').textContent = '모의 실행 결과: ' + describeChannelResult(r);
+  } catch (err) { $('#closeConfirmMsg').textContent = '모의 실행 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)'; }
+};
+$('#closeConfirmBtn').onclick = async () => {
+  try {
+    const r = await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, confirm: true }) });
+    $('#closeConfirmModal').style.display = 'none';
+    channelActionMsg('마감 요청됨: ' + describeChannelResult(r));
+    await loadChannelStatus(); await loadChannelJobs();
+  } catch (err) { $('#closeConfirmMsg').textContent = '마감 실패: ' + err.message; }
+};
+$('#openOneBtn').onclick = async () => {
+  try {
+    const r = await api('/api/channels/open-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, confirm: true }) });
+    channelActionMsg('1실 열기 요청됨: ' + describeChannelResult(r));
+    await loadChannelStatus(); await loadChannelJobs();
+  } catch (err) { channelActionMsg('1실 열기 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
+};
+$('#syncBtn').onclick = async () => {
+  try {
+    const r = await api('/api/channels/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channels: CHANNEL_ORDER, dateFrom: baseDate || todayStr, dateTo: addDays(baseDate || todayStr, 6) }) });
+    channelActionMsg('동기화 요청됨: ' + describeChannelResult(r));
+    await loadChannelStatus(); await loadChannelJobs();
+  } catch (err) { channelActionMsg('동기화 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
+};
+$('#jobRefreshBtn').onclick = async () => { await loadChannelJobs(); };
 
 // ---- 주간 달력 (일자로 길게 7일) — 연박은 하나의 긴 바로 이어서 표시 --------
 function bookingsOn(d, roomId) {
