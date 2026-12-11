@@ -86,3 +86,6 @@ textarea{width:100%}
   .cal-row{grid-template-columns:72px repeat(14,56px)}
   .cell{font-size:10px}
 }
+
+/* 오버부킹(같은 방·같은 날 예약 2건 이상) 셀 강조 */
+.cell.conflict{outline:3px solid #b71c1c;outline-offset:-3px}

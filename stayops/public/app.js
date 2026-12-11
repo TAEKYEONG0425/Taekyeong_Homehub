@@ -48,8 +48,10 @@ $('#settingsForm').onsubmit = async e => {
   $('#settingsMsg').textContent = '저장됨';
 };
 
+let isSampleData = true;
 async function loadAll() {
   const st = await api('/api/status');
+  isSampleData = !!st.sampleData;
   $('#motelName').textContent = st.motelName + ' · 오늘 ' + st.today + ' · 잔여 ' + st.remainingToday + '/' + st.roomsTotal + '실'
     + (st.overbookedCount ? ' · 오버부킹 ' + st.overbookedCount + '건' : '') + (st.unassignedCount ? ' · 미배정 ' + st.unassignedCount + '건' : '');
   // 실제 캘린더 데이터면 머리말의 '샘플 데이터' 표기를 바꾼다.
@@ -97,20 +99,24 @@ function renderCalendar() {
     html += `<div class="cal-row"><div>${r.number}호</div>`;
     for (const d of dates) {
       // 대실은 체크인 당일에만 표시한다 (checkOut === checkIn).
-      const b = bookings.find(x => x.roomId === r.id && x.status === 'confirmed'
+      // 같은 방·같은 날 예약이 2건 이상이면(오버부킹) 전부 보여 주고 '중복'으로 표시한다.
+      const hits = bookings.filter(x => x.roomId === r.id && x.status === 'confirmed'
         && (x.kind === 'dayuse' ? x.checkIn === d : (x.checkIn <= d && d < x.checkOut))
         && (!cf || x.channel === cf));
-      if (b) {
+      if (hits.length) {
         occTotal++;
+        const b = hits[0];
         const tag = b.kind === 'dayuse' && b.timeRange ? ' (대실 ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시)' : '';
-        html += `<div class="cell booked" style="background:${chColor(b.channel)}" title="${b.id} ${b.guestName}${tag}">${chName(b.channel)}<br>${b.guestName}${tag}</div>`;
+        const extra = hits.length > 1
+          ? `<br><b style="font-size:11px">중복 ${hits.length}건</b>` : '';
+        html += `<div class="cell booked${hits.length > 1 ? ' conflict' : ''}" style="background:${chColor(b.channel)}" title="${hits.map(x => x.id + ' ' + x.guestName).join(' / ')}">${chName(b.channel)}<br>${b.guestName}${tag}${extra}</div>`;
       }
       else { remTotal++; html += `<div class="cell free">빈 방</div>`; }
     }
     html += '</div>';
   }
   $('#calendar').innerHTML = html;
-  $('#summary').innerHTML = `<b>${base} ~ ${dates[dates.length - 1]}</b> · 표시 객실 ${list.length}개 · 빈 방 셀 ${remTotal} · 예약 셀 ${occTotal} · 점유율 ${Math.round(occTotal / Math.max(1, occTotal + remTotal) * 100)}% (샘플)`;
+  $('#summary').innerHTML = `<b>${base} ~ ${dates[dates.length - 1]}</b> · 표시 객실 ${list.length}개 · 빈 방 셀 ${remTotal} · 예약 셀 ${occTotal} · 점유율 ${Math.round(occTotal / Math.max(1, occTotal + remTotal) * 100)}%${isSampleData ? ' (샘플)' : ''}`;
   // 타입별 잔여 (기준일 기준): 1실 이하 빨강, 2실 이하 주황
   const typeChips = types.map(t => {
     const tRooms = list.filter(r => r.typeId === t.id);
