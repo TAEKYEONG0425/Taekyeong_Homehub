@@ -239,6 +239,15 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 #roomBoard.assigning .room-card.free{border-color:var(--gold);background:#fffaef;box-shadow:0 0 0 2px rgba(201,162,74,.25)}
 #roomBoard.assigning .room-card.free .rc-empty{color:#a9822f}
 .room-card.drop-ok{border-color:var(--gold);background:#fff6e3;box-shadow:0 0 0 3px rgba(201,162,74,.3)}
+/* 이미 손님이 있는 방에 드롭 → 두 방 맞바꾸기 */
+.room-card.drop-swap{border-color:#2f6fdb;background:#eef4ff;box-shadow:0 0 0 3px rgba(47,111,219,.28)}
+.room-card.drop-swap::after{content:'↔ 맞바꾸기';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#2f6fdb}
+.room-card.draggable-card{cursor:grab;touch-action:manipulation}
+.room-card.draggable-card:active{cursor:grabbing}
+.room-card.dragging{opacity:.45}
+.room-card.just-moved{box-shadow:0 0 0 2px rgba(47,111,219,.45)}
+body.dragging-active{user-select:none}
+.drag-ghost{position:fixed;z-index:9999;pointer-events:none;opacity:.95;box-shadow:0 12px 28px rgba(16,24,40,.28);transform:translate(-50%,-50%);border-radius:12px;margin:0}
 
 .board-hint{margin-top:9px}
 #closeBar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:9px 10px;border:1px solid var(--orange-line);background:var(--orange-bg);border-radius:12px;font-size:11.5px}
@@ -248,7 +257,12 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 /* ---------- 주간 달력 (날짜별 칸) ---------- */
 .weekcal{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .weekgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}
-.wday{display:flex;flex-direction:column;min-height:150px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2);overflow:hidden}
+.wday{display:flex;flex-direction:column;min-height:150px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2);overflow:hidden;cursor:pointer}
+.wday:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.wday:hover{border-color:#d9d2c2}
+.wday.selected{border-color:var(--gold);box-shadow:0 0 0 2px rgba(201,162,74,.45);background:#fffdf5}
+.wday.selected .wday-head{background:linear-gradient(180deg,#fdf0cf,#f8e6b8)}
+.wday.selected .wday-head .dd{color:#8a6a1f}
 .wday.today{border-color:#e8d09c;box-shadow:0 0 0 1px #f0dfb4 inset}
 .wday-head{position:relative;display:flex;align-items:baseline;gap:3px;flex-wrap:wrap;padding:5px 5px 4px;background:#fff;border-bottom:1px solid var(--line)}
 .wday.today .wday-head{background:linear-gradient(180deg,#fdf4dd,#f9ecc9)}
@@ -312,6 +326,33 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .jobs-body[hidden]{display:none}
 .jobs-body .hint{margin:10px 0}
 .jobs-body .btn-ghost{margin-top:8px}
+/* 채널 파트너 계정 패널 */
+.partner-list{display:flex;flex-direction:column;gap:6px;margin:6px 0 4px}
+.partner-row{display:grid;grid-template-columns:1.1fr 1.2fr 1.2fr 1fr auto;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2)}
+.partner-row .pn{display:flex;flex-direction:column;gap:2px;min-width:0}
+.partner-row .pn b{font-size:12.5px}
+.pn-note{font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.partner-row .lbl{display:block;font-size:9px;font-weight:800;color:var(--muted);letter-spacing:.02em}
+.partner-row code{font-size:11.5px;font-weight:700;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:7px;padding:2px 6px;display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.partner-row code.masked{letter-spacing:1px;color:#6b7280}
+.partner-row .safe{display:inline-block;margin-left:4px;font-size:9.5px;font-weight:800;color:#0d7a4b;background:#e9f8f0;border-radius:6px;padding:1px 5px}
+.partner-row .pst{display:flex;flex-direction:column;gap:3px;align-items:flex-start}
+.partner-row .pill{font-size:10px;font-weight:900;padding:2px 7px;border-radius:999px;background:#eef2f7;color:#556}
+.partner-row .pill.ok{background:#e6f7ee;color:#0d7a4b}
+.partner-row .pill.warn{background:#fff4e0;color:#9a6b00}
+.partner-row .pill.off{background:#fdecec;color:#b3261e}
+.partner-row .pact{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.partner-row .pact a.btn-ghost,.partner-row .pact button{font-size:10.5px;padding:4px 7px;text-decoration:none}
+.partner-row .plink{font-size:10px;font-weight:800;color:#2f6fdb;text-decoration:none;white-space:nowrap}
+.partner-row .plink:hover{text-decoration:underline}
+.partner-row input{width:100%;min-width:0;font-size:11.5px;font-weight:700;padding:4px 6px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink)}
+.partner-row .lbl{display:flex;align-items:center;gap:4px}
+.partner-row .eye{border:1px solid var(--line);background:#fff;border-radius:6px;padding:0 4px;font-size:11px;line-height:1.3;cursor:pointer}
+.partner-row .eye:hover{background:var(--surface-2)}
+@media (max-width:760px){
+  .partner-row{grid-template-columns:1fr 1fr;gap:6px 8px}
+  .partner-row .pact{grid-column:1 / -1;justify-content:flex-start}
+}
 .job-list{display:flex;flex-direction:column;gap:7px;margin:8px 0}
 .job-card{background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:9px 10px;font-size:12px}
 .job-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}

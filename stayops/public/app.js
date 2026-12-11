@@ -91,6 +91,125 @@ async function loadSettings() {
     if (input) input.placeholder = accounts[id] ? ('저장됨: ' + maskAccount(accounts[id])) : '현행 유지 (비워두면 그대로)';
   }
   renderBridgeStatus(s.bridge || bridgeInfo);
+  loadPartnerAccounts();
+}
+
+// ---- 채널 파트너 계정 패널 --------------------------------------------------
+// 아이디만 화면에 보여주고 비밀번호는 절대 렌더링하지 않는다(마스킹만).
+// 로그인·비밀번호는 금고(vault)에 있고 브리지가 직접 쓰기 때문에,
+// 웹 화면·서버 state.json·GitHub 어디에도 평문이 남지 않는다.
+const PARTNER_CHANNELS = [
+  { id: 'agoda', name: '아고다', loginId: 'wldnjs8584@naver.com', note: '숙소 ID 84905909', url: 'https://portal.agoda.com/' },
+  { id: 'yeogi', name: '여기어때', loginId: 'xorud8584', note: '동성로 해밀스테이 업체', url: 'https://ad.goodchoice.kr/' },
+  { id: 'nol', name: '놀 (NOL)', loginId: 'xorud8584@naver.com', note: '대구 동성로 해밀스테이', url: 'https://partner.yanolja.com/' },
+  { id: 'kkulstay', name: '꿀스테이', loginId: 'xorud8584', note: '대구 대봉 해밀스테이', url: 'https://pms.coolstay.co.kr/' },
+  { id: 'naver', name: '네이버 스마트플레이스', loginId: 'xorud8584', note: 'bizes 878582 · haemil-stay', url: 'https://partner.booking.naver.com/bizes/878582' },
+];
+let partnerStatus = null;
+let channelCreds = {};
+async function loadPartnerAccounts() {
+  try { partnerStatus = await api('/api/channels/status'); } catch (_) { partnerStatus = null; }
+  try {
+    const c = await api('/api/channels/credentials');
+    channelCreds = Object.fromEntries(((c && c.channels) || []).map(x => [x.id, x]));
+  } catch (_) { channelCreds = {}; }
+  renderPartnerAccounts();
+}
+function renderPartnerAccounts() {
+  const wrap = $('#partnerAccounts');
+  if (!wrap) return;
+  const byId = Object.fromEntries(((partnerStatus && partnerStatus.channels) || []).map(c => [c.id, c]));
+  const bridgeOn = Boolean(partnerStatus && partnerStatus.bridge && partnerStatus.bridge.connected);
+  wrap.innerHTML = PARTNER_CHANNELS.map(p => {
+    const c = byId[p.id] || {};
+    const cred = channelCreds[p.id] || {};
+    const loginId = cred.loginId || p.loginId || '';
+    const pwSet = Boolean(cred.passwordSet);
+    const stateText = c.hasSession ? '세션 연결됨' : c.configured ? '계정 준비됨(세션 없음)' : '미준비';
+    const cls = c.hasSession ? 'ok' : c.configured ? 'warn' : 'off';
+    const last = c.lastSyncAt ? String(c.lastSyncAt).replace('T', ' ').slice(5, 16) : '—';
+    const pending = c.pendingJobs ? ` · 대기 ${c.pendingJobs}` : '';
+    return `<div class="partner-row" data-ch="${p.id}">
+      <div class="pn"><b>${p.name}</b><span class="pn-note">${p.note}</span>
+        <a class="plink" href="${(c.partnerUrl || p.url)}" target="_blank" rel="noopener noreferrer">파트너센터 바로가기 ↗</a></div>
+      <div class="pid"><span class="lbl">아이디</span><input class="cred-id" data-id="${p.id}" value="${loginId.replace(/"/g, '&quot;')}" placeholder="아이디 입력"></div>
+      <div class="ppw"><span class="lbl">비밀번호 <button type="button" class="eye" data-eye="${p.id}" aria-label="비밀번호 보기" title="비밀번호 보기/숨기기">👁️</button></span>
+        <input class="cred-pw" data-pw="${p.id}" type="password" autocomplete="new-password" placeholder="${pwSet ? '저장됨 — 👁️로 확인' : '직접 입력 시 눈 버튼으로 확인'}"></div>
+      <div class="pst"><span class="pill ${cls}">${stateText}</span><span class="pn-note">연결 확인 ${last}${pending}</span></div>
+      <div class="pact">
+        <button type="button" class="btn-ghost" data-save="${p.id}">저장</button>
+        <button type="button" class="btn-ghost" data-check="${p.id}">연결 확인</button>
+        <button type="button" class="btn-ghost" data-sync="${p.id}">동기화</button>
+      </div>
+    </div>`;
+  }).join('') + `<p class="hint">브리지 상태: ${bridgeOn ? '연결됨' : '끊김'} · 아이디+비밀번호는 <b>haemil 서버 data/channel-secrets.json(권한 600)</b>에만 저장되고 GitHub에는 올라가지 않습니다. 배포 시 data/ 폴더는 제외되어 덮어써지지 않습니다.</p>`;
+
+  // 👁️ 비밀번호 보기/숨기기 (값은 눌렀을 때만 서버에서 가져온다)
+  wrap.querySelectorAll('[data-eye]').forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.eye;
+      const inp = wrap.querySelector(`[data-pw="${id}"]`);
+      if (!inp) return;
+      if (inp.type === 'text') { inp.type = 'password'; btn.textContent = '👁️'; return; }
+      if (!inp.value) {
+        try {
+          const r = await api('/api/channels/' + id + '/credentials?reveal=1');
+          inp.value = r.password || '';
+          if (!r.password) showSettingsMsg('저장된 비밀번호가 없습니다. 직접 입력해 주세요.');
+        } catch (err) { showSettingsMsg('비밀번호 조회 실패: ' + err.message, true); return; }
+      }
+      inp.type = 'text';
+      btn.textContent = '🙈';
+    };
+  });
+  // 저장 → POST /api/channels/:id/credentials (서버 로컬 파일에만)
+  wrap.querySelectorAll('[data-save]').forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.save;
+      const idInp = wrap.querySelector(`[data-id="${id}"]`);
+      const pwInp = wrap.querySelector(`[data-pw="${id}"]`);
+      const body = { loginId: idInp ? idInp.value.trim() : '' };
+      if (pwInp && pwInp.value) body.password = pwInp.value;
+      btn.disabled = true;
+      try {
+        await api('/api/channels/' + id + '/credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        showSettingsMsg(`${PARTNER_CHANNELS.find(x => x.id === id).name}: 저장됨 (서버 로컬 파일에만)`);
+        if (pwInp) { pwInp.value = ''; pwInp.type = 'password'; }
+        await loadPartnerAccounts();
+      } catch (err) {
+        showSettingsMsg('저장 실패: ' + err.message, true);
+      } finally { btn.disabled = false; }
+    };
+  });
+  // 연결 확인
+  wrap.querySelectorAll('[data-check]').forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try { await loadPartnerAccounts(); } finally { btn.disabled = false; }
+    };
+  });
+  // 동기화 — 파트너센터에서 오늘 재고·예약을 다시 읽는 작업을 큐에 넣는다
+  wrap.querySelectorAll('[data-sync]').forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.sync;
+      const name = PARTNER_CHANNELS.find(x => x.id === id).name;
+      btn.disabled = true;
+      try {
+        const r = await api('/api/channels/' + id + '/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+        const job = (r.jobs && r.jobs[0]) || null;
+        showSettingsMsg(`${name}: ${job ? '작업 ' + job.id + ' (' + job.status + ')' : (r.note || '동기화 요청됨')}`);
+        await loadPartnerAccounts();
+      } catch (err) {
+        showSettingsMsg('동기화 실패: ' + err.message, true);
+      } finally { btn.disabled = false; }
+    };
+  });
+}
+function showSettingsMsg(text, isErr) {
+  const el = $('#settingsMsg');
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = isErr ? '#c62828' : '#0d7a4b';
 }
 function maskAccount(v) {
   const s = String(v || '');
@@ -191,6 +310,15 @@ function renderDateNav() {
     + (baseDate === todayStr ? ' <span class="today-dot">오늘</span>' : '');
 }
 
+// 기준일 변경 — 주간 달력에서 날짜 칸을 누르면 그 날의 일간 객실판으로 바뀐다.
+function setBaseDate(d) {
+  if (!d) return;
+  baseDate = d;
+  renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis();
+  const sel = document.querySelector('#calendar .wday.selected');
+  if (sel) sel.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+}
+
 // ---- 미배정 예약 ------------------------------------------------------------
 // 캘린더 제목 포맷: [호실][타입/대실]-[이름]([채널])([도/차]) [시간]
 // 예: "306디럭스-황선민(때)도" (배정됨) / "미니-윤승주(때)차" (미배정)
@@ -272,11 +400,13 @@ function renderUnassigned() {
     // 터치 배정: 카드를 누르면 선택되고, 빈 방 카드를 누르면 바로 배정된다
     card.onclick = (e) => {
       if (e.target.closest('select,button')) return;
+      if (Date.now() < suppressClickUntil) return; // 방금 끌어다 놓은 경우 클릭 무시
       selectUnassigned(card.dataset.uid);
     };
-    card.ondragstart = e => { e.dataTransfer.setData('text/plain', card.dataset.uid); card.classList.add('dragging'); };
+    card.ondragstart = e => { e.dataTransfer.setData('text/plain', 'u:' + card.dataset.uid); e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); };
     card.ondragend = () => card.classList.remove('dragging');
   });
+  initTouchDnD();
 }
 function selectUnassigned(id) {
   selectedUnassignedId = id;
@@ -517,6 +647,18 @@ function setJobsOpen(open) {
   if (body) body.hidden = !open;
   if (txt) txt.textContent = open ? '채널 실행 작업 접기' : '실행 작업 ' + channelJobs.length + '건 보기';
 }
+
+// 예약 목록도 접을 수 있게 (기본 접힘 — 모바일 첫 화면을 깔끔하게)
+let bookingsOpen = false;
+function setBookingsOpen(open) {
+  bookingsOpen = open;
+  const btn = $('#bookingsToggle'), body = $('#bookingsBody'), txt = $('#bookingsToggleText');
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+  if (body) body.hidden = !open;
+  if (txt) txt.textContent = open ? '예약 목록 접기' : '예약 목록 보기';
+}
+$('#bookingsToggle').onclick = () => setBookingsOpen(!bookingsOpen);
+setBookingsOpen(false);
 $('#jobsToggle').onclick = () => {
   setJobsOpen(!jobsOpen);
   if (jobsOpen) loadChannelJobs();
@@ -549,7 +691,7 @@ function renderWeekly() {
   let html = '<div class="weekgrid weekgrid-days">';
   for (const { d, list } of cols) {
     const used = new Set(list.map(b => b.roomId).filter(Boolean)).size;
-    html += `<div class="wday${d === todayStr ? ' today' : ''}">
+    html += `<div class="wday${d === todayStr ? ' today' : ''}${d === baseDate ? ' selected' : ''}" data-day="${d}" role="button" tabindex="0" aria-label="${d} 일간 객실판 보기">
       <div class="wday-head"><span class="wd">${weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span></div>
       <div class="wday-body">`;
     if (!list.length) html += '<span class="wempty2">—</span>';
@@ -566,6 +708,11 @@ function renderWeekly() {
   }
   html += '</div>';
   $('#calendar').innerHTML = html;
+  // 날짜 칸(헤더 포함)을 누르면 그 날 일간으로 전환
+  $('#calendar').querySelectorAll('.wday').forEach(w => {
+    w.onclick = () => setBaseDate(w.dataset.day);
+    w.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setBaseDate(w.dataset.day); } };
+  });
   const end = dates[dates.length - 1];
   const inRange = bookings.filter(b => b.status === 'confirmed' && b.checkIn <= end && baseDate < b.checkOut).length;
   const obList = [...obDates].map(d => `${d} 숙박 ${overnightCount(d)}건`).join(', ');
@@ -601,36 +748,44 @@ function renderBoard() {
         const b = hits[0];
         const isDay = b.kind === 'dayuse';
         const move = hits.length > 1 || bookingHasMove(b);
-        const cls = ['room-card', 'occupied', isDay ? 'dayuse' : '', move ? 'move' : ''].filter(Boolean).join(' ');
+        const cls = ['room-card', 'occupied', isDay ? 'dayuse' : '', move ? 'move' : '', justMovedIds.includes(b.id) ? 'just-moved' : ''].filter(Boolean).join(' ');
         const dayTag = isDay ? `<span class="rc-tag day">대실${b.timeRange ? ' ' + b.timeRange.startHour + '–' + b.timeRange.endHour : ''}</span>` : '';
         const moveTag = move ? '<span class="rc-tag move">이동</span>' : '';
         const tip = `${r.number}호 · ${chName(b.channel)} · ${guestShort(b.guestName)}${isDay ? ' · 대실' : ''}${move ? ' · 방 이동 필요' : ''}`;
-        html += `<div class="${cls}" style="--ch:${chColor(b.channel)}" title="${tip}">
+        // 투숙 카드도 끌어서 다른 빈 방으로 옮길 수 있게 한다(방 이동).
+        html += `<div class="${cls} draggable-card" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="true" data-booking="${b.id}">
           <div class="rc-top"><span class="rc-no">${r.number}</span>${dayTag}${moveTag}<span class="rc-chip">${chShort(b.channel)}</span></div>
           <span class="rc-name">${guestShort(b.guestName)}</span>
         </div>`;
       } else {
-        html += `<div class="room-card free droptarget" data-room="${r.id}" data-date="${baseDate}" title="${r.number}호 빈 방"><span class="rc-no">${r.number}</span><span class="rc-empty">빈 방</span></div>`;
+        html += `<div class="room-card free droptarget" data-room="${r.id}" data-date="${baseDate}" title="${r.number}호 빈 방 (여기로 끌어다 놓으세요)"><span class="rc-no">${r.number}</span><span class="rc-empty">빈 방</span></div>`;
       }
     }
     html += '</div></div>';
   }
   $('#roomBoard').innerHTML = html;
+  justMovedIds = [];
   $('#roomBoard').classList.toggle('assigning', !!selectedUnassignedId);
   const occAll = rooms.filter(r => bookings.some(b => b.roomId === r.id && occupiesOn(b, baseDate))).length;
   const bs = $('#boardSub');
   if (bs) bs.textContent = `${baseDate.slice(5, 7)}/${baseDate.slice(8)} (${weekdayOf(baseDate)})${baseDate === todayStr ? ' · 오늘' : ''} · 빈 방 ${rooms.length - occAll}`;
-  // 미배정 카드 드롭: 빈 방 카드에 떨어뜨리면 해당 방으로 배정
+  // 카드 드롭: 빈 방이면 배정/이동, 이미 손님이 있는 방이면 두 예약 맞바꾸기
   document.querySelectorAll('#roomBoard .droptarget').forEach(cell => {
-    cell.ondragover = e => { e.preventDefault(); cell.classList.add('drop-ok'); };
+    cell.ondragover = e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; cell.classList.add('drop-ok'); };
     cell.ondragleave = () => cell.classList.remove('drop-ok');
     cell.ondrop = e => {
       e.preventDefault(); cell.classList.remove('drop-ok');
-      const uid = e.dataTransfer.getData('text/plain');
-      if (uid) assignRoom(uid, cell.dataset.room);
+      const payload = e.dataTransfer.getData('text/plain') || '';
+      const i = payload.indexOf(':');
+      const kind = i > 0 ? payload.slice(0, i) : 'u';
+      const id = i > 0 ? payload.slice(i + 1) : payload;
+      if (!id) return;
+      if (kind === 'b') moveBooking(id, cell.dataset.room);
+      else assignRoom(id, cell.dataset.room);
     };
     // 터치 배정: 미배정 손님을 먼저 선택한 뒤 빈 방 카드를 누르면 배정
     cell.onclick = () => {
+      if (Date.now() < suppressClickUntil) return;
       if (!selectedUnassignedId) {
         showAssignMsg(cell.dataset.room.replace(/^R/, '') + '호 빈 방 — 배정할 미배정 손님을 먼저 선택하세요.');
         $('#unassignedCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -639,6 +794,67 @@ function renderBoard() {
       assignRoom(selectedUnassignedId, cell.dataset.room);
     };
   });
+  // 투숙 카드: 드래그 시작(방 이동) + 드롭 대상(두 방 맞바꾸기)
+  document.querySelectorAll('#roomBoard .room-card[draggable="true"]').forEach(card => {
+    card.ondragstart = e => {
+      e.dataTransfer.setData('text/plain', 'b:' + card.dataset.booking);
+      e.dataTransfer.effectAllowed = 'move';
+      card.classList.add('dragging');
+    };
+    card.ondragend = () => card.classList.remove('dragging');
+    card.ondragover = e => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      card.classList.add('drop-swap');
+    };
+    card.ondragleave = () => card.classList.remove('drop-swap');
+    card.ondrop = e => {
+      e.preventDefault(); card.classList.remove('drop-swap');
+      const payload = e.dataTransfer.getData('text/plain') || '';
+      const i = payload.indexOf(':');
+      const kind = i > 0 ? payload.slice(0, i) : 'u';
+      const id = i > 0 ? payload.slice(i + 1) : payload;
+      if (!id) return;
+      if (kind === 'b') swapRooms(id, card.dataset.booking);
+      else showAssignMsg(`${roomNo(card.dataset.room)}는 이미 손님이 있어요. 빈 방에 놓아 주세요.`, true);
+    };
+  });
+  initTouchDnD();
+}
+
+// 이미 배정된 예약 두 건의 호실을 맞바꾼다(301 ↔ 302).
+async function swapRooms(idA, idB) {
+  const a = bookings.find(x => x.id === idA);
+  const b = bookings.find(x => x.id === idB);
+  if (!a || !b) return;
+  if (a.roomId === b.roomId) return showAssignMsg('같은 호실끼리는 바꿀 수 없어요.', true);
+  try {
+    const r = await api('/api/bookings/swap-rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bookingIdA: idA, bookingIdB: idB }) });
+    const moved = (r && r.swapped ? r.swapped : []).map(s => roomNo(s.roomId)).join(' ↔ ');
+    showAssignMsg(`맞바꿈: ${guestShort(a.guestName)} ↔ ${guestShort(b.guestName)}${moved ? ' (' + moved + ')' : ''}`);
+    justMovedIds = [idA, idB];
+    await loadAll();
+  } catch (err) {
+    showAssignMsg('맞바꾸기 실패: ' + err.message, true);
+  }
+}
+// 이미 배정된 예약을 다른 빈 방으로 옮긴다(방 이동).
+async function moveBooking(id, roomId) {
+  const b = bookings.find(x => x.id === id);
+  const room = rooms.find(r => r.id === roomId);
+  if (!b || !room) return;
+  if (b.roomId === roomId) return showAssignMsg(`${room.number}호에 이미 배정된 예약이에요.`, true);
+  if (!typeFits(b.typeId, room.typeId)) return showAssignMsg('미니 방은 작아서 디럭스 예약을 옮길 수 없어요.', true);
+  const clash = bookings.some(x => x.id !== id && x.status === 'confirmed' && x.roomId === roomId && x.checkIn < b.checkOut && b.checkIn < x.checkOut);
+  if (clash) return showAssignMsg(`${room.number}호는 ${b.checkIn}~${b.checkOut}에 이미 예약이 있어요.`, true);
+  try {
+    await api('/api/bookings/' + id + '/assign-room', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId }) });
+    showAssignMsg(`방 이동: ${b.roomId ? roomNo(b.roomId) : '미배정'} → ${room.number}호 (${guestShort(b.guestName) || b.guestName})`);
+    justMovedIds = [id];
+    await loadAll();
+  } catch (err) {
+    showAssignMsg('방 이동 실패: ' + err.message, true);
+  }
 }
 
 function roomNo(id) { const r = rooms.find(x => x.id === id); return (r ? r.number : String(id).replace(/^R/, '')) + '호'; }
@@ -753,3 +969,118 @@ $('#icsBtn').onclick = async () => {
 };
 
 loadAll();
+
+// ---- 손가락 드래그 (모바일) ---------------------------------------------------
+// HTML5 Drag & Drop은 모바일에서 동작하지 않으므로 Touch Events로 따로 구현.
+// 카드를 180ms 이상 누르고 있으면 들기 시작하고, 그 전에 손가락이 10px 넘게
+// 움직이면 스크롤로 보고 포기한다(세로 스크롤과 부딪치지 않게).
+let suppressClickUntil = 0;
+let justMovedIds = [];
+let touchDrag = null;
+const TOUCH_HOLD_MS = 180;
+const TOUCH_SLOP_PX = 10;
+
+function dragPayloadOf(el) {
+  if (el.classList.contains('un-card')) return { kind: 'u', id: el.dataset.uid };
+  if (el.dataset.booking) return { kind: 'b', id: el.dataset.booking };
+  return null;
+}
+function clearDropHighlight() {
+  document.querySelectorAll('#roomBoard .drop-ok, #roomBoard .drop-swap').forEach(c => { c.classList.remove('drop-ok'); c.classList.remove('drop-swap'); });
+}
+function touchDropTargetAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  const cell = el && el.closest ? el.closest('#roomBoard .room-card.free, #roomBoard .room-card.occupied') : null;
+  return cell || null;
+}
+function startTouchDrag(el, x, y) {
+  const p = dragPayloadOf(el);
+  if (!p || !p.id) return null;
+  const rect = el.getBoundingClientRect();
+  const ghost = el.cloneNode(true);
+  ghost.classList.add('drag-ghost');
+  ghost.classList.remove('selected');
+  ghost.style.width = rect.width + 'px';
+  ghost.style.height = rect.height + 'px';
+  ghost.style.left = x + 'px';
+  ghost.style.top = y + 'px';
+  document.body.appendChild(ghost);
+  el.classList.add('dragging');
+  document.body.classList.add('dragging-active');
+  if (navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} }
+  return { el, kind: p.kind, id: p.id, ghost, target: null };
+}
+function moveTouchDrag(x, y) {
+  if (!touchDrag) return;
+  touchDrag.ghost.style.left = x + 'px';
+  touchDrag.ghost.style.top = y + 'px';
+  clearDropHighlight();
+  const cell = touchDropTargetAt(x, y);
+  if (cell) cell.classList.add(cell.dataset.booking ? 'drop-swap' : 'drop-ok');
+  touchDrag.target = cell;
+}
+function endTouchDrag() {
+  if (!touchDrag) return;
+  const { el, kind, id, ghost, target } = touchDrag;
+  ghost.remove();
+  el.classList.remove('dragging');
+  document.body.classList.remove('dragging-active');
+  clearDropHighlight();
+  touchDrag = null;
+  suppressClickUntil = Date.now() + 500;
+  if (!target) return;
+  if (target.dataset.booking) {
+    // 이미 손님이 있는 방 → 두 예약 맞바꾸기
+    if (kind === 'b') swapRooms(id, target.dataset.booking);
+    else showAssignMsg(`${roomNo(target.dataset.room || '')}는 이미 손님이 있어요. 빈 방에 놓아 주세요.`, true);
+    return;
+  }
+  if (kind === 'b') moveBooking(id, target.dataset.room);
+  else assignRoom(id, target.dataset.room);
+}
+function cancelTouchDrag() {
+  if (!touchDrag) return;
+  touchDrag.ghost.remove();
+  touchDrag.el.classList.remove('dragging');
+  document.body.classList.remove('dragging-active');
+  clearDropHighlight();
+  touchDrag = null;
+  suppressClickUntil = Date.now() + 500;
+}
+function initTouchDnD() {
+  document.querySelectorAll('.un-card, #roomBoard .room-card.occupied').forEach(el => {
+    if (el.dataset.touchBound) return;
+    el.dataset.touchBound = '1';
+    let timer = null, startX = 0, startY = 0;
+    const cancelTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    el.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1) return;
+      if (e.target.closest('select,button,a')) return;
+      const t = e.touches[0];
+      startX = t.clientX; startY = t.clientY;
+      cancelTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        touchDrag = startTouchDrag(el, startX, startY);
+        if (touchDrag) moveTouchDrag(startX, startY);
+      }, TOUCH_HOLD_MS);
+    }, { passive: true });
+    el.addEventListener('touchmove', e => {
+      if (!touchDrag || touchDrag.el !== el) {
+        if (timer && e.touches.length === 1
+          && Math.hypot(e.touches[0].clientX - startX, e.touches[0].clientY - startY) > TOUCH_SLOP_PX) cancelTimer();
+        return;
+      }
+      e.preventDefault();
+      if (e.touches.length === 1) moveTouchDrag(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: false });
+    el.addEventListener('touchend', () => {
+      cancelTimer();
+      if (touchDrag && touchDrag.el === el) endTouchDrag();
+    });
+    el.addEventListener('touchcancel', () => {
+      cancelTimer();
+      if (touchDrag && touchDrag.el === el) cancelTouchDrag();
+    });
+  });
+}
