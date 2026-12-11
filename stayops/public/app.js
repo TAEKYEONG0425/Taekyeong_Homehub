@@ -480,24 +480,17 @@ function renderUnassigned() {
     // 대실 시간은 객체({startHour,endHour})로 올 수 있다 — [object Object] 대신 '15-20'
     const isDay = u.kind === 'dayuse' || u.stayType === '대실';
     const timeText = (isDay && BoardMeta && BoardMeta.dayHoursText) ? BoardMeta.dayHoursText(u) : '';
-    const metaText = isDay ? ('대실' + (timeText ? ' ' + timeText + '시' : '')) : (typeName + ' · 숙박');
-    return `<div class="un-card${selectedUnassignedId === u.id ? ' selected' : ''}" draggable="true" data-uid="${u.id}" style="--ch:${chColor(u.channel)}" title="${u.title}">
-      <div class="un-top"><span class="un-name">${guestDisplay(u.guestName) || u.title}</span><span class="un-ch" style="background:${chColor(u.channel)}">${chShort(u.channel)}</span></div>
-      <div class="un-meta">${metaText}${u.transport ? ' · ' + (u.transport === '차' ? '차량' : '도보') : ''}</div>
-      <div class="un-meta2">${dateStr} · ${chName(u.channel)}</div>
-      <div class="assign-row">
-        <select data-room-sel="${u.id}">${free.length ? free.map(r => `<option value="${r.id}">${r.number}호 (${types.find(t => t.id === r.typeId)?.name || ''})</option>`).join('') : '<option value="">배정 가능한 방 없음</option>'}</select>
-        <button data-assign="${u.id}" ${free.length ? '' : 'disabled'}>배정</button>
-        ${!free.length && nightsOf(u) >= 2 ? `<button data-auto="${u.id}" class="btn-auto" title="302·303·305·306·307·308 우선 — 그 방의 1박 손님은 501~508로 옮깁니다">자동 배정</button>` : ''}
-      </div>
+    const metaText = isDay ? ('대실' + (timeText ? ' ' + timeText + '시' : '')) : typeName;
+    // 미배정 카드는 이름·채널 배지·타입/날짜만 — 카드 안 드롭다운·[배정] 버튼은 없앴다
+    // (태경님: 1초 롱프레스 드래그 또는 짧은 탭→빈 방 탭으로 배정하므로 불필요).
+    // 연박인데 빈 방이 없을 때만 작은 ⚡ 자동 배정 버튼을 남긴다.
+    const autoBtn = (!free.length && nightsOf(u) >= 2)
+      ? `<button type="button" class="un-auto" data-auto="${u.id}" title="자동 배정 — 302·303·305·306·307·308 우선, 그 방의 1박 손님은 501~508로 옮깁니다">⚡</button>` : '';
+    return `<div class="un-card${selectedUnassignedId === u.id ? ' selected' : ''}" draggable="true" data-uid="${u.id}" style="--ch:${chColor(u.channel)}" title="${u.title} · ${chName(u.channel)}">
+      <div class="un-top"><span class="un-name">${guestDisplay(u.guestName) || u.title}</span>${autoBtn}<span class="un-ch ${chBadgeClass(u.channel)}" title="${chName(u.channel)}">${chFull(u.channel)}</span></div>
+      <div class="un-meta">${metaText} · ${dateStr}</div>
     </div>`;
   }).join('');
-  wrap.querySelectorAll('[data-assign]').forEach(btn => btn.onclick = (e) => {
-    e.stopPropagation();
-    const u = unassigned.find(x => x.id === btn.dataset.assign);
-    const sel = wrap.querySelector(`[data-room-sel="${u.id}"]`);
-    if (u && sel && sel.value) assignRoom(u.id, sel.value);
-  });
   // 연박인데 빈 방이 없을 때: 우선 방으로 자동 배정(1박 손님은 501~508로 연쇄 이동)
   wrap.querySelectorAll('[data-auto]').forEach(btn => btn.onclick = (e) => {
     e.stopPropagation();
