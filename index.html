@@ -140,6 +140,13 @@
                 <p class="today-source" id="today-source" hidden></p>
                 <ul class="today-list" id="today-list"></ul>
                 <p class="standby-empty" id="today-empty">오늘은 비어 있어요.</p>
+                <div class="week-block" id="week-block" hidden>
+                  <div class="week-head">
+                    <span class="week-label">이번 주</span>
+                    <span class="week-count" id="week-count">0</span>
+                  </div>
+                  <ul class="today-list week-list" id="week-list"></ul>
+                </div>
               </div>
 
               <div class="standby-card standby-timers" id="standby-timers" hidden>
@@ -215,7 +222,7 @@
           <div class="section-head baby-head">
             <h2 id="sec-baby-title">육아 타이머</h2>
             <p class="section-sub" id="timer-summary" data-level="" role="status" aria-live="polite">다음 알림을 계산하는 중…</p>
-            <span class="baby-hint">한 번 눌러 기록 · 수유는 ml와 좌/우까지 · 말로도 “분유 120ml 먹였어”</span>
+            <span class="baby-hint">한 번 눌러 기록 · 수유는 ml와 좌/우까지 · 유축은 분량만 · 말로도 “분유 120ml 먹였어”</span>
           </div>
 
           <div class="baby-summary" id="baby-summary" role="status" aria-live="polite">

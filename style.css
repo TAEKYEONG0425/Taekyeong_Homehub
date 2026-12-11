@@ -1853,6 +1853,56 @@ body.panel-standby .voicebar { display: none; }
 }
 .today-item[data-source="timetree"] .today-title { color: #2c5d50; }
 
+/* 이번 주(앞으로 7일) — 오늘 카드 아래에 날짜 배지로 묶는다 */
+.week-block {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(232, 220, 203, .9);
+}
+.week-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 2px 2px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: .05em;
+  color: #a3917a;
+}
+.week-count {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f4ede2;
+  border: 1px solid #e8dcc8;
+  color: #7d6b57;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.week-item { gap: 8px; padding: 7px 4px; }
+.today-day {
+  flex: none;
+  min-width: 88px;
+  max-width: 142px;
+  text-align: center;
+  font-size: clamp(10.5px, .9vw, 12px);
+  font-weight: 800;
+  color: #6f5d47;
+  background: #f6f2ea;
+  border: 1px solid rgba(228, 214, 194, .9);
+  border-radius: 999px;
+  padding: 4px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.today-day[data-allday="true"] { color: #8a5a20; background: #fdf2e4; }
+.week-item .today-title { flex: 1 1 auto; }
+/* 일정이 아주 많아도 카드가 화면을 밀어내지 않게 이번 주 목록만 부드럽게 넘긴다 */
+.week-list { max-height: 44vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+
 /* 타임트리 동기화 상태 — 카드 머리에 조용히 한 줄 */
 .today-source {
   margin: -2px 0 6px;
@@ -2631,6 +2681,8 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
   /* 한 칸으로 쌓이는 화면은 페이지가 대신 내려가므로 패널을 가두지 않는다 */
   .standby { height: auto; overflow: visible; padding-bottom: clamp(58px, 7vw, 74px); }
   .standby-left { max-width: 640px; overflow: visible; padding-bottom: 0; }
+  /* 한 칸으로 쌓이면 페이지가 내려가므로 이번 주 목록도 안쪽 스크롤을 두지 않는다 */
+  .week-list { max-height: none; overflow: visible; }
   .bubble { min-height: 0; }
 }
 
@@ -2660,6 +2712,7 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
   .standby-clock { font-size: 34px; }
   .standby-tab { padding: 8px 14px; font-size: 12px; }
   .today-time { min-width: 46px; }
+  .today-day { min-width: 78px; max-width: 120px; font-size: 10.5px; padding: 4px 6px; }
   .app[data-panel="standby"] .mascot-card { height: 28vh; min-height: 220px; }
 }
 
@@ -2880,6 +2933,12 @@ body.night .sheet-backdrop { background: rgba(0, 0, 0, .62); }
 body.night .timer-btn.is-primary { background: linear-gradient(150deg, #3a8a76, #1f5f50); border-color: #1f5f50; color: #eaf6f1; }
 body.night .baby-summary { background: linear-gradient(160deg, #16221f, #141b20 62%); }
 body.night .baby-summary-line.baby-awake { color: var(--ink); }
+body.night .today-day,
+body.night .today-time {
+  background: #1a232a;
+  border-color: var(--line-strong);
+  color: var(--ink-2);
+}
 body.night .voice-live-conf { background: #202a31; color: var(--ink-2); }
 
 /* ---------------------------------------------------------- LG ThinQ 실기기 */

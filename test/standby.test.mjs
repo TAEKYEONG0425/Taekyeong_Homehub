@@ -108,7 +108,9 @@ test('D-day — 추가·수정·삭제와 정렬, 잘못된 값 거부', async (
 
   const list = await s.get('/api/dday');
   assert.equal(list.status, 200);
-  assert.deepEqual(list.body.items.map((item) => item.label), ['D-DAY', 'D-51', 'D+3']);
+  // 처음 켠 홈허브에는 기본 D-day(금콩이 만나는 날)가 함께 있다 — 사용자가 넣은 것만 본다.
+  const mine = list.body.items.filter((item) => item.title !== '금콩이 만나는 날');
+  assert.deepEqual(mine.map((item) => item.label), ['D-DAY', 'D-51', 'D+3']);
 
   const edited = await s.post(`/api/dday/${upcoming.body.item.id}`, { title: '푸꾸옥 가족 여행', date: dateIn(10) });
   assert.equal(edited.status, 200);
@@ -137,7 +139,7 @@ test('D-day — 추가·수정·삭제와 정렬, 잘못된 값 거부', async (
   assert.equal(badEdit.status, 400);
 
   // 상태 파일에도 남고, 서버를 다시 띄워도 그대로다.
-  assert.equal(s.app.state.dday.length, 2);
+  assert.equal(s.app.state.dday.filter((item) => item.title !== '금콩이 만나는 날').length, 2);
 });
 
 test('D-day — 서버를 다시 띄워도 목록이 남는다', async (t) => {
@@ -152,9 +154,10 @@ test('D-day — 서버를 다시 띄워도 목록이 남는다', async (t) => {
   const second = await startTestServer({ dataDir: dir });
   t.after(() => second.close({ cleanup: true }));
   const list = await second.get('/api/dday');
-  assert.equal(list.body.items.length, 1);
-  assert.equal(list.body.items[0].title, '첫 돌');
-  assert.equal(list.body.items[0].label, 'D-200');
+  const mine = list.body.items.filter((item) => item.title !== '금콩이 만나는 날');
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].title, '첫 돌');
+  assert.equal(mine[0].label, 'D-200');
 });
 
 test('오늘 일정 — 날짜별 저장·시각 정렬·수정·삭제', async (t) => {
@@ -355,7 +358,7 @@ test('GET /api/standby · /api/status — 대기 화면 요약을 함께 준다'
   const status = await s.get('/api/status');
   assert.equal(status.status, 200);
   assert.equal(status.body.standby.date, dateIn(0));
-  assert.equal(status.body.standby.dday.length, 1);
+  assert.equal(status.body.standby.dday.filter((item) => item.title !== '금콩이 만나는 날').length, 1);
   assert.equal(status.body.standby.schedule.events.length, 1);
   assert.equal(status.body.standby.photos.length, 1);
   // 상태 응답에는 사진 바이트가 실리지 않는다.

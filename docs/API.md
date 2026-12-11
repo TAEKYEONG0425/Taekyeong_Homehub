@@ -168,13 +168,17 @@
 
 ### 항목과 기본 간격
 
-| id | label | 아이콘 | 기본 간격 |
-| --- | --- | --- | --- |
-| `feeding` | 수유·분유 | 🍼 | 180분 |
-| `sleep` | 수면·낮잠 | 😴 | 150분 |
-| `diaper` | 기저귀 | 🧷 | 120분 |
-| `bath` | 목욕 | 🛁 | 1440분 |
-| `solid` | 이유식·유축 | 🥣 | 240분 |
+| id | label | 짧은 이름 | 아이콘 | 기본 간격 | 분량 칩(ml) |
+| --- | --- | --- | --- | --- | --- |
+| `feeding` | 수유 | 수유 | 🍼 | 180분 | 40·60·80·100·120·160 |
+| `sleep` | 수면 | 수면 | 😴 | 150분 | – |
+| `diaper` | 기저귀 | 기저귀 | 🧷 | 120분 | – |
+| `solid` | 유축·이유식 | 유축 | 🥛 | 180분 | 30·50·80·100·120 |
+| `bath` | 목욕 | 목욕 | 🛁 | 1440분 | – |
+
+신생아 집에서 자주 누르는 순서(수유 → 수면 → 기저귀 → 유축·이유식 → 목욕)로 다섯 개입니다.
+id는 예전 그대로라 저장된 기록과 API 호출이 그대로 살아납니다(`solid`는 원래 `이유식·유축`이었고 짧은 이름만 `유축`으로 바뀌었습니다).
+`amounts`(분량 칩)는 `GET /api/config`의 `timers[].amounts`로도 내려갑니다.
 
 간격은 `TIMER_INTERVALS="feeding=180,sleep=150"` 또는 `TIMER_FEEDING_MINUTES=180` 같은 환경변수로 바꿉니다.
 
@@ -183,7 +187,7 @@
 ```json
 {
   "id": "feeding",
-  "label": "수유·분유",
+  "label": "수유",
   "short": "수유",
   "icon": "🍼",
   "intervalMinutes": 180,
@@ -261,7 +265,7 @@
 - `undo` — 방금 한 기록 한 번을 취소합니다. `:id`가 `all`이면 가장 최근 것. 되돌릴 것이 없으면 **409** + `{ "ok": false, "code": "nothing_to_undo" }`.
 - `query` — 본문 `{ "metric": "last_feeding" | "today_feeding" | "last_sleep" | "sleep_total" | "awake" | "diaper_today" | "summary" }`로 실제 기록에 근거한 자연스러운 한국어 문장을 `speech`로 돌려줍니다.
 
-응답: `{ "ok": true, "message": "수유·분유 타이머를 시작했어요.", "speech": "...", "timer": { ... }, "timers": [ ... ], "timerAlerts": [ ... ], "baby": { ... }, "mascot": { ... }, "devices": { ... } }`
+응답: `{ "ok": true, "message": "수유 타이머를 시작했어요.", "speech": "...", "timer": { ... }, "timers": [ ... ], "timerAlerts": [ ... ], "baby": { ... }, "mascot": { ... }, "devices": { ... } }`
 
 ### `GET /api/baby`
 
@@ -278,14 +282,14 @@
     "empty": false,
     "rows": [
       {
-        "id": "feeding", "label": "수유·분유", "short": "수유", "icon": "🍼",
+        "id": "feeding", "label": "수유", "short": "수유", "icon": "🍼",
         "count": 3, "totalMs": 0, "totalMl": 220, "breastCount": 1, "pee": 0, "poop": 0,
         "detail": "3번 · 220ml · 모유 1",
         "points": [{ "at": "2026-12-10T21:31:00.000Z", "ms": 1796938260000, "label": "06:31", "text": "수유 분유 120ml" }],
         "spans": []
       },
       {
-        "id": "sleep", "label": "수면·낮잠", "short": "수면", "icon": "😴",
+        "id": "sleep", "label": "수면", "short": "수면", "icon": "😴",
         "count": 1, "totalMs": 5700000, "totalMl": 0, "detail": "1번 · 1시간 35분",
         "points": [{ "at": "2026-12-10T16:52:00.000Z", "ms": 1796921520000, "label": "01:52", "text": "수면 1시간 35분" }],
         "spans": [{ "startMs": 1796915820000, "endMs": 1796921520000, "ongoing": false, "text": "1시간 35분 · 00:17~01:52" }],
@@ -296,7 +300,7 @@
 }
 ```
 
-- `rows[]`는 오늘 기록이 있는 항목만(수유·수면·기저귀·목욕·이유식 + 오늘 실행된 예약이 있으면 `routine`). 0~24시 축의 백분율 위치는 화면이 `dayStartMs`·`dayEndMs`로 계산합니다.
+- `rows[]`는 오늘 기록이 있는 항목만(수유·수면·기저귀·유축·목욕 + 오늘 실행된 예약이 있으면 `routine`). 0~24시 축의 백분율 위치는 화면이 `dayStartMs`·`dayEndMs`로 계산합니다.
 - `points` — 순간 기록(점). `spans` — `durationMs`가 있는 기록(막대)과 돌아가는 타이머(`ongoing: true`, `endMs`=지금).
 - '오늘'은 홈허브 시간대 자정 기준이고, 리셋해도 이미 남긴 기록은 그래프에 그대로 남습니다.
 
@@ -309,12 +313,12 @@
   "alerts": [
     {
       "id": "feeding",
-      "label": "수유·분유",
+      "label": "수유",
       "icon": "🍼",
       "level": "soon",
       "minutes": 12,
       "nextDueAt": "2026-12-09T04:20:00.000Z",
-      "message": "수유·분유 시간이 12분 남았어요.",
+      "message": "수유 시간이 12분 남았어요.",
       "speech": "곧 수유 시간이에요. 12분 남았어요.",
       "mascot": "수유 시간이 곧 와요! 12분 남았어 🍼",
       "mascotSituation": "timer_soon"
@@ -344,8 +348,8 @@
   "text": "분유 타이머 시작해",
   "intents": ["timer.start"],
   "commands": [{ "route": "timer", "target": "feeding", "action": "start", "params": {} }],
-  "results": [{ "ok": true, "message": "수유·분유 타이머를 시작했어요.", "speech": "...", "pending": false, "commandId": null }],
-  "speech": "수유·분유 타이머를 시작했어요.",
+  "results": [{ "ok": true, "message": "수유 타이머를 시작했어요.", "speech": "...", "pending": false, "commandId": null }],
+  "speech": "수유 타이머를 시작했어요.",
   "devices": { "light": { "on": false, "brightness": 70 }, "ac": { "on": false, "temp": 24, "mode": "냉방" } },
   "timers": [ ... ],
   "timerAlerts": [ ... ],
@@ -605,6 +609,15 @@ LG ThinQ Connect 공식 API는 백색가전 10대만 내려줍니다. 사용자�
     "date": "2026-12-09",
     "events": [
       { "id": "evt_9f8e7d", "title": "디지털 리뷰 미팅", "date": "2026-12-09", "time": "16:00", "note": null, "icon": null }
+    ],
+    "days": 7,
+    "from": "2026-12-09",
+    "to": "2026-12-15",
+    "upcomingEvents": [
+      { "id": "evt_9f8e7d", "title": "디지털 리뷰 미팅", "date": "2026-12-09", "time": "16:00",
+        "dayDate": "2026-12-09", "dayOffset": 0, "dayLabel": "오늘", "weekday": "수", "ongoing": false },
+      { "id": "evt_5a4b3c", "title": "어린이집 하원", "date": "2026-12-10", "time": "17:30",
+        "dayDate": "2026-12-10", "dayOffset": 1, "dayLabel": "내일", "weekday": "목", "ongoing": false }
     ]
   },
   "photos": [
@@ -620,8 +633,13 @@ LG ThinQ Connect 공식 API는 백색가전 10대만 내려줍니다. 사용자�
 - `date`·D-day의 `diffDays`/`label`은 홈허브 시간대(`HOMEHUB_TIMEZONE`, 기본 `Asia/Seoul`)에서 계산합니다. `D-DAY` / `D-51` / `D+3`.
 - D-day는 다가오는 날이 먼저(가까운 순), 지난 날은 뒤에(최근 순) 정렬됩니다.
 - `GET /api/status`의 `standby` 필드도 같은 모양입니다(사진 바이트는 싣지 않음).
+- `schedule.events`는 **오늘치만**(기존 그대로)이고, `schedule.upcomingEvents`가 **오늘(D+0)부터 D+6까지 7일**입니다. `GET /api/status`에는 같은 목록이 `upcomingEvents`로도 한 번 더 실립니다.
+- `upcomingEvents` 항목에는 `dayDate`(묶인 날), `dayOffset`(0~6), `dayLabel`(`오늘`·`내일`·`12/13(일)`), `weekday`(`일`~`토`), `ongoing`(이번 주 전에 시작한 여러 날 일정)이 붙습니다. 날짜순, 같은 날은 시각순이고 종일 일정은 그 날 맨 뒤입니다.
+- 여러 날 일정은 7일 목록에 **한 번만** 들어가고, 이미 시작한 일정은 `오늘`로 묶입니다.
 
 ### D-day
+
+처음 켠 홈허브에는 **「금콩이 만나는 날」(`2027-05-31`, 👶)** 이 기본으로 담겨 있습니다. 이미 저장된 D-day가 있으면 덮어쓰지 않고, 목록이 비어 있을 때(예전 `data/state.json`의 `dday: []`) 한 번만 채웁니다. 사용자가 그 기본 D-day를 지우면 다시 켜도 되살아나지 않습니다(`ddayAutoSeeded`).
 
 | 메서드·경로 | 본문 | 설명 |
 | --- | --- | --- |
@@ -637,12 +655,14 @@ LG ThinQ Connect 공식 API는 백색가전 10대만 내려줍니다. 사용자�
 
 | 메서드·경로 | 본문 | 설명 |
 | --- | --- | --- |
+| `GET /api/schedule` | – | 오늘 일정 + 이번 주 `{ ok, date, events, days, from, to, upcomingEvents }` |
 | `GET /api/schedule?date=YYYY-MM-DD` | – | 그 날 일정(없으면 오늘) `{ ok, date, events }` |
 | `POST /api/schedule` | `{ title, date?, time?: "HH:MM", note?, icon? }` | 추가. `date`를 비우면 오늘. 타임트리 세션 연동 중이면 **타임트리에 종일 일정으로도 올림** |
 | `POST /api/schedule/:id` | `{ title?, date?, time?, note?, icon? }` | 수정 |
 | `POST /api/schedule/:id/delete` | – | 삭제 |
 
 - 시각이 있는 일정이 먼저, `HH:MM` 오름차순. 시각이 없으면 '종일'로 표시합니다.
+- 오늘 포함 앞으로 7일(D+0~D+6, 홈허브 시간대 자정 기준)은 `upcomingEvents`로 함께 옵니다. D+7부터는 빠지고, 기존 `events`(오늘치)는 그대로입니다. 추가·수정·삭제·동기화 응답에도 같은 목록이 다시 계산되어 실립니다.
 - 여러 날 일정(`endDate`)은 그 기간의 어느 날 조회에도 들어갑니다.
 - 저장할 때 `source`가 붙습니다. 손으로 넣으면 `manual`, 타임트리에서 동기화하면 `timetree`(+`externalId`·`sourceRef`·`allDay`·`endDate`·`endTime`)입니다. 타임트리 일정은 홈허브에서 수정·삭제하면 `409 timetree_readonly`로 안내합니다(타임트리 앱에서 고칩니다).
 - **타임트리로도 씁니다(11절).** 타임트리 로그인 쿠키 연동(`mode: "session"`)이 켜져 있으면 `POST /api/schedule`과 음성 일정이 타임트리에도 **종일 일정**으로 올라갑니다. 올라간 일정은 `source: "timetree"`로 바뀌므로 화면에 `TimeTree` 배지가 붙고, 홈허브에서는 고치거나 지울 수 없습니다(타임트리 앱에서 고칩니다 — 다음 동기화가 그대로 반영). 올리지 못하면 손일정(`manual`) 그대로 두고 `warning`으로 사유만 알립니다.
