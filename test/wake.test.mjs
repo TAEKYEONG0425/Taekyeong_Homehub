@@ -25,7 +25,12 @@ const css = read('style.css');
 test('호출어 — "금콩아"와 흔한 오인식을 모두 알아듣는다', () => {
   const calls = [
     '금콩아', '금콩이야', '금콩야', '금콩이', '금콩',
-    '금공아', '금꽁아', '김콩아', '김공아', '끔콩아', '금고아', '금코아',
+    '금공아', '금공', '금꽁아', '김콩아', '김공아', '김콩',
+    '끔콩아', '큼콩아', '금고아', '금코아',
+    // 거실 스피커·TV 소리가 섞이면 ㄱ이 ㄴ·ㄸ으로 새기도 한다.
+    '근콩아', '근콩', '긍콩아', '금통아',
+    // 이름을 다 못 듣고 "콩아"만 남는 경우, 앞에 붙는 인사.
+    '콩아', '하이 금콩', '오케이 금콩',
     '금 콩 아', '금 콩', '금콩 아', '금콩아!', '“금콩아”',
   ];
   for (const call of calls) {
@@ -51,6 +56,10 @@ test('호출어 + 명령을 한 번에 말하면 명령만 떼어 낸다', () =>
     ['금콩아, 타이머 10분 시작', '타이머 10분 시작'],
     ['금콩아거실 불 꺼', '거실 불 꺼'],
     ['금공아! 분유 120ml 먹였어', '분유 120ml 먹였어'],
+    ['근콩아 오늘 날씨 알려줘', '오늘 날씨 알려줘'],
+    ['하이 금콩 거실 불 켜', '거실 불 켜'],
+    ['오케이 금콩아 분유 60ml', '분유 60ml'],
+    ['콩아 기저귀 갈았어', '기저귀 갈았어'],
   ];
   for (const [text, command] of cases) {
     const found = detectWake(text);
@@ -72,6 +81,11 @@ test('호출어 — 관계없는 말에는 반응하지 않는다', () => {
     '금공사에 전화해',
     '몬치치한테 금콩아라고 말해',
     '금 콩나물 사와',
+    '콩나물 무쳐줘',
+    '콩 아이스크림 사와',
+    '콩알 하나 주워',
+    '근처 마트 가자',
+    '긍정적으로 생각해',
     '타이머 시작해줘',
   ];
   for (const text of unrelated) {
@@ -161,7 +175,7 @@ test('상시 호출 — app.js·호출어 모듈·스타일의 캐시 버전이 
   const wake = version(/src="lib\/wake\.mjs\?v=([^"]+)"/);
   const style = version(/href="style\.css\?v=([^"]+)"/);
   assert.equal(new Set([app, wake, style]).size, 1, `버전이 다릅니다: app=${app} wake=${wake} style=${style}`);
-  assert.equal(app, '2026-12-11c');
+  assert.equal(app, '2026-12-11d');
 });
 
 test('상시 호출 — app.js가 먼저 실행돼도 나중에 붙은 모듈을 알아본다(옛 캐시 대비)', () => {
@@ -292,4 +306,192 @@ test('상시 호출 — 마이크 권한이 막히면 스스로 다시 켜지 �
   rec.onerror({ error: 'not-allowed' });
   assert.equal(engine.state, 'blocked');
   assert.equal(engine.on, false, '권한 거부는 토글을 꺼 두어야 합니다');
+});
+
+/* ------------------------------------------------- "들린 글자" (디버그 1줄) */
+
+test('들린 글자 — 화면에 1줄이 있고, 설정 토글과 함께 캐시 버전이 올라간다', () => {
+  for (const id of ['heard-line', 'heard-line-text', 'heard-toggle']) {
+    assert.ok(html.includes(`id="${id}"`), `index.html에 #${id}가 없습니다.`);
+  }
+  // 대기 화면 오른쪽 배지 아래, 작은 1줄.
+  assert.match(css, /\.heard-line \{/);
+  assert.match(css, /body\.frame-photo \.heard-line \{ display: none; \}/);
+  // 브라우저가 받아쓴 글자를 그 줄에 쓰고, 토글은 localStorage에 기억한다.
+  assert.match(appjs, /homehub\.heard/);
+  assert.match(appjs, /Heard\.set\(/);
+  assert.match(read('lib/wake.mjs'), /WAKE_ALIASES/);
+});
+
+test('들린 글자 — 중간·확정 인식 결과를 그대로 보여 주고 토글로 숨긴다', () => {
+  const { sandbox, byId, engine, rec } = wakeHarness();
+  const Heard = sandbox.HomeHub.Heard;
+  assert.equal(byId.get('heard-line').hidden, false, '기본은 보여야 합니다');
+
+  engine.enable();
+  heard(rec, '금공아', false); // 말하는 중간 결과
+  assert.equal(byId.get('heard-line-text').textContent, '금공아');
+  heard(rec, '금콩아 거실 불 꺼');
+  assert.equal(byId.get('heard-line-text').textContent, '금콩아 거실 불 꺼');
+
+  Heard.setOn(false);
+  assert.equal(byId.get('heard-line').hidden, true);
+  assert.equal(Heard.on, false);
+  Heard.setOn(true);
+  assert.equal(byId.get('heard-line').hidden, false);
+});
+
+/* --------------------------------------- 2단계 — 명령 오디오(Gemini 직통) */
+
+function fakeStream() {
+  return { getTracks: () => [{ stop() {} }] };
+}
+
+class FakeMediaRecorder {
+  static instances = [];
+
+  static isTypeSupported(type) {
+    return /^audio\/(webm|mp4|ogg)/.test(String(type));
+  }
+
+  constructor(stream, options = {}) {
+    this.stream = stream;
+    this.mimeType = options.mimeType || '';
+    this.state = 'inactive';
+    FakeMediaRecorder.instances.push(this);
+  }
+
+  start() {
+    this.state = 'recording';
+    if (this.onstart) this.onstart();
+  }
+
+  /** 실제 브라우저처럼 마지막 조각을 먼저 주고 종료한다. */
+  stop() {
+    this.state = 'inactive';
+    if (this.ondataavailable) {
+      this.ondataavailable({ data: new Blob([new Uint8Array(4096).fill(7)], { type: this.mimeType || 'audio/webm' }) });
+    }
+    if (this.onstop) this.onstop();
+  }
+}
+
+/** 오디오 2단계 하니스 — 가짜 MediaRecorder·마이크·fetch로 실제 흐름을 돌린다. */
+function audioHarness(response = null) {
+  const posted = [];
+  const state = { response };
+  const fetchImpl = async (url, init = {}) => {
+    const payload = init.body ? JSON.parse(init.body) : null;
+    posted.push({ url: String(url), payload });
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return state.response || {
+          ok: true,
+          handled: true,
+          usedAi: true,
+          mode: 'audio',
+          transcript: '거실 불 꺼',
+          speech: '거실 불 꺼로 할게요',
+          intents: ['light.living.off'],
+          commands: [],
+          results: [],
+        };
+      },
+    };
+  };
+  const FakeRec = fakeRecognition();
+  const { sandbox, byId } = createHarness(html, {
+    globals: {
+      SpeechRecognition: FakeRec,
+      HomehubWake: wakeApi,
+      MediaRecorder: FakeMediaRecorder,
+      Blob,
+      btoa: (text) => Buffer.from(text, 'binary').toString('base64'),
+      navigator: { userAgent: 'node-test', mediaDevices: { getUserMedia: async () => fakeStream() } },
+    },
+    fetch: fetchImpl,
+  });
+  const engine = sandbox.HomeHub.Wake;
+  const rec = FakeRec.instances.find((item) => item.continuous === true) || FakeRec.instances.at(-1);
+  return { sandbox, byId, engine, rec, posted, state };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test('2단계 오디오 — 호출어 뒤 명령은 녹음해 /api/voice-audio로 보낸다', async () => {
+  const { sandbox, byId, engine, rec, posted } = audioHarness();
+  sandbox.HomeHub.VoiceAudio.setServerInfo({ enabled: true, maxBytes: 4 * 1024 * 1024 });
+  assert.equal(sandbox.HomeHub.VoiceAudio.ready(), true);
+
+  engine.enable();
+  heard(rec, '금콩아');
+  assert.equal(engine.awaiting, true);
+  await tick();
+
+  const recorder = FakeMediaRecorder.instances.at(-1);
+  assert.ok(recorder, '명령 목소리를 녹음하지 않았어요');
+  assert.match(recorder.mimeType, /^audio\/webm/, '가능하면 webm(Opus)으로 녹음해야 합니다');
+
+  recorder.stop();
+  await tick();
+
+  const audioPosts = posted.filter((item) => /\/api\/voice-audio$/.test(item.url));
+  assert.equal(audioPosts.length, 1, '오디오를 한 번만 보내야 합니다');
+  assert.match(audioPosts[0].payload.mimeType, /^audio\/webm/);
+  assert.equal(Buffer.from(audioPosts[0].payload.audioBase64, 'base64').length, 4096);
+
+  // 응답은 기존 /api/voice와 같은 모양 — 말풍선·들이 글자에 그대로 반영된다.
+  assert.equal(engine.awaiting, false);
+  assert.match(byId.get('bubble-text').textContent, /거실 불 꺼/);
+  assert.equal(byId.get('heard-line-text').textContent, '거실 불 꺼');
+});
+
+test('2단계 오디오 — 서버에 Gemini 키가 없으면 녹음하지 않고 브라우저 인식으로 기다린다', async () => {
+  const { sandbox, engine, rec } = audioHarness();
+  sandbox.HomeHub.VoiceAudio.setServerInfo({ enabled: false });
+  assert.equal(sandbox.HomeHub.VoiceAudio.ready(), false);
+
+  engine.enable();
+  const before = FakeMediaRecorder.instances.length;
+  heard(rec, '금콩아');
+  await tick();
+
+  assert.equal(FakeMediaRecorder.instances.length, before, '키가 없는데 오디오를 녹음했어요');
+  assert.equal(engine.awaiting, true, '브라우저 인식으로 명령을 기다려야 합니다');
+});
+
+test('2단계 오디오 — 전송이 실패하면 브라우저 인식 대기로 되돌아간다', async () => {
+  const { sandbox, engine, rec } = audioHarness({
+    ok: false,
+    handled: false,
+    fallback: 'voice',
+    code: 'voice_audio_unconfigured',
+    message: 'Gemini 음성 인식이 아직 연결되지 않았어요.',
+  });
+  sandbox.HomeHub.VoiceAudio.setServerInfo({ enabled: true });
+
+  engine.enable();
+  heard(rec, '금콩아');
+  await tick();
+  FakeMediaRecorder.instances.at(-1).stop();
+  await tick();
+
+  assert.equal(engine.awaiting, true, '실패하면 다시 브라우저 인식으로 들어야 합니다');
+  assert.equal(sandbox.HomeHub.VoiceAudio.serverEnabled, false, '키가 없다는 걸 기억해야 합니다');
+});
+
+test('2단계 오디오 — MediaRecorder가 없는 브라우저는 예전처럼 브라우저 인식으로 듣는다', () => {
+  const { sandbox, engine, rec } = wakeHarness();
+  assert.equal(sandbox.HomeHub.VoiceAudio.supported, false);
+  sandbox.HomeHub.VoiceAudio.setServerInfo({ enabled: true });
+  assert.equal(sandbox.HomeHub.VoiceAudio.ready(), false);
+
+  engine.enable();
+  heard(rec, '금콩아');
+  assert.equal(engine.awaiting, true);
+  heard(rec, '거실 불 꺼줘');
+  assert.equal(engine.lastCommand, '거실 불 꺼줘');
+  assert.equal(engine.awaiting, false);
 });

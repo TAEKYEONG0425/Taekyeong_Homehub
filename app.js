@@ -24,6 +24,9 @@ const CONFIG = {
     timerAlerts: '/api/timers/alerts',
     baby: '/api/baby',
     voice: '/api/voice',
+    /** 2단계 — 호출어 뒤에 말한 목소리를 그대로 보내는 통로(Gemini 전사). */
+    voiceAudio: '/api/voice-audio',
+    config: '/api/config',
     tts: '/api/tts',
     mascot: '/api/mascot',
     standby: '/api/standby',
@@ -53,6 +56,10 @@ const CONFIG = {
   timeoutMs: 4500,
   /** 음성 명령 — 서버가 못 알아들은 자유 질문을 AI에 물으면 8초까지 걸릴 수 있어 조금 더 기다린다. */
   voiceTimeoutMs: 9000,
+  /** 오디오 전사 — 녹음 업로드 + Gemini 응답이라 넉넉히 기다린다(서버 제한 15초). */
+  voiceAudioTimeoutMs: 20000,
+  /** 오디오 원본 상한 — 서버 /api/config가 알려 주는 값으로 덮어쓴다. */
+  voiceAudioMaxBytes: 4 * 1024 * 1024,
   statusPollMs: 60000,
   /** ThinQ 가전 상태·완료 감지 — 남은 시간과 완료 알림이 빨리 뜨도록 더 자주 읽는다. */
   thinqPollMs: 30000,
@@ -5881,38 +5888,7 @@ async function sendVoice(text) {
     const res = await request('POST', CONFIG.endpoints.voice, { text }, CONFIG.voiceTimeoutMs);
     const body = res.data || {};
     if (!res.ok && !body.speech) throw new Error(body.message || `HTTP ${res.status}`);
-
-    const commands = Array.isArray(body.commands) ? body.commands : [];
-    const results = Array.isArray(body.results) ? body.results : [];
-
-    // 링콩 릴레이로 넘어간 명령은 결과가 올 때까지 그 카드를 대기 상태로 잡아 둡니다.
-    const pendingItems = [];
-    results.forEach((result, index) => {
-      if (result && result.pending) pendingItems.push({ id: result.commandId || null, command: commands[index] || null });
-    });
-    const ignore = new Set(pendingItems.map((p) => pendingKeyForCommand(p.command)).filter(Boolean));
-
-    if (body.devices && typeof body.devices === 'object') applyRemoteDevices(body.devices, ignore);
-    if (body.agents && typeof body.agents === 'object') applyAgents(body.agents, ignore);
-    if (Array.isArray(body.timers)) applyTimers({ timers: body.timers, alerts: body.timerAlerts });
-    if (Array.isArray(body.routines)) applyRoutines({ routines: body.routines });
-    syncAll();
-    if (pendingItems.length) markRelayPending(pendingItems);
-
-    const speech = body.speech || body.message || '';
-    if (body.handled === false) {
-      const heard = String(body.heard || body.text || text || '').slice(0, 60);
-      const line = `다시 말씀해 주세요. (들은 말: ${heard})`;
-      setBubble('error', line, 7000);
-      toast(body.hint || '예: “분유 120ml 먹였어”, “기저귀 소변 갈았어”, “10분 전부터 잤어”', 'warn');
-      showVoiceLive(line, lastConfidence);
-    } else {
-      const bubbleText = (body.mascot && body.mascot.text) || speech || '완료했어요!';
-      const kind = body.ok === false ? 'error' : pendingItems.length ? 'running' : 'done';
-      setBubble(kind, bubbleText, pendingItems.length ? 9000 : 7000);
-      if (body.ok === false && body.message) toast(body.message, 'warn');
-    }
-    if (speech) TTS.speak(speech);
+    applyVoiceResponse(body, { text });
     return body;
   } catch (err) {
     toast('음성 서버에 연결하지 못해 화면에서 처리했어요', 'warn');
@@ -5921,6 +5897,355 @@ async function sendVoice(text) {
     if (form) form.classList.remove('is-busy');
   }
 }
+
+/**
+ * 서버가 돌려준 음성 결과를 화면에 반영한다.
+ * `/api/voice`(브라우저 인식 글자)와 `/api/voice-audio`(Gemini 전사)가 같은 모양이라 함께 쓴다.
+ */
+function applyVoiceResponse(body, { text = '' } = {}) {
+  const commands = Array.isArray(body.commands) ? body.commands : [];
+  const results = Array.isArray(body.results) ? body.results : [];
+
+  // 링콩 릴레이로 넘어간 명령은 결과가 올 때까지 그 카드를 대기 상태로 잡아 둡니다.
+  const pendingItems = [];
+  results.forEach((result, index) => {
+    if (result && result.pending) pendingItems.push({ id: result.commandId || null, command: commands[index] || null });
+  });
+  const ignore = new Set(pendingItems.map((p) => pendingKeyForCommand(p.command)).filter(Boolean));
+
+  if (body.devices && typeof body.devices === 'object') applyRemoteDevices(body.devices, ignore);
+  if (body.agents && typeof body.agents === 'object') applyAgents(body.agents, ignore);
+  if (Array.isArray(body.timers)) applyTimers({ timers: body.timers, alerts: body.timerAlerts });
+  if (Array.isArray(body.routines)) applyRoutines({ routines: body.routines });
+  syncAll();
+  if (pendingItems.length) markRelayPending(pendingItems);
+
+  const speech = body.speech || body.message || '';
+  if (body.handled === false) {
+    const heard = String(body.heard || body.text || text || '').slice(0, 60);
+    const line = `다시 말씀해 주세요. (들은 말: ${heard})`;
+    setBubble('error', line, 7000);
+    toast(body.hint || '예: “분유 120ml 먹였어”, “기저귀 소변 갈았어”, “10분 전부터 잤어”', 'warn');
+    showVoiceLive(line, lastConfidence);
+  } else {
+    const bubbleText = (body.mascot && body.mascot.text) || speech || '완료했어요!';
+    const kind = body.ok === false ? 'error' : pendingItems.length ? 'running' : 'done';
+    setBubble(kind, bubbleText, pendingItems.length ? 9000 : 7000);
+    if (body.ok === false && body.message) toast(body.message, 'warn');
+  }
+  if (speech) TTS.speak(speech);
+  return body;
+}
+
+/* ------------------------------------------- 들린 글자(디버그 1줄) */
+
+/**
+ * 브라우저가 실제로 받아쓴 글자를 작게 보여 준다.
+ * 아이패드 Safari·Chrome에서 "금콩아"가 무엇으로 찍히는지 바로 확인하려는 것이다.
+ * 제어판의 토글(기본 켜짐, localStorage `homehub.heard`)로 끌 수 있다.
+ */
+const Heard = (() => {
+  const STORE_KEY = 'homehub.heard';
+  const MAX_CHARS = 80;
+  let on = readStored();
+  let latest = '';
+
+  function readStored() {
+    try {
+      return window.localStorage.getItem(STORE_KEY) !== 'off';
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function el(id) {
+    return document.getElementById ? document.getElementById(id) : null;
+  }
+
+  function render() {
+    const line = el('heard-line');
+    if (line) line.hidden = !on;
+    const toggle = el('heard-toggle');
+    if (toggle) {
+      toggle.checked = on;
+      toggle.setAttribute('aria-checked', String(on));
+    }
+  }
+
+  /** 받아쓴 글자 — 중간 결과·확정 결과 모두. 빈 값이면 '—'. */
+  function set(text) {
+    const value = String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_CHARS);
+    latest = value;
+    const box = el('heard-line-text');
+    if (box) box.textContent = value || '—';
+    const line = el('heard-line');
+    if (line) {
+      line.dataset.state = value ? 'heard' : 'empty';
+      line.title = value ? `브라우저가 받아쓴 글자: ${value}` : '아직 들린 말이 없어요';
+    }
+  }
+
+  function setOn(next) {
+    on = Boolean(next);
+    try { window.localStorage.setItem(STORE_KEY, on ? 'on' : 'off'); } catch (_) { /* noop */ }
+    render();
+    return on;
+  }
+
+  function toggle() {
+    setOn(!on);
+    return on;
+  }
+
+  function init() {
+    render();
+    el('heard-toggle')?.addEventListener('change', (event) => {
+      setOn(event && event.target ? event.target.checked : !on);
+    });
+  }
+
+  return {
+    init,
+    set,
+    setOn,
+    toggle,
+    get on() { return on; },
+    get latest() { return latest; },
+  };
+})();
+
+/* ------------------------------------------- 명령 오디오(Gemini 직통, 2단계) */
+
+/**
+ * 호출어로 부른 뒤 "네, 말씀하세요"가 끝나면 그 명령만 녹음해 서버로 보낸다.
+ * 서버가 Gemini로 받아쓰고 의도까지 파악하므로 사투리·주변 소음에도 훨씬 잘 듣는다.
+ *
+ * 원칙
+ *  - 평소 대기(호출어 듣기)는 지금처럼 브라우저 무료 인식이다. 오디오는 명령할 때 한 번만 보낸다.
+ *  - MediaRecorder·마이크가 없거나 서버에 Gemini 키가 없으면(설정 enabled:false) 아무것도 하지 않고
+ *    기존 브라우저 인식 + /api/voice로 그대로 간다.
+ *  - 녹음·전송이 실패해도 조용히 폴백한다 — 화면이 멈추지 않는다.
+ */
+const VoiceAudio = (() => {
+  /** 녹음은 최대 5초, 말이 끝나고 1.1초쯤 조용하면 일찍 멈춘다. */
+  const MAX_RECORD_MS = 5000;
+  const MIN_RECORD_MS = 700;
+  const SILENCE_MS = 1100;
+  const SILENCE_LEVEL = 0.012;
+  const TICK_MS = 120;
+  const MIN_BYTES = 1200;
+  /** Chrome은 webm(Opus), iOS Safari는 mp4를 만든다 — 되는 첫 형식부터 쓴다. */
+  const CANDIDATE_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+
+  let serverEnabled = false;
+  let maxBytes = CONFIG.voiceAudioMaxBytes;
+
+  function recorderCtor() {
+    return typeof window !== 'undefined' ? (window.MediaRecorder || null) : null;
+  }
+
+  function mediaDevices() {
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
+    return md && typeof md.getUserMedia === 'function' ? md : null;
+  }
+
+  /** 브라우저가 지원하는 첫 녹음 형식. 하나도 없으면 ''(브라우저 기본 형식). */
+  function pickMime() {
+    const Rec = recorderCtor();
+    if (!Rec) return '';
+    const canCheck = typeof Rec.isTypeSupported === 'function';
+    for (const type of CANDIDATE_TYPES) {
+      if (!canCheck || Rec.isTypeSupported(type)) return type;
+    }
+    return '';
+  }
+
+  function supported() {
+    return Boolean(recorderCtor() && mediaDevices());
+  }
+
+  /** 서버가 Gemini 오디오를 받을 준비가 됐고, 이 브라우저가 녹음할 수 있는 상태. */
+  function ready() {
+    return Boolean(serverEnabled && supported());
+  }
+
+  function setServerInfo(info) {
+    serverEnabled = Boolean(info && info.enabled);
+    if (info && Number(info.maxBytes) > 0) maxBytes = Number(info.maxBytes);
+    return serverEnabled;
+  }
+
+  /** 서버 /api/config의 voice.audio — 키가 없으면 enabled:false라서 녹음하지 않는다. */
+  async function load() {
+    try {
+      const res = await request('GET', CONFIG.endpoints.config);
+      const info = res.data && res.data.voice && res.data.voice.audio;
+      return setServerInfo(info);
+    } catch (_) {
+      serverEnabled = false;
+      return false;
+    }
+  }
+
+  function stopStream(stream) {
+    try {
+      (stream.getTracks ? stream.getTracks() : []).forEach((track) => track.stop());
+    } catch (_) { /* noop */ }
+  }
+
+  /** 소리 크기 재기 — 말이 끝났는지(무음) 판단에만 쓴다. 없으면 5초까지 녹음한다. */
+  function levelMeter(stream) {
+    const AC = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+    if (!AC) return null;
+    try {
+      const ctx = new AC();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const buffer = new Float32Array(analyser.fftSize);
+      return {
+        level() {
+          try {
+            analyser.getFloatTimeDomainData(buffer);
+            let sum = 0;
+            for (let i = 0; i < buffer.length; i += 1) sum += buffer[i] * buffer[i];
+            return Math.sqrt(sum / buffer.length);
+          } catch (_) {
+            return 0;
+          }
+        },
+        close() {
+          try { source.disconnect(); ctx.close(); } catch (_) { /* noop */ }
+        },
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Blob → base64 — FileReader 없이 바이트를 직접 옮겨 iOS Safari에서도 안전하게. */
+  async function blobToBase64(blob) {
+    const buffer = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return { audioBase64: btoa(binary), bytes: bytes.length };
+  }
+
+  /**
+   * 명령 한 번을 녹음해 보낸다.
+   * @returns {Promise<object|null>} 서버 응답(/api/voice와 같은 모양 + transcript), 실패하면 null.
+   */
+  async function listenOnce() {
+    if (!ready()) return null;
+    let stream = null;
+    try {
+      stream = await mediaDevices().getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (_) {
+      return null; // 마이크 재오픈 실패 — 화면은 브라우저 인식으로 계속한다.
+    }
+
+    const Rec = recorderCtor();
+    const mime = pickMime();
+    let recorder = null;
+    try {
+      recorder = mime ? new Rec(stream, { mimeType: mime }) : new Rec(stream);
+    } catch (_) {
+      stopStream(stream);
+      return null;
+    }
+
+    const meter = levelMeter(stream);
+    const chunks = [];
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let maxTimer = null;
+      let tickTimer = null;
+
+      const cleanup = () => {
+        if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
+        if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+        if (meter) meter.close();
+        stopStream(stream);
+      };
+
+      const settle = (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+
+      const stop = () => {
+        try { recorder.stop(); } catch (_) { settle(null); }
+      };
+
+      recorder.ondataavailable = (event) => {
+        const data = event && event.data;
+        if (data && data.size) chunks.push(data);
+      };
+      recorder.onerror = () => settle(null);
+      recorder.onstop = async () => {
+        try {
+          const blob = new Blob(chunks, { type: mime || 'audio/webm' });
+          if (!blob.size || blob.size < MIN_BYTES) { settle(null); return; }
+          if (blob.size > maxBytes) { settle({ fallback: 'voice', code: 'voice_audio_too_large' }); return; }
+          const { audioBase64 } = await blobToBase64(blob);
+          const res = await request('POST', CONFIG.endpoints.voiceAudio, {
+            audioBase64,
+            mimeType: blob.type || mime || 'audio/webm',
+          }, CONFIG.voiceAudioTimeoutMs);
+          settle(res.data || null);
+        } catch (_) {
+          settle(null);
+        }
+      };
+
+      const startedAt = Date.now();
+      try {
+        recorder.start();
+      } catch (_) {
+        settle(null);
+        return;
+      }
+
+      maxTimer = setTimeout(stop, MAX_RECORD_MS);
+      if (meter) {
+        let speechAt = 0;
+        let quietSince = 0;
+        tickTimer = setInterval(() => {
+          const at = Date.now();
+          if (meter.level() >= SILENCE_LEVEL) {
+            speechAt = at;
+            quietSince = 0;
+            return;
+          }
+          if (!speechAt) return; // 아직 아무 말도 없으면 그대로 기다린다.
+          if (!quietSince) { quietSince = at; return; }
+          if (at - quietSince >= SILENCE_MS && at - startedAt >= MIN_RECORD_MS) stop();
+        }, TICK_MS);
+      }
+    });
+  }
+
+  return {
+    ready,
+    load,
+    setServerInfo,
+    pickMime,
+    listenOnce,
+    blobToBase64,
+    get supported() { return supported(); },
+    get serverEnabled() { return serverEnabled; },
+    get maxBytes() { return maxBytes; },
+  };
+})();
 
 /* ------------------------------------------------------- 링콩 릴레이 pending */
 
@@ -6167,6 +6492,7 @@ function initVoice() {
         else interim += alternative.transcript || '';
       }
       if (confidence !== null) lastConfidence = confidence;
+      if (interim || finalText) Heard.set(`${finalText} ${interim}`.trim());
       if (interim) {
         input.value = interim;
         showVoiceLive(interim, confidence);
@@ -6531,6 +6857,8 @@ const Wake = (() => {
       if (result.isFinal) finalText += transcript;
       else interim += transcript;
     }
+    // 브라우저가 실제로 받아쓴 글자를 작게 보여 준다(어떻게 들리는지 눈으로 확인용).
+    if (interim || finalText) Heard.set(`${sessionText} ${finalText} ${interim}`.trim());
     if (interim && awaiting) showVoiceLive(interim.trim(), null);
     if (!finalText.trim()) return;
     backoff = RESTART_MS;
@@ -6585,7 +6913,71 @@ const Wake = (() => {
     setState('awake');
     setBubble('listening', '네, 말씀하세요');
     showVoiceLive('네, 말씀하세요', null);
-    sayAnswer(armAwaitTimer);
+    sayAnswer(afterAnswer);
+  }
+
+  /**
+   * "네, 말씀하세요"를 읽은 직후 — Gemini 오디오 직통이 준비돼 있으면 명령만 녹음해 보내고,
+   * 아니면 지금처럼 브라우저 인식으로 명령을 기다린다(0원 폴백).
+   */
+  function afterAnswer() {
+    if (!awaiting) return;
+    if (!VoiceAudio.ready()) { armAwaitTimer(); return; }
+    // 실패는 captureByAudio가 안에서 브라우저 인식으로 되돌린다 — 여기서 떠넘기지 않는다.
+    Promise.resolve(captureByAudio()).catch(() => { /* noop */ });
+  }
+
+  /**
+   * 2단계 — 명령 목소리만 녹음해 /api/voice-audio로 보낸다.
+   * 전사·의도 파악을 Gemini가 한 번에 하고, 실패하면 브라우저 인식으로 조용히 되돌아간다.
+   */
+  async function captureByAudio() {
+    pause('audio');
+    setState('awake'); // 배지는 "듣는 중"으로 — 잠깐 멈춤으로 보이지 않게.
+    setBubble('listening', '듣고 있어요. 말씀이 끝나면 알아서 멈춰요.');
+    showVoiceLive('듣고 있어요… (Gemini가 듣는 중)', null);
+
+    let body = null;
+    try {
+      body = await VoiceAudio.listenOnce();
+    } catch (_) {
+      body = null;
+    }
+    if (!awaiting) { resume('audio'); return; }
+
+    // 녹음 실패·오프라인·키 없음 — 기존 브라우저 인식 + /api/voice로 그대로 이어 간다.
+    if (!body || body.fallback === 'voice') {
+      resume('audio');
+      if (body && body.code === 'voice_audio_unconfigured') VoiceAudio.setServerInfo({ enabled: false });
+      if (body && body.transcript) Heard.set(body.transcript);
+      if (body && body.speech) {
+        // 못 알아들었을 때는 소리로도 한 번 더 부탁한다(곧 브라우저 인식이 다시 듣는다).
+        setBubble('error', body.speech, 7000);
+        TTS.speak(body.speech);
+      } else if (body && body.message) {
+        toast(body.message, 'warn');
+      }
+      armAwaitTimer();
+      return;
+    }
+
+    // 결과를 처리하는 동안에는 인식을 켜지 않는다 — 응답을 읽는 사이에 또 듣고 실행하지 않게.
+    awaiting = false;
+    clearAwaitTimer();
+    setState('idle');
+    endAudioPause();
+    if (body.transcript) Heard.set(body.transcript);
+    applyVoiceResponse(body, { text: body.transcript || '' });
+  }
+
+  /** 녹음하려고 잠깐 멈춘 인식을 푼다 — 응답을 읽지 않을 때는 곧 다시 듣는다. */
+  function endAudioPause() {
+    if (!pauseReasons.has('audio')) return;
+    pauseReasons.delete('audio');
+    if (pauseReasons.size) return; // 홈허브가 말하는 중이면 그 복귀(resume('tts'))에 맡긴다.
+    clearGuard();
+    if (!on || blocked) return;
+    armRestart(400);
   }
 
   function finishAwait() {
@@ -7215,6 +7607,7 @@ async function boot() {
   renderAll();
   startClock();
   initMascot();
+  Heard.init();
   initVoice();
   initWake();
   initLogSheet();
@@ -7228,6 +7621,8 @@ async function boot() {
   setInterval(tickTimers, CONFIG.timerTickMs);
 
   await detectBackend();
+  // 2단계 오디오 — 서버에 Gemini 키가 있는지 확인해 두고, 없으면 녹음하지 않고 브라우저 인식만 쓴다.
+  VoiceAudio.load();
   renderWeather();
   await loadWeather();
   await loadOffice();
@@ -7283,6 +7678,9 @@ window.HomeHub = {
   CONFIG,
   TTS,
   Wake,
+  Heard,
+  VoiceAudio,
+  applyVoiceResponse,
   runText,
   parseCommand,
   handleText,
