@@ -121,17 +121,46 @@ stayops/
 - **시뮬레이션(dry-run)**: `POST /api/pricing/simulate` — 실제 가격/채널을 바꾸지 않고,
   주어진 날짜·규칙으로 “어떤 채널이 닫히고, 가격이 얼마가 되는지”만 계산해서 로그와 함께 반환한다.
 
-### 3.5 competitors (경쟁 모텔)
+### 3.5 competitors (경쟁 모텔) — 2026-12-11 실제 수집 10곳
+
+`lib/competitors.js`에 스냅샷으로 저장, `lib/store.js`가 시드·마이그레이션한다
+(구버전 샘플 5곳은 서버 기동 시 실제 10곳으로 자동 교체, 버전 6).
 
 ```json
 {
-  "id": "C1", "name": "○○모텔", "distanceKm": 0.8,
-  "prices": { "weekday": 45000, "weekend": 60000, "sameDay": 50000 }
+  "id": "C1", "name": "토요코인 대구 동성로", "address": "대구광역시 중구 동성로1길 15",
+  "lat": null, "lon": null, "distanceKm": null, "distanceMethod": null,
+  "distanceNote": "좌표 미확인 — 거리 확인 불가",
+  "prices": { "weekday": 57267, "weekend": null, "sameDay": null },
+  "priceNote": "평일 싱글 조식포함 아고다 실결제 57,267원. 주말/당일 미확인.",
+  "sourceName": "TRVLOGUE 토요코인 후기 / Trip.com",
+  "sourceUrl": "https://www.trvlogue.com/ko/toyoko-inn-daegu-dongseongro",
+  "collectedAt": "2026-12-11T21:15:00+09:00", "verified": true
 }
 ```
 
+- 10곳: 토요코인 대구 동성로, 브라운도트 대구동성로점, 대구 동성로 헤븐스토리,
+  H Avenue 대구 동성로 대구역점, 대구 동성로 호텔 AU, 노블스테이호텔,
+  스타비앤비 동성로, 대구 동성로 MTM, 동성로 스테이, 랑데자뷰 대구동성로점.
+- **가격은 확인된 값만, 미확인은 null(확인 불가)** — 지어내지 않는다.
+  평일/주말/당일 구분 가격이 확인된 곳은 스타비앤비 1곳뿐(평일 57,000원,
+  토요일 169,000원, 금요일 99,000원). 나머지 6곳은 Trip.com/후기 기준
+  1박 최저가를 평일 란에 두고 priceNote에 근거를 적었다.
+  가격 전부 미확인 3곳: MTM, 동성로 스테이, 랑데자뷰.
+- **거리: 좌표 확인된 3곳만 haversine 직선거리**(MTM 1.08km, 동성로 스테이
+  1.61km, 랑데자뷰 1.22km — 해밀스테이 35.857217, 128.597399 기준).
+  나머지 7곳은 좌표 미확인이라 distanceKm: null, inRadius: null(판정 불가).
 - 기본 반경: 3km (화면에서 변경 가능). 반경 밖 경쟁사는 목록에서 제외 표시.
-- 비교 항목: 평일가/주말가/당일가, 내 가격과의 차이(+/- 원, %), 추천가(경쟁가 평균 ± 조정값).
+- 비교 항목: 평일가/주말가/당일가, 해밀스테이 디럭스 기본가(85,000원)와의
+  차이(`diff.weekday/weekend/sameDay`, 미확인 시 null), 추천가
+  (`GET /api/competitors/summary`의 `suggestedPrice` = 반경 안 평일가 확인된
+  곳들의 평일 평균 — 지금은 반경 안 3곳 모두 가격 미확인이라 null).
+- 수집기: `collectCompetitors()`가 스냅샷을 반환한다. 실시간 가격 수집은
+  채널 어댑터가 붙으면 이 함수를 교체하는 방식으로 연결한다.
+  `POST /api/competitors/refresh`로 최신 수집 결과로 다시 채울 수 있다.
+- 프론트 주의: `public/app.js`의 renderComps는 아직 null 가격을 가정하지
+  않는다 (가격 미확인 곳의 차액이 -85,000원으로 잘못 표시되고 평균이 0이 됨).
+  콩 담당 프론트에서 null-safe 처리 필요 — 백엔드는 건드리지 않는다.
 
 ## 4. 화면 설계
 
@@ -193,8 +222,10 @@ stayops/
 | GET | /api/pricing/rules | 가격 규칙 목록 |
 | POST | /api/pricing/rules | 규칙 추가/수정 |
 | POST | /api/pricing/simulate | 가격 시뮬레이션 (dry-run) |
-| GET | /api/competitors?radiusKm= | 경쟁 모텔 목록 |
-| POST | /api/competitors | 경쟁 모텔 추가/수정 |
+| GET | /api/competitors?radiusKm= | 경쟁 모텔 목록 (10곳, 반경·차액 보강) |
+| GET | /api/competitors/summary | 경쟁가 요약 (추천가 = 반경 안 평일가 평균, 미확인 시 null) |
+| POST | /api/competitors | 경쟁 모텔 추가/수정 (가격 모르면 null) |
+| POST | /api/competitors/refresh | 최신 수집 결과(10곳)로 교체 |
 | GET | /api/calendar/sample.ics | 샘플 .ics 다운로드 (Google Calendar 가져오기 연습용) |
 | POST | /api/calendar/ics | .ics 텍스트 업로드 → 파싱 (dry-run, 확정 안 함) |
 | POST | /api/calendar/ics/confirm | 파싱한 이벤트를 예약으로 확정 (빈 방 자동 배정, 중복은 conflicts) |
@@ -343,7 +374,7 @@ class ChannelAdapter {
 - [x] 실제 객실 수/호실 확정 — 해밀스테이 16실 (3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509, 304호·504호 없음)
 - [x] 호실별 고정 타입 확정 (301~308·501~508 디럭스, 309·509 미니룸 — 2026-12-11)
 - [ ] 대실 요금 확정 (현재 대실은 `pricePerNight: null`, 총액 0원으로 저장됨)
-- [ ] 경쟁 모텔 목록/반경 확정 (현재 샘플 5곳, 반경 3km 기본값)
+- [x] 경쟁 모텔 목록 확정 — 2026-12-11 수집 동성로 실제 10곳 (가격·거리 미확인 항목은 null/확인 불가 표기), 반경 3km 기본값
 - [ ] 예약 확정 전 사장 확인 워크플로우 (자동 확정 vs 수동 확인)
 
 ## 9. 가정 사항
@@ -352,5 +383,5 @@ class ChannelAdapter {
 - 객실: 16실, 3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509 (304호·504호 없음). 호실별 타입은 301~308·501~508 디럭스, 309·509 미니룸으로 확정.
   기본가는 임시값 (디럭스 85,000원 / 미니룸 45,000원, 사장 확정 전). 대실 요금은 미확정.
 - 날짜 기준: 프로토타입 샘플 예약은 2026-12-11 전후 2주.
-- 경쟁가: 샘플 5곳, 기본 반경 3km (사장/사용자가 반경·이름 아직 미제공).
+- 경쟁가: 2026-12-11 수집 동성로 실제 10곳(lib/competitors.js 스냅샷), 기본 반경 3km. 가격·거리 미확인 항목은 null(확인 불가).
 - 모든 가격·예약은 샘플이며, 실제 매출/예약과 무관하다.

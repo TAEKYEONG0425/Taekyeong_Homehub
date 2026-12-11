@@ -4,6 +4,7 @@
 // No credentials are ever stored here.
 const fs = require('fs');
 const path = require('path');
+const { REAL_COMPETITORS, collectCompetitors } = require('./competitors');
 
 // Seed = the previous in-memory sample data (해밀스테이, 2026-12-11 기준).
 // 실제 호실: 3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509,
@@ -12,7 +13,7 @@ const path = require('path');
 // 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 5,
+    version: 6,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
     nextCalendarWrite: 1,
@@ -42,13 +43,9 @@ function defaultState() {
       // 일반 규칙 루프에서는 건너뛰고 simulate()의 전용 처리에서 적용한다.
       { id: 'rule-5', enabled: true, name: '예약 15개 이상(잔여 1실 이하): 남은 채널 자동 닫기', threshold: 1, compare: '<=', scope: 'all', closeChannels: ['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'], raisePct: 0, raiseKrw: 0, lowerPct: 0, autoBlock: true },
     ],
-    competitors: [
-      { id: 'C1', name: '하늘모텔 (샘플)', distanceKm: 0.8, prices: { weekday: 45000, weekend: 60000, sameDay: 50000 } },
-      { id: 'C2', name: '달빛모텔 (샘플)', distanceKm: 1.2, prices: { weekday: 50000, weekend: 65000, sameDay: 55000 } },
-      { id: 'C3', name: '별밤모텔 (샘플)', distanceKm: 1.9, prices: { weekday: 60000, weekend: 75000, sameDay: 62000 } },
-      { id: 'C4', name: '초원모텔 (샘플)', distanceKm: 2.5, prices: { weekday: 48000, weekend: 58000, sameDay: 52000 } },
-      { id: 'C5', name: '파도모텔 (샘플)', distanceKm: 4.2, prices: { weekday: 40000, weekend: 55000, sameDay: 45000 } },
-    ],
+    // 경쟁 모텔: 2026-12-11 수집한 동성로 실제 숙소 10곳 (lib/competitors.js).
+    // 가격은 확인된 값만, 미확인은 null(확인 불가). 구버전 샘플 5곳은 폐기.
+    competitors: JSON.parse(JSON.stringify(REAL_COMPETITORS)),
     // 3단 메뉴(예약관리/객실관리/설정)용 설정 + 객실관리 로그.
     // externalUrls: 객실 화면 등 외부 URL을 설정에서 바꿀 수 있게 둔다.
     // partnerAccounts: 파트너센터 계정 (채널별 {loginId, password, updatedAt}).
@@ -93,6 +90,22 @@ function defaultState() {
 const ROOM_REMAP = { R201: 'R302', R202: 'R303', R203: 'R305', R204: 'R307', R205: 'R309', R206: 'R306', R207: 'R308', R101: 'R301', R102: 'R509', R304: 'R308', R504: 'R508' };
 function normalize(state) {
   if (!state.settings) state.settings = defaultState().settings;
+  // v6: 구버전 샘플 경쟁 모텔('(샘플)' 이름)은 2026-12-11 수집한 실제 10곳으로
+  // 교체한다. 사용자가 직접 추가한 경쟁 모텔은 유지한다.
+  if (Array.isArray(state.competitors) && state.competitors.some((c) => /\(샘플\)/.test(c.name || ''))) {
+    const kept = state.competitors.filter((c) => !/\(샘플\)/.test(c.name || ''));
+    state.competitors = [...collectCompetitors().competitors, ...kept];
+  }
+  // 경쟁 모텔 필드 보강 (구버전·수동 추가분): 없는 필드는 null로 채운다.
+  if (Array.isArray(state.competitors)) {
+    for (const c of state.competitors) {
+      if (!c.prices) c.prices = { weekday: null, weekend: null, sameDay: null };
+      for (const k of ['weekday', 'weekend', 'sameDay']) if (!(k in c.prices)) c.prices[k] = null;
+      if (!('distanceKm' in c)) c.distanceKm = null;
+      if (!('collectedAt' in c)) c.collectedAt = null;
+      if (!('sourceUrl' in c)) c.sourceUrl = null;
+    }
+  }
   if (!state.settings.partnerAccounts) state.settings.partnerAccounts = {};
   if (!state.settings.browserExecutor) state.settings.browserExecutor = defaultState().settings.browserExecutor;
   if (!Array.isArray(state.roomControlLog)) state.roomControlLog = [];
@@ -111,7 +124,7 @@ function normalize(state) {
   if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
   if (!state.bridge.channels) state.bridge.channels = {};
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;
-  if (typeof state.version !== 'number' || state.version < 4) state.version = 4;
+  if (typeof state.version !== 'number' || state.version < 6) state.version = 6;
   for (const b of state.bookings) {
     if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];
     if (!b.kind) b.kind = 'stay';

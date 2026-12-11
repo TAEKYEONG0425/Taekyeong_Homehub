@@ -17,6 +17,7 @@ const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boa
 const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
+const { enrichCompetitors, competitorSummary, refreshCompetitors } = require('./lib/competitors');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const PUBLIC = path.join(__dirname, 'public');
@@ -1655,9 +1656,22 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       return send(res, 200, simulate(body.date || fmt(new Date()), body.typeId || 'DLX'));
     }
+    // 경쟁 모텔 목록: 반경 안/밖 + 해밀스테이(디럭스 85,000원) 대비 차액 보강.
+    // 거리 미확인 곳은 inRadius: null(판정 불가). 가격 미확인은 null(확인 불가).
+    // 배열 형태 유지 (프론트가 배열로 받는다).
     if (p === '/api/competitors' && req.method === 'GET') {
       const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
-      return send(res, 200, competitors.map(c => ({ ...c, inRadius: c.distanceKm <= r })));
+      return send(res, 200, enrichCompetitors(competitors, r));
+    }
+    if (p === '/api/competitors/summary' && req.method === 'GET') {
+      const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
+      return send(res, 200, competitorSummary(competitors, r));
+    }
+    if (p === '/api/competitors/refresh' && req.method === 'POST') {
+      competitors = refreshCompetitors(competitors);
+      persist();
+      const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
+      return send(res, 200, { refreshed: true, count: competitors.length, ...competitorSummary(competitors, r) });
     }
     if (p === '/api/competitors' && req.method === 'POST') {
       const body = await readJson(req);
@@ -1666,7 +1680,8 @@ const server = http.createServer(async (req, res) => {
         if (c) { Object.assign(c, body); persist(); return send(res, 200, c); }
         return send(res, 404, { error: '경쟁 모텔이 없습니다.' });
       }
-      const nc = { id: 'C' + Date.now(), name: body.name || '새 모텔 (샘플)', distanceKm: Number(body.distanceKm || 1), prices: body.prices || { weekday: 50000, weekend: 65000, sameDay: 55000 } };
+      // 새 경쟁 모텔: 가격을 모르면 null(확인 불가)로 둔다 — 지어내지 않는다.
+      const nc = { id: 'C' + Date.now(), name: body.name || '새 모텔', distanceKm: body.distanceKm == null ? null : Number(body.distanceKm), prices: body.prices || { weekday: null, weekend: null, sameDay: null }, collectedAt: new Date().toISOString(), verified: false };
       competitors.push(nc);
       persist();
       return send(res, 201, nc);

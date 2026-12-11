@@ -42,7 +42,9 @@ node server.js
 
 - 모텔 이름, 객실 수/타입, 기본가: `server.js` 상단 `CONFIG`에서 변경.
 - 가격 규칙: 화면에서 추가/토글하거나 `server.js`의 `pricingRules`에서 변경.
-- 경쟁 모텔: 화면에서 추가하거나 `server.js`의 `competitors`에서 변경.
+- 경쟁 모텔: 2026-12-11 수집한 동성로 실제 숙소 10곳이 `lib/competitors.js`에
+  스냅샷으로 있다. 화면에서 추가하거나 `POST /api/competitors/refresh`로
+  최신 수집 결과로 다시 채울 수 있다. 가격은 확인된 값만, 미확인은 null.
 - 반경 기본값: `CONFIG.radiusKmDefault` (기본 3km).
 
 ## 타입 단위 예약·재배정·자동 차단
@@ -362,7 +364,7 @@ node bridge/worker.js --status          # 채널 상태·대기 작업만 출력
 | 채널 닫기/열기 | `POST /api/channels/:id/open|close` dry-run (스텁) | 파트너센터 계정 + Playwright 실행기 연결 |
 | Google Calendar | 제목 파서 + 가져오기 + 호실 배정 훅, API 제목 업데이트는 스텁 | Google Calendar API OAuth + 캘린더 ID + 리프레시 토큰 |
 | 아고다 | Gmail 메일/포털 스펙 정리, 파싱 스텁 | Gmail OAuth 토큰 또는 포털 세션 쿠키 |
-| 경쟁가 | 샘플 5곳, 수기 입력 (state.json 저장) | 경쟁가 수집 소스(수기/크롤링/제휴) + 업데이트 주기 |
+| 경쟁가 | 2026-12-11 수집 동성로 실제 10곳 (lib/competitors.js 스냅샷, 미확인 null) | 실시간 가격 수집(채널 어댑터 연결) + 업데이트 주기 |
 
 ## 검증 (테스트)
 
