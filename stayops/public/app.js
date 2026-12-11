@@ -1,0 +1,116 @@
+// StayOps front-end — sample data only.
+const $ = s => document.querySelector(s);
+const fmt = n => n.toLocaleString('ko-KR') + '원';
+let rooms = [], types = [], channels = [], bookings = [], rules = [], comps = [];
+let radiusKm = 3;
+
+async function api(path, opts) { const r = await fetch(path, opts); const t = await r.json().catch(() => ({})); if (!r.ok) throw new Error(t.error || r.status); return t; }
+function chColor(id) { const c = channels.find(x => x.id === id); return c ? c.color : '#999'; }
+function chName(id) { const c = channels.find(x => x.id === id); return c ? c.name : id; }
+function addDays(s, n) { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+function dateList(base, n) { return Array.from({ length: n }, (_, i) => addDays(base, i)); }
+
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+  document.querySelectorAll('.tabpage').forEach(x => x.classList.remove('active'));
+  b.classList.add('active'); $('#tab-' + b.dataset.tab).classList.add('active');
+});
+
+async function loadAll() {
+  const st = await api('/api/status');
+  $('#motelName').textContent = st.motelName + ' · 오늘 ' + st.today + ' · 잔여 ' + st.remainingToday + '/' + st.roomsTotal + '실';
+  ({ rooms, roomTypes: types } = await api('/api/rooms'));
+  channels = await api('/api/channels');
+  bookings = await api('/api/bookings');
+  rules = await api('/api/pricing/rules');
+  comps = await api('/api/competitors?radiusKm=' + radiusKm);
+  $('#legend').innerHTML = channels.map(c => `<span style="background:${c.color}">${c.name}</span>`).join('');
+  const tf = $('#typeFilter'); tf.innerHTML = '<option value="">전체</option>' + types.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
+  const cf = $('#channelFilter'); cf.innerHTML = '<option value="">전체</option>' + channels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+  $('#fRoom').innerHTML = rooms.map(r => `<option value="${r.id}">${r.number}호 (${types.find(t => t.id === r.typeId)?.name || ''})</option>`).join('');
+  $('#fChannel').innerHTML = channels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+  $('#simType').innerHTML = types.map(t => `<option value="${t.id}">${t.name} (${fmt(t.basePrice)})</option>`).join('');
+  renderCalendar(); renderBookings(); renderRules(); renderComps();
+}
+
+function renderCalendar() {
+  const view = $('#viewSel').value;
+  const days = view === 'day' ? 1 : view === 'week' ? 7 : 14;
+  const base = $('#baseDate').value || '2026-12-11';
+  const dates = dateList(base, days);
+  const tf = $('#typeFilter').value, cf = $('#channelFilter').value;
+  const list = rooms.filter(r => !tf || r.typeId === tf);
+  let html = '<div class="cal-row cal-head"><div>객실</div>' + dates.map(d => `<div>${d.slice(5)}<br>${['일','월','화','수','목','금','토'][new Date(d + 'T00:00:00').getDay()]}</div>`).join('') + '</div>';
+  let remTotal = 0, occTotal = 0;
+  for (const r of list) {
+    html += `<div class="cal-row"><div>${r.number}호</div>`;
+    for (const d of dates) {
+      const b = bookings.find(x => x.roomId === r.id && x.status === 'confirmed' && x.checkIn <= d && d < x.checkOut && (!cf || x.channel === cf));
+      if (b) { occTotal++; html += `<div class="cell booked" style="background:${chColor(b.channel)}" title="${b.id} ${b.guestName}">${chName(b.channel)}<br>${b.guestName}</div>`; }
+      else { remTotal++; html += `<div class="cell free">빈 방</div>`; }
+    }
+    html += '</div>';
+  }
+  $('#calendar').innerHTML = html;
+  $('#summary').innerHTML = `<b>${base} ~ ${dates[dates.length - 1]}</b> · 표시 객실 ${list.length}개 · 빈 방 셀 ${remTotal} · 예약 셀 ${occTotal} · 점유율 ${Math.round(occTotal / Math.max(1, occTotal + remTotal) * 100)}% (샘플)`;
+}
+
+function renderBookings() {
+  const tb = document.querySelector('#bookingTable tbody');
+  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}</td><td>${b.roomId}</td><td>${chName(b.channel)}</td><td>${b.guestName}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${fmt(b.pricePerNight)}/박</td><td>${b.status}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
+  tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });
+}
+
+function renderRules() {
+  $('#rules').innerHTML = rules.map(r => `<div class="summary"><label><input type="checkbox" data-rule="${r.id}" ${r.enabled ? 'checked' : ''}> <b>${r.name}</b></label><br>임계값: 잔여 ${r.compare} ${r.threshold}실 · 범위: ${r.scope === 'type' ? '타입별' : '전체'} · 인상 ${r.raisePct || 0}% · 할인 ${r.lowerPct || 0}% · 닫는 채널: ${(r.closeChannels || []).map(chName).join(', ') || '없음'}</div>`).join('');
+  document.querySelectorAll('[data-rule]').forEach(cb => cb.onchange = async () => { const r = rules.find(x => x.id === cb.dataset.rule); await api('/api/pricing/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...r, enabled: cb.checked }) }); await loadAll(); });
+}
+
+function renderComps() {
+  const ours = types[0] ? types[0].basePrice : 55000;
+  const inR = comps.filter(c => c.inRadius);
+  const avg = inR.length ? Math.round(inR.reduce((s, c) => s + c.prices.weekday, 0) / inR.length) : 0;
+  const rec = Math.round(avg * 1.0);
+  $('#compTable tbody').innerHTML = comps.map(c => {
+    const diff = c.prices.weekday - ours;
+    return `<tr><td>${c.name}${c.inRadius ? '' : ' (반경 밖)'}</td><td>${c.distanceKm}km</td><td>${fmt(c.prices.weekday)}</td><td>${fmt(c.prices.weekend)}</td><td>${fmt(c.prices.sameDay)}</td><td>${diff > 0 ? '+' : ''}${fmt(diff)}</td><td>${c.inRadius ? fmt(rec) : '—'}</td></tr>`;
+  }).join('');
+  const max = Math.max(ours, ...comps.map(c => c.prices.weekday));
+  $('#compChart').innerHTML = `<div class="bar ours"><i style="height:${ours / max * 120}px"></i>우리(스탠다드)<br>${fmt(ours)}</div>` + comps.filter(c => c.inRadius).map(c => `<div class="bar"><i style="height:${c.prices.weekday / max * 120}px"></i>${c.name}<br>${fmt(c.prices.weekday)}</div>`).join('') + `<div class="summary">반경 ${radiusKm}km 내 경쟁가 평일 평균 ${fmt(avg)} · 추천 평일가 ${fmt(rec)} (평균 기준, 최종 가격은 사장 결정)</div>`;
+}
+
+$('#viewSel').onchange = renderCalendar; $('#typeFilter').onchange = renderCalendar; $('#channelFilter').onchange = renderCalendar; $('#baseDate').onchange = renderCalendar;
+$('#prevBtn').onclick = () => { $('#baseDate').value = addDays($('#baseDate').value, -7); renderCalendar(); };
+$('#nextBtn').onclick = () => { $('#baseDate').value = addDays($('#baseDate').value, 7); renderCalendar(); };
+
+$('#addForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api('/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId: $('#fRoom').value, channel: $('#fChannel').value, guestName: $('#fGuest').value, checkIn: $('#fIn').value, checkOut: $('#fOut').value, pricePerNight: Number($('#fPrice').value) }) });
+    $('#addMsg').textContent = '예약 추가됨 (샘플)'; await loadAll();
+  } catch (err) { $('#addMsg').textContent = '실패: ' + err.message; }
+};
+
+$('#ruleForm').onsubmit = async e => {
+  e.preventDefault();
+  await api('/api/pricing/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('#rName').value, threshold: Number($('#rThreshold').value), compare: $('#rCompare').value, scope: $('#rScope').value, raisePct: Number($('#rRaise').value), lowerPct: Number($('#rLower').value), closeChannels: [] }) });
+  await loadAll();
+};
+
+$('#simBtn').onclick = async () => {
+  const r = await api('/api/pricing/simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: $('#simDate').value, typeId: $('#simType').value }) });
+  $('#simOut').innerHTML = `<div class="summary"><b>시뮬레이션 (dry-run)</b> · ${r.date} ${r.typeName} · 기본가 ${fmt(r.basePrice)} → 적용가 <b>${fmt(r.price)}</b> · 잔여 ${r.remaining}/${r.total}실<br>채널: ${r.channels.map(c => c.name + (c.open ? '(열림)' : '(닫힘)')).join(', ')}<br><pre>${r.log.join('\n')}</pre></div>`;
+};
+
+$('#radiusBtn').onclick = async () => { radiusKm = Number($('#radiusInput').value) || 3; comps = await api('/api/competitors?radiusKm=' + radiusKm); renderComps(); };
+$('#compForm').onsubmit = async e => {
+  e.preventDefault();
+  await api('/api/competitors', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('#cName').value, distanceKm: Number($('#cDist').value), prices: { weekday: Number($('#cWeekday').value), weekend: Number($('#cWeekend').value), sameDay: Number($('#cSame').value) } }) });
+  comps = await api('/api/competitors?radiusKm=' + radiusKm); renderComps();
+};
+$('#icsBtn').onclick = async () => {
+  const r = await api('/api/calendar/ics', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: $('#icsText').value });
+  $('#icsOut').innerHTML = `<div class="summary">파싱됨 ${r.parsed}건 (dry-run, 확정 안 함)<br>${r.events.map(e => `${e.summary} · ${e.checkIn} ~ ${e.checkOut}`).join('<br>') || '이벤트 없음'}</div>`;
+};
+
+loadAll();

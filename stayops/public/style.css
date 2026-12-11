@@ -1,0 +1,32 @@
+body{font-family:system-ui,-apple-system,'Malgun Gothic',sans-serif;margin:0;background:#f4f6f8;color:#222}
+header{background:#1a2a3a;color:#fff;padding:16px 20px}
+header h1{margin:0;font-size:22px}
+.badge{background:#ffb300;color:#222;border-radius:4px;padding:2px 8px;font-size:12px;vertical-align:middle}
+.note{color:#ffd54f;font-size:13px}
+nav{margin-top:10px}
+.tab{background:#2c4a63;color:#fff;border:0;padding:8px 14px;margin-right:6px;border-radius:6px;cursor:pointer}
+.tab.active{background:#ffb300;color:#222;font-weight:700}
+main{padding:16px 20px;max-width:1100px}
+.tabpage{display:none}.tabpage.active{display:block}
+.controls,.form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}
+label{font-size:14px}
+input,select,textarea{padding:6px;border:1px solid #bbb;border-radius:4px}
+button{padding:7px 12px;border:0;border-radius:6px;background:#1a7f4b;color:#fff;cursor:pointer}
+button:hover{opacity:.9}
+.legend{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.legend span{font-size:13px;padding:3px 8px;border-radius:10px;color:#fff}
+.summary{background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px;margin:10px 0}
+.calendar{display:grid;gap:6px;overflow-x:auto}
+.cal-row{display:grid;grid-template-columns:110px repeat(14,90px);gap:4px;align-items:center}
+.cal-head{font-weight:700;font-size:12px}
+.cell{border:1px solid #ddd;border-radius:4px;padding:4px;min-height:34px;font-size:12px;background:#fff}
+.cell.free{background:#e8f5e9}
+.cell.booked{color:#fff;font-weight:600}
+table{border-collapse:collapse;width:100%;background:#fff}
+th,td{border:1px solid #ddd;padding:6px 8px;font-size:13px;text-align:left}
+th{background:#eef2f5}
+.chart{display:flex;align-items:flex-end;gap:12px;height:160px;background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;margin:12px 0}
+.bar{flex:1;text-align:center;font-size:12px}
+.bar i{display:block;background:#1a7f4b;border-radius:4px 4px 0 0;margin:0 auto;width:60%}
+.bar.ours i{background:#ffb300}
+textarea{width:100%}

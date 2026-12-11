@@ -1,0 +1,1 @@
+{"description":"StayOps — motel integrated reservation / pricing / competitor-price prototype (sample data only)","license":"UNLICENSED","main":"server.js","name":"stayops","private":true,"scripts":{"start":"node server.js"},"version":"0.1.0"}
