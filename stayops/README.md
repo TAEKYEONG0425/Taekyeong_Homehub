@@ -142,6 +142,9 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 ```
 
 - 설정이 없으면 실시간 단계를 건너뛰고 예전처럼 30분 백업만 돈다. `STAYOPS_CAL_WEBHOOK_DISABLED=1`이면 끈다.
+- 화면이 캘린더 응답을 기다리지 않도록 응답 대기 예산을 둔다: `STAYOPS_CAL_WEBHOOK_BUDGET_MS` (기본 `1200`,
+  `0`이면 끝까지 기다림). 예산을 넘으면 `calendarUpdate.status: 'pending'`(반영 중)으로 바로 응답하고,
+  실제 반영은 백그라운드에서 이어져 끝나면 `done`으로 저장된다. 실패하면 `pending` + `lastError`로 남아 30분 백업이 처리한다.
 - `GET /api/status`의 `calendarWebhook`에 `enabled`·`source`·`host`만 노출한다(secret은 절대 응답·로그에 나가지 않는다).
 - Apps Script는 `doPost(e)` → secret 확인 → `CalendarApp.getCalendarById(해밀스테이 캘린더)` →
   `getEventById(id)` → `setTitle(newSummary)` → `{ ok: true }` / `{ ok: false, error: 'event_not_found' }`.

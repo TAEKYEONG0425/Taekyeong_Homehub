@@ -304,6 +304,9 @@ function withOverbooked(list) {
 const CALENDAR_WRITE_KEEP = 300;
 const CAL_WEBHOOK = calwebhook.loadConfig({ stateFile: STATE_FILE });
 const CAL_WEBHOOK_TIMEOUT_MS = Number(process.env.STAYOPS_CAL_WEBHOOK_TIMEOUT_MS) || calwebhook.DEFAULT_TIMEOUT_MS;
+// 응답을 붙잡고 기다리는 최대 시간. 넘으면 '반영 중'으로 먼저 응답하고 백그라운드에서 마저 보낸다.
+const CAL_WEBHOOK_BUDGET_MS = process.env.STAYOPS_CAL_WEBHOOK_BUDGET_MS === '0'
+  ? 0 : (Number(process.env.STAYOPS_CAL_WEBHOOK_BUDGET_MS) || 1200);
 const calWebhookInFlight = new Set();
 function roomById(id) { return CONFIG.rooms.find(r => r.id === id) || null; }
 
@@ -393,7 +396,26 @@ function pendingCalendarWrites() { return calendarWrites.filter(w => w.status ==
 // 보류 중인 쓰기를 Apps Script 웹앱으로 바로 보낸다(실시간 반영).
 // {ok:true}면 그 자리에서 done으로 닫고, 실패·시간초과·eventId 없음은
 // pending으로 남겨 30분 주기 백업이 처리하게 둔다. 절대 throw하지 않는다.
+// 응답을 오래 잡고 있지 않도록 응답 대기 예산(CAL_WEBHOOK_BUDGET_MS)을 둔다.
+// 예산 안에 끝나지 않으면 '아직 반영 중'으로 응답하고, 실제 반영은 백그라운드에서
+// 이어져 끝나면 done으로 저장된다(실패하면 pending으로 남아 백업이 처리).
 async function flushCalendarWritesRealtime(writes) {
+  const work = pushCalendarWrites(writes);
+  if (!CAL_WEBHOOK_BUDGET_MS) return work;
+  let timer = null;
+  const budget = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), CAL_WEBHOOK_BUDGET_MS);
+    if (timer.unref) timer.unref();
+  });
+  try {
+    const results = await Promise.race([work, budget]);
+    return results || [];
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function pushCalendarWrites(writes) {
   const list = (Array.isArray(writes) ? writes : [writes])
     .filter(w => w && w.status === 'pending' && w.eventId && !calWebhookInFlight.has(w.id));
   if (!list.length || !CAL_WEBHOOK.enabled) return [];
@@ -972,16 +994,26 @@ const server = http.createServer(async (req, res) => {
       persist();
       const realtime = await flushCalendarWritesRealtime([...shiftWrites, write].filter(Boolean));
       const liveOk = Boolean(write && write.status === 'done');
+      // 예산 안에 끝나지 않으면 아직 pending + lastError 없음 = 반영 중.
+      const liveFailed = Boolean(write && write.status === 'pending' && write.lastError);
+      const liveStatus = !write ? 'none'
+        : (!write.eventId ? 'local'
+          : (!CAL_WEBHOOK.enabled ? 'queued'
+            : (liveOk ? 'done' : (liveFailed ? 'queued' : 'pending'))));
       const calendarUpdate = {
-        status: !write ? 'none' : (liveOk ? 'done' : 'queued'),
+        status: liveStatus,
         writeId: write ? write.id : null, eventId: b.calendarEventId || null,
         oldTitle, newTitle,
         realtime: write ? (realtime.find(r => r.writeId === write.id) || null) : null,
         note: !b.calendarEventId
           ? '캘린더 이벤트 연결 없음(수기 예약) — 제목은 로컬에만 반영'
-          : liveOk
-            ? 'Apps Script로 구글 캘린더에 즉시 반영했습니다.'
-            : '구글 캘린더 실시간 반영에 실패해 대기열에 두었습니다. 30분 주기 백업이 처리합니다.',
+          : !CAL_WEBHOOK.enabled
+            ? '제목 쓰기 큐에 넣었습니다. 30분 주기 백업이 실제 캘린더에 반영합니다.'
+            : liveOk
+              ? 'Apps Script로 구글 캘린더에 즉시 반영했습니다.'
+              : liveFailed
+                ? '구글 캘린더 실시간 반영에 실패해 대기열에 두었습니다. 30분 주기 백업이 처리합니다.'
+                : '실시간 반영 중입니다. 곧 캘린더에 반영되고, 실패하면 30분 주기 백업이 처리합니다.',
       };
       return send(res, 200, {
         booking: { ...b, overbooked: overbookedIds().has(b.id) },

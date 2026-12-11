@@ -43,6 +43,13 @@ async function startMock() {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         if (mockMode === 'not_found') return res.end(JSON.stringify({ ok: false, error: 'event_not_found' }));
         if (mockMode === 'html500') { res.writeHead(500, { 'Content-Type': 'text/html' }); return res.end('<html>error</html>'); }
+        if (mockMode === 'slow') {
+          // 느린 Apps Script 재현(백그라운드 반영 테스트용)
+          return setTimeout(() => {
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ ok: true, eventId: body.eventId, title: body.newSummary }));
+          }, 600);
+        }
         return res.end(JSON.stringify({ ok: true, eventId: body.eventId, title: body.newSummary }));
       });
       return;
@@ -58,21 +65,23 @@ async function startMock() {
   await new Promise((r) => mockServer.listen(MOCK_PORT, '127.0.0.1', r));
 }
 
-async function waitUp() {
+async function waitUp(port = PORT) {
   for (let i = 0; i < 50; i++) {
-    try { const r = await fetch(BASE + '/api/status'); if (r.ok) return; } catch (_) {}
+    try { const r = await fetch(`http://127.0.0.1:${port}/api/status`); if (r.ok) return; } catch (_) {}
     await new Promise(r => setTimeout(r, 200));
   }
   throw new Error('server did not start');
 }
-function startServer() {
-  proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: {
-      ...process.env, PORT: String(PORT), STATE_FILE,
-      STAYOPS_CAL_WEBHOOK_URL: WEBHOOK_URL, STAYOPS_CAL_WEBHOOK_SECRET: SECRET,
-      STAYOPS_CAL_WEBHOOK_TIMEOUT_MS: '1500',
-    },
+function spawnServer(port, stateFile, extraEnv = {}) {
+  return spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: String(port), STATE_FILE: stateFile, ...extraEnv },
     stdio: 'pipe',
+  });
+}
+function startServer() {
+  proc = spawnServer(PORT, STATE_FILE, {
+    STAYOPS_CAL_WEBHOOK_URL: WEBHOOK_URL, STAYOPS_CAL_WEBHOOK_SECRET: SECRET,
+    STAYOPS_CAL_WEBHOOK_TIMEOUT_MS: '1500',
   });
   return waitUp();
 }
@@ -271,7 +280,7 @@ test('assign-room: eventId 없는 수기 예약은 웹훅을 부르지 않고 �
   });
   const { status, body } = await api(`/api/bookings/${b.id}/assign-room`, json({ roomId: 'R306' }));
   assert.equal(status, 200, JSON.stringify(body));
-  assert.equal(body.calendarUpdate.status, 'queued');
+  assert.equal(body.calendarUpdate.status, 'local');
   assert.equal(received.length, 0, 'eventId 없으면 웹훅 호출 없음');
   const pending = await api('/api/calendar/writes/pending');
   const w = pending.body.writes.find(x => x.bookingId === b.id);
@@ -300,6 +309,50 @@ test('swap-rooms: 두 건 모두 웹훅으로 즉시 반영되고 호실만 교�
   assert.equal(byId[b.id].calendarTitle, '307디럭스-을(때)차');
   assert.equal(body.calendarWrites.every(w => w.status === 'done'), true);
   assert.equal(received.filter(x => x.body).length, 2);
+});
+
+test('응답 예산 초과 시 바로 \'반영 중\'으로 응답하고 백그라운드에서 done 처리', async () => {
+  const ALT_PORT = 3468;
+  const ALT_BASE = `http://127.0.0.1:${ALT_PORT}`;
+  const altState = path.join(tmpDir, 'alt-state.json');
+  const alt = spawnServer(ALT_PORT, altState, {
+    STAYOPS_CAL_WEBHOOK_URL: WEBHOOK_URL, STAYOPS_CAL_WEBHOOK_SECRET: SECRET,
+    STAYOPS_CAL_WEBHOOK_BUDGET_MS: '50', STAYOPS_CAL_WEBHOOK_TIMEOUT_MS: '5000',
+  });
+  try {
+    await waitUp(ALT_PORT);
+    mockMode = 'slow';
+    const post = async (p, body) => {
+      const r = await fetch(ALT_BASE + p, json(body));
+      return { status: r.status, body: await r.json().catch(() => ({})) };
+    };
+    const created = await post('/api/bookings', {
+      roomId: 'R501', typeId: 'DLX', channel: 'naver', guestName: '느린손님',
+      checkIn: '2026-12-29', checkOut: '2026-12-30',
+      calendarEventId: 'ev_slow_1', calendarTitle: '501디럭스-느린손님(네)도',
+    });
+    assert.equal(created.status, 201);
+    const t0 = Date.now();
+    const res = await post(`/api/bookings/${created.body.id}/assign-room`, { roomId: 'R502' });
+    const ms = Date.now() - t0;
+    assert.equal(res.body.calendarTitle, '502디럭스-느린손님(네)도');
+    assert.equal(res.body.calendarUpdate.status, 'pending');
+    assert.ok(ms < 550, `응답은 빨라야 한다 (${ms}ms)`);
+    // 백그라운드 반영이 끝나면 done
+    let w = null;
+    for (let i = 0; i < 40; i++) {
+      const r = await fetch(`${ALT_BASE}/api/calendar/writes?limit=10`).then(x => x.json());
+      w = r.writes.find(x => x.eventId === 'ev_slow_1');
+      if (w && w.status === 'done') break;
+      await new Promise(r2 => setTimeout(r2, 100));
+    }
+    assert.equal(w.status, 'done');
+    assert.equal(w.resultNote, 'apps-script-realtime');
+  } finally {
+    alt.kill();
+    await new Promise(r => alt.once('exit', r));
+    mockMode = 'ok';
+  }
 });
 
 test('status: calendarWebhook 상태를 secret 없이 알려준다', async () => {
