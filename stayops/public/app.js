@@ -52,6 +52,17 @@ async function loadAll() {
   const st = await api('/api/status');
   $('#motelName').textContent = st.motelName + ' · 오늘 ' + st.today + ' · 잔여 ' + st.remainingToday + '/' + st.roomsTotal + '실'
     + (st.overbookedCount ? ' · 오버부킹 ' + st.overbookedCount + '건' : '') + (st.unassignedCount ? ' · 미배정 ' + st.unassignedCount + '건' : '');
+  // 실제 캘린더 데이터면 머리말의 '샘플 데이터' 표기를 바꾼다.
+  const badge = $('#dataBadge'), note = $('#dataNote');
+  if (badge && note) {
+    if (st.sampleData) {
+      badge.textContent = '샘플 데이터';
+      note.textContent = '이 화면의 예약·가격·경쟁가 숫자는 모두 샘플/데모 데이터입니다. 실제 예약이 아닙니다.';
+    } else {
+      badge.textContent = '실데이터';
+      note.textContent = '예약은 구글 캘린더에서 가져온 실제 예약입니다. 가격 규칙·경쟁가는 아직 샘플/미확정입니다.';
+    }
+  }
   const rb = $('#remainBadge');
   const rem = st.remainingToday, tot = st.roomsTotal;
   if (rem <= 0) { rb.className = 'remain-badge danger'; rb.textContent = '만실 — 잔여 0실'; }
