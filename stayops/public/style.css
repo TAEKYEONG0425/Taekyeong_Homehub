@@ -332,7 +332,7 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .room-card.two-tier .rc-tier{flex:1 1 0;min-height:0;display:flex;flex-direction:column;justify-content:center;overflow:hidden}
 .room-card.two-tier .rc-tier-top{margin-top:3px}
 .room-card.two-tier .rc-tier-main{margin-top:0}
-.rc-sub{display:flex;align-items:baseline;gap:2px;min-width:0;font-size:9px;font-weight:900;line-height:1.22;letter-spacing:-.03em;overflow-wrap:anywhere}
+.rc-sub{display:block;min-width:0;font-size:9px;font-weight:900;line-height:1.22;letter-spacing:-.03em;word-break:break-word;overflow-wrap:anywhere}
 .rc-sub.day{color:var(--purple)}
 .rc-sub.ext{color:#6B4A00;background:rgba(255,255,255,.5);border-radius:5px;padding:0 3px}
 .rc-sub.ext.paid{color:#1F5C3A}
