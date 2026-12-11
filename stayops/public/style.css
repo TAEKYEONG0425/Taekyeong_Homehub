@@ -1,42 +1,45 @@
 *{box-sizing:border-box}
-body{font-family:system-ui,-apple-system,'Malgun Gothic',sans-serif;margin:0;background:#f4f6f8;color:#222}
-header{background:#1a2a3a;color:#fff;padding:16px 20px}
+body{font-family:system-ui,-apple-system,'Malgun Gothic',sans-serif;margin:0;background:#eef1f4;color:#222}
+header{background:#1a2a3a;color:#fff;padding:16px 20px;box-shadow:0 1px 4px rgba(0,0,0,.25)}
 header h1{margin:0;font-size:22px;display:flex;align-items:center;gap:10px}
-.logo{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:10px;background:#ffb300;color:#1a2a3a;font-size:24px;font-weight:900;flex:none}
+.logo{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:12px;background:#ffb300;color:#1a2a3a;font-size:24px;font-weight:900;flex:none}
 .badge{background:#ffb300;color:#222;border-radius:4px;padding:2px 8px;font-size:12px;vertical-align:middle}
 .note{color:#ffd54f;font-size:13px}
 .datenav{display:flex;align-items:center;gap:10px;margin:10px 0 0;flex-wrap:wrap}
-.datenav button{background:#2c4a63;color:#fff;border:0;padding:7px 12px;border-radius:6px;cursor:pointer;font-size:15px}
+.datenav button{background:#2c4a63;color:#fff;border:0;padding:7px 12px;border-radius:8px;cursor:pointer;font-size:15px}
 .datenav button:hover{opacity:.9}
 #dateLabel{font-size:17px;font-weight:700}
 nav{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
-.tab{background:#2c4a63;color:#fff;border:0;padding:8px 14px;border-radius:6px;cursor:pointer}
+.tab{background:#2c4a63;color:#fff;border:0;padding:8px 14px;border-radius:8px;cursor:pointer}
 .tab.active{background:#ffb300;color:#222;font-weight:700}
-.maintab{background:#2c4a63;color:#fff;border:0;padding:9px 16px;border-radius:6px;cursor:pointer;font-size:15px;font-weight:600}
+.maintab{background:#2c4a63;color:#fff;border:0;padding:9px 16px;border-radius:8px;cursor:pointer;font-size:15px;font-weight:600}
 .maintab.active{background:#ffb300;color:#222;font-weight:700}
-main{padding:16px 20px;max-width:1100px;margin:0 auto}
+main{padding:16px 20px 32px;max-width:1100px;margin:0 auto}
 .mainpage{display:none}.mainpage.active{display:block}
 .tabpage{display:none}.tabpage.active{display:block}
+/* 섹션 제목 — 진한 네이비, 여백 넉넉하게 */
+.tabpage > h3{margin:22px 0 10px;font-size:17px;color:#16232e;letter-spacing:-.2px}
+.tabpage > h2{color:#16232e}
 .controls,.form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}
 label{font-size:14px}
-input,select,textarea{padding:6px;border:1px solid #bbb;border-radius:4px;max-width:100%}
-button{padding:7px 12px;border:0;border-radius:6px;background:#1a7f4b;color:#fff;cursor:pointer}
+input,select,textarea{padding:6px;border:1px solid #bbb;border-radius:8px;max-width:100%}
+button{padding:7px 12px;border:0;border-radius:8px;background:#1a7f4b;color:#fff;cursor:pointer}
 button:hover{opacity:.9}
 .legend{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
-.legend span{font-size:13px;padding:3px 8px;border-radius:10px;color:#fff}
-.summary{background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px;margin:10px 0}
+.legend span{font-size:13px;padding:3px 8px;border-radius:999px;color:#fff}
+.summary{background:#fff;border:1px solid #e3e7eb;border-radius:12px;padding:10px 12px;margin:10px 0;box-shadow:0 1px 2px rgba(16,24,40,.06)}
 .hint{font-size:13px;color:#555;margin:4px 0 10px}
 /* 주간 달력 (일자로 길게 7일) — 연박은 하나의 긴 바로 이어서 표시 */
 .weekcal{display:block;overflow-x:auto}
 .weekgrid{display:grid;grid-template-columns:repeat(7,minmax(96px,1fr));column-gap:2px;row-gap:4px}
 .weekgrid .weekday-head{background:#fff;margin-bottom:0}
-.wbk-bar{border-radius:6px;padding:5px 7px;color:#fff;font-size:12px;line-height:1.4;min-height:34px;display:flex;align-items:center;flex-wrap:wrap;gap:2px 5px;min-width:0;overflow:hidden}
+.wbk-bar{border-radius:8px;padding:5px 7px;color:#fff;font-size:12px;line-height:1.4;min-height:34px;display:flex;align-items:center;flex-wrap:wrap;gap:2px 5px;min-width:0;overflow:hidden}
 .wbk-bar .wbk-ch{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:rgba(255,255,255,.28);font-weight:700;flex:none}
 .wbk-bar .wbk-name{font-weight:700}
 .wbk-bar .wbk-room{font-weight:700;opacity:.9}
 .wbk-bar .wbk-tag{font-size:11px;opacity:.95}
 .wbk-bar .wbk-cont{font-weight:700;opacity:.9}
-.weekday{background:#fff;border:1px solid #ddd;border-radius:8px;padding:6px;min-height:90px}
+.weekday{background:#fff;border:1px solid #e3e7eb;border-radius:12px;padding:6px;min-height:90px;box-shadow:0 1px 2px rgba(16,24,40,.05)}
 .weekday-head{font-weight:700;font-size:12px;text-align:center;padding-bottom:6px;border-bottom:1px solid #eee;margin-bottom:6px}
 .wbk{border-radius:6px;padding:4px 6px;color:#fff;font-size:12px;line-height:1.4;margin-bottom:4px}
 .wbk-room{font-weight:700}
@@ -45,8 +48,9 @@ button:hover{opacity:.9}
 .wempty{font-size:11px;color:#999;text-align:center;padding:8px 0}
 /* 호실 카드판 (3층·5층) */
 .board{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;margin:8px 0 16px}
-.room-card{border:1px solid #ddd;border-radius:10px;padding:10px 6px;min-height:76px;background:#fff;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.room-card{border:1px solid #e3e7eb;border-radius:12px;padding:10px 6px;min-height:76px;background:#fff;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;box-shadow:0 1px 2px rgba(16,24,40,.06)}
 .room-card.free{border:2px dashed #90a4ae;background:#e8f5e9;cursor:pointer}
+#roomBoard h4{margin:10px 0 8px;font-size:15px;color:#16232e}
 .room-card.free.drop-ok{outline:2px dashed #1a7f4b;outline-offset:-2px;background:#c8e6c9}
 .rc-no{font-weight:700;font-size:14px}
 .rc-empty{font-size:12px;color:#2e7d32}
@@ -55,7 +59,7 @@ button:hover{opacity:.9}
 .rc-extra{font-size:11px;color:#e65100;font-weight:700}
 /* 예약 추가 모달 */
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:20;display:flex;align-items:flex-start;justify-content:center;padding:40px 12px}
-.modal-box{background:#fff;border-radius:10px;padding:16px;max-width:480px;width:100%}
+.modal-box{background:#fff;border-radius:14px;padding:16px;max-width:480px;width:100%;box-shadow:0 8px 24px rgba(16,24,40,.25)}
 .modal-box .form{flex-direction:column;align-items:stretch}
 .modal-box .form label{width:100%}
 .modal-box .form input,.modal-box .form select{width:100%}
@@ -68,7 +72,7 @@ button:hover{opacity:.9}
 .wbk-tag.move{color:#ffe082;font-weight:700}
 /* 미배정 예약 */
 .unassigned-list{display:flex;flex-direction:column;gap:10px;margin:10px 0}
-.un-card{background:#fff;border:1px solid #ddd;border-left:5px solid #999;border-radius:8px;padding:10px 12px;cursor:grab}
+.un-card{background:#fff;border:1px solid #e3e7eb;border-left:5px solid #999;border-radius:12px;padding:10px 12px;cursor:grab;box-shadow:0 1px 2px rgba(16,24,40,.06)}
 .un-card.dragging{opacity:.5}
 .un-card:active{cursor:grabbing}
 .un-card.selected{outline:3px solid #ffb300;outline-offset:-3px}
@@ -77,7 +81,7 @@ button:hover{opacity:.9}
 .assign-row{display:flex;gap:8px;align-items:center}
 .assign-row select{flex:1;min-width:0}
 /* 객실관리 임베드 영역 */
-.embed{border:2px dashed #90a4ae;border-radius:10px;background:#eceff1;padding:18px 14px;text-align:center}
+.embed{border:2px dashed #90a4ae;border-radius:14px;background:#eceff1;padding:18px 14px;text-align:center}
 .embed .url{font-size:12px;color:#37474f;word-break:break-all;background:#fff;border:1px solid #cfd8dc;border-radius:6px;padding:8px;margin:10px 0;display:block}
 .embed .go{display:inline-block;background:#1a2a3a;color:#fff;border-radius:6px;padding:8px 16px;font-size:13px;text-decoration:none}
 .embed-note{font-size:12px;color:#666;margin:10px 0 0}
@@ -85,8 +89,8 @@ button:hover{opacity:.9}
 .tablewrap table{min-width:640px}
 table{border-collapse:collapse;width:100%;background:#fff}
 th,td{border:1px solid #ddd;padding:6px 8px;font-size:13px;text-align:left}
-th{background:#eef2f5}
-.chart{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;min-height:170px;background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px 12px 8px;margin:12px 0;overflow-x:auto}
+th{background:#f2f5f7}
+.chart{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;min-height:170px;background:#fff;border:1px solid #e3e7eb;border-radius:12px;padding:12px 12px 8px;margin:12px 0;overflow-x:auto;box-shadow:0 1px 2px rgba(16,24,40,.06)}
 .chart .summary{flex:1 1 100%;margin:8px 0 0}
 .bar{flex:1 0 64px;min-width:64px;text-align:center;font-size:12px;display:flex;flex-direction:column;justify-content:flex-end}
 .bar .val{font-weight:700;font-size:12px}
@@ -149,20 +153,39 @@ textarea{width:100%}
   .wbk-bar{font-size:10px}
   .wbk{font-size:10px}
 }
-/* 5개 채널 연동 */
+/* 5개 채널 연동 — 한 줄 콤팩트 바 + 접히는 패널 */
+.ch-section{background:#fff;border:1px solid #e3e7eb;border-radius:14px;box-shadow:0 1px 2px rgba(16,24,40,.06);margin:18px 0;overflow:hidden}
+.ch-bar{display:flex;align-items:center;gap:8px;width:100%;background:#fff;border:0;padding:12px 14px;cursor:pointer;text-align:left;color:#16232e}
+.ch-bar:hover{background:#f7f9fa}
+.ch-dots{display:inline-flex;gap:5px;flex:none}
+.ch-dot{width:10px;height:10px;border-radius:50%;flex:none}
+.ch-bar-title{font-weight:800;font-size:14px;flex:none}
+.ch-bar-summary{font-size:13px;color:#5b6b7a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.ch-bar-approval{color:#e65100;font-weight:800;font-size:13px;flex:none}
+.ch-bar-chevron{flex:none;color:#5b6b7a;transition:transform .18s ease}
+.ch-section.open .ch-bar-chevron{transform:rotate(180deg)}
+.ch-panel{border-top:1px solid #eef1f4;padding:12px 14px 14px}
+.ch-panel[hidden]{display:none}
 .ch-badges{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
-.ch-badge{background:#fff;border:1px solid #ddd;border-radius:16px;padding:6px 12px;font-size:13px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.ch-badge{background:#fff;border:1px solid #e3e7eb;border-radius:999px;padding:6px 12px;font-size:13px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;box-shadow:0 1px 2px rgba(16,24,40,.05)}
 .ch-badge .dot{width:10px;height:10px;border-radius:50%;background:#bdbdbd;flex:none}
 .ch-badge.on .dot{background:#1a7f4b}
 .ch-badge.off .dot{background:#b71c1c}
 .ch-badge .closed{color:#b71c1c;font-weight:700}
 .ch-badge .sync{color:#555;font-size:12px}
-.ch-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.ch-badge .approval{color:#e65100;font-weight:700;font-size:12px}
+.ch-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.ch-actions button{padding:10px 14px;font-weight:600;border-radius:10px}
 #closeTodayBtn{background:#b71c1c}
 #openOneBtn{background:#1a7f4b}
 #syncBtn{background:#1a2a3a}
+/* 채널 실행 작업 — 기본 접힘 토글 */
+.job-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;background:none;border:0;border-top:1px solid #eef1f4;border-radius:0;padding:12px 2px 4px;cursor:pointer;color:#16232e;font-size:14px;font-weight:800;text-align:left}
+.job-toggle .ch-bar-chevron{transition:transform .18s ease}
+.job-toggle[aria-expanded="true"] .ch-bar-chevron{transform:rotate(180deg)}
 .job-list{display:flex;flex-direction:column;gap:8px;margin:10px 0}
-.job-card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px 12px;font-size:13px}
+.job-list[hidden]{display:none}
+.job-card{background:#fff;border:1px solid #e3e7eb;border-radius:12px;padding:10px 12px;font-size:13px;box-shadow:0 1px 2px rgba(16,24,40,.05)}
 .job-card .job-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .job-status{border-radius:10px;padding:2px 8px;font-size:12px;font-weight:700}
 .job-status.done{background:#e8f5e9;color:#1b5e20}
@@ -174,6 +197,30 @@ textarea{width:100%}
 .job-error{color:#b71c1c;font-size:12px;margin-top:4px}
 .job-evidence{font-size:12px;margin-top:4px}
 .dryrun-tag{background:#fff3e0;color:#e65100;border-radius:10px;padding:1px 7px;font-size:11px;font-weight:700}
+/* 모바일(640px 이하): 원클릭 버튼 3개는 세 줄로 깔끔하게 떨어뜨린다.
+   flex-direction:column + stretch로 버튼마다 한 줄을 온전히 쓰게 하고,
+   긴 라벨이 버튼 안에서 줄바꿈돼도 넘치지 않게 한다. */
 @media (max-width:640px){
-  .ch-actions button{width:100%}
+  .ch-actions{flex-direction:column;align-items:stretch}
+  .ch-actions button{width:100%;text-align:center;white-space:normal;line-height:1.4}
+  #channelActionMsg{width:100%}
+}
+
+/* 첫 화면 압축(640px 이하): 필터는 한 줄로, 여백을 조여 주간 달력 + 호실 카드판이
+   첫 화면에 들어오게 한다. 채널 바는 한 줄이라 공간을 거의 차지하지 않는다. */
+@media (max-width:640px){
+  header{padding:10px 12px}
+  .datenav{margin-top:6px}
+  .note{font-size:12px;margin:6px 0 0}
+  #tab-calendar > .controls{flex-direction:row;gap:8px;margin:8px 0}
+  #tab-calendar > .controls label{flex:1;min-width:0;width:auto}
+  #tab-calendar > .controls select{width:100%}
+  .legend{margin:6px 0}
+  .summary{margin:8px 0;padding:8px 10px}
+  .tabpage > h3{margin:12px 0 6px}
+  #roomBoard h4{margin:6px 0 6px;font-size:14px}
+  .type-remain{margin:8px 0}
+  .ch-section{margin:14px 0}
+  .ch-bar{padding:10px 12px}
+  .ch-panel{padding:10px 12px 12px}
 }

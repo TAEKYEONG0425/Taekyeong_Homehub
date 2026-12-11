@@ -344,6 +344,7 @@ function renderCloseBar() {
 const CHANNEL_ORDER = ['agoda', 'yeogi', 'nol', 'kkulstay', 'naver'];
 let channelStatus = null; // GET /api/channels/status 응답 (배열 또는 {channels, bridge})
 let channelJobs = [];
+let approvalCounts = {}; // 채널별 승인 필요(needs_approval) 작업 건수 (조회 실패 시 빈 값 유지 — 지어내지 않음)
 let bridgeInfo = null;
 
 function chStatusById(id) {
@@ -379,9 +380,39 @@ function renderChannelBadges() {
     const closed = s.todayClosed ? '<span class="closed">오늘 마감</span>' : '';
     const sync = s.lastSyncAt ? `<span class="sync">동기화 ${fmtSyncTime(s.lastSyncAt)}</span>` : '<span class="sync">동기화 —</span>';
     const pend = s.pendingJobs ? `<span class="sync">대기 ${s.pendingJobs}건</span>` : '';
+    const appr = approvalCounts[id] ? `<span class="approval">승인 필요 ${approvalCounts[id]}건</span>` : '';
     const err = s.lastError ? `<span class="sync" style="color:#b71c1c">${s.lastError}</span>` : '';
-    return `<span class="ch-badge ${cls}"><span class="dot" style="background:${s.hasSession ? color : '#b71c1c'}"></span><b>${name}</b> ${conn} ${closed} ${sync} ${pend} ${err}</span>`;
+    return `<span class="ch-badge ${cls}"><span class="dot" style="background:${s.hasSession ? color : '#b71c1c'}"></span><b>${name}</b> ${conn} ${closed} ${sync} ${pend} ${appr} ${err}</span>`;
   }).join('');
+  renderChannelBarSummary();
+}
+// 한 줄 채널 바 요약: 5개 채널 점 + 연결/마감/승인 필요 건수 (숫자만으로 구성, 지어내지 않음)
+function renderChannelBarSummary() {
+  const dots = $('#channelDots');
+  const el = $('#channelBarSummary');
+  if (dots) dots.innerHTML = CHANNEL_ORDER.map(id => {
+    const meta = channels.find(c => c.id === id);
+    const s = chStatusById(id);
+    const color = s ? (s.hasSession ? (meta ? meta.color : '#1a7f4b') : '#b71c1c') : '#bdbdbd';
+    return `<span class="ch-dot" style="background:${color}" title="${meta ? meta.name : id}"></span>`;
+  }).join('');
+  if (!el) return;
+  const apprEl = $('#channelBarApproval');
+  if (!channelStatus) {
+    el.textContent = '확인 중…';
+    if (apprEl) { apprEl.textContent = ''; apprEl.hidden = true; }
+    return;
+  }
+  const list = Array.isArray(channelStatus) ? channelStatus : channelStatus.channels;
+  const arr = list || [];
+  const on = arr.filter(s => s.hasSession).length;
+  const closed = arr.filter(s => s.todayClosed).length;
+  const totalAppr = Object.values(approvalCounts).reduce((a, b) => a + b, 0);
+  el.textContent = `연결 ${on}/5개` + (closed ? ` · 오늘 마감 ${closed}개` : '');
+  if (apprEl) {
+    if (totalAppr) { apprEl.textContent = `승인 필요 ${totalAppr}건`; apprEl.hidden = false; }
+    else { apprEl.textContent = ''; apprEl.hidden = true; }
+  }
 }
 
 const JOB_STATUS_KO = { needs_approval: '승인 필요', queued: '대기중', pending_bridge: '브리지 대기중', claimed: '진행 준비', running: '실행 중', done: '완료', failed: '실패' };
@@ -399,7 +430,17 @@ async function loadChannelJobs() {
   }
   list.sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''));
   channelJobs = list.slice(0, 20);
+  // 승인 필요 건수: needs_approval 작업만 채널별로 센다. 서버가 status 필터를
+  // 무시하고 전부 돌려줘도 클라이언트에서 status로 다시 걸러낸다.
+  // 조회가 실패하면 건수를 지어내지 않고 표시를 뺀다(배지는 그대로).
+  try {
+    const r = await api('/api/channels/jobs?status=needs_approval&limit=100');
+    const arr = Array.isArray(r) ? r : (Array.isArray(r.jobs) ? r.jobs : []);
+    approvalCounts = {};
+    for (const j of arr) if (j.status === 'needs_approval' && j.channel) approvalCounts[j.channel] = (approvalCounts[j.channel] || 0) + 1;
+  } catch (e) { approvalCounts = {}; }
   renderChannelJobs(anyOk);
+  renderChannelBadges();
 }
 function renderChannelJobs(anyOk) {
   const wrap = $('#jobList');
@@ -473,6 +514,23 @@ $('#syncBtn').onclick = async () => {
   } catch (err) { channelActionMsg('동기화 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
 };
 $('#jobRefreshBtn').onclick = async () => { await loadChannelJobs(); };
+// 채널 바 접기/펼치기 + 작업 목록 접기/펼치기 (화면 접힘 UI — 채널 동작 로직과 무관)
+$('#channelBarToggle').onclick = () => {
+  const panel = $('#channelPanel');
+  const btn = $('#channelBarToggle');
+  const sec = $('#channelSection');
+  const open = panel.hidden;
+  panel.hidden = !open;
+  if (sec) sec.classList.toggle('open', open);
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+};
+$('#jobToggle').onclick = () => {
+  const list = $('#jobList');
+  const btn = $('#jobToggle');
+  const open = list.hidden;
+  list.hidden = !open;
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+};
 
 // ---- 주간 달력 (일자로 길게 7일) — 연박은 하나의 긴 바로 이어서 표시 --------
 function bookingsOn(d, roomId) {

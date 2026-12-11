@@ -35,14 +35,39 @@
 <main>
   <div id="main-bookings" class="mainpage active">
   <section id="tab-calendar" class="tabpage active">
-    <h3>채널 연동</h3>
-    <div id="channelBadges" class="ch-badges"><span class="hint">채널 상태 확인 중…</span></div>
-    <div class="ch-actions">
-      <button id="closeTodayBtn" type="button">오늘 전체 만실 마감</button>
-      <button id="openOneBtn" type="button">1실 열기</button>
-      <button id="syncBtn" type="button">채널 동기화</button>
-      <span id="channelActionMsg" class="hint"></span>
+    <div class="controls">
+      <label>객실 타입 <select id="typeFilter"><option value="">전체</option></select></label>
+      <label>채널 <select id="channelFilter"><option value="">전체</option></select></label>
     </div>
+    <div id="closeBar" style="display:none"><button id="extraOpenBtn" type="button">15/15 마감 (조기퇴실 +1실 열기)</button><span id="closeMsg" class="hint"></span></div>
+    <div id="legend" class="legend"></div>
+    <div id="summary" class="summary"></div>
+    <div id="typeRemain" class="type-remain"></div>
+    <h3>주간 달력 (7일)</h3>
+    <div id="calendar" class="weekcal"></div>
+    <h3>호실 카드판</h3>
+    <p class="hint">미배정 손님을 빈 방 카드로 끌어다 놓거나, 손님 선택 후 빈 방 카드를 누르면 바로 배정됩니다.</p>
+    <div id="roomBoard"></div>
+    <h3>미배정 예약 <span id="unassignedCount" class="badge">0건</span></h3>
+    <p class="hint">호실이 정해지지 않은 예약입니다 (캘린더 제목이 "디럭스-·미니-·대실-"로 시작). 카드를 빈 방 카드로 끌어다 놓거나, 카드를 눌러 선택한 뒤 빈 방 카드를 누르세요. 모바일에서는 선택 후 방 누르기를 쓰세요.</p>
+    <div id="unassignedList" class="unassigned-list"></div>
+    <div id="assignMsg" class="summary" style="display:none"></div>
+    <section id="channelSection" class="ch-section">
+      <button id="channelBarToggle" class="ch-bar" type="button" aria-expanded="false">
+        <span class="ch-dots" id="channelDots"></span>
+        <span class="ch-bar-title">채널 연동</span>
+        <span class="ch-bar-summary" id="channelBarSummary">확인 중…</span>
+        <span class="ch-bar-approval" id="channelBarApproval" hidden></span>
+        <span class="ch-bar-chevron" aria-hidden="true">▾</span>
+      </button>
+      <div id="channelPanel" class="ch-panel" hidden>
+        <div id="channelBadges" class="ch-badges"><span class="hint">채널 상태 확인 중…</span></div>
+        <div class="ch-actions">
+          <button id="closeTodayBtn" type="button">오늘 전체 만실 마감</button>
+          <button id="openOneBtn" type="button">1실 열기</button>
+          <button id="syncBtn" type="button">채널 동기화</button>
+          <span id="channelActionMsg" class="hint"></span>
+        </div>
     <div id="closeConfirmModal" class="modal" style="display:none">
       <div class="modal-box">
         <h3>오늘 전체 만실 마감</h3>
@@ -55,27 +80,15 @@
         </div>
       </div>
     </div>
-    <h3>채널 실행 작업 <span id="jobCount" class="badge">확인 중</span></h3>
-    <p class="hint">최근 실행 작업입니다. 실제 파트너센터 조작은 세션을 가진 브리지가 수행하고, 여기에는 요청·모의 실행·결과만 남습니다.</p>
-    <div id="jobList" class="job-list"><div class="summary">작업 목록 확인 중…</div></div>
-    <button id="jobRefreshBtn" type="button">작업 목록 새로고침</button>
-    <div class="controls">
-      <label>객실 타입 <select id="typeFilter"><option value="">전체</option></select></label>
-      <label>채널 <select id="channelFilter"><option value="">전체</option></select></label>
-    </div>
-    <div id="closeBar" style="display:none"><button id="extraOpenBtn" type="button">15/15 마감 (조기퇴실 +1실 열기)</button><span id="closeMsg" class="hint"></span></div>
-    <div id="legend" class="legend"></div>
-    <div id="summary" class="summary"></div>
-    <div id="typeRemain" class="type-remain"></div>
-    <h3>주간 달력 (7일)</h3>
-    <div id="calendar" class="weekcal"></div>
-    <h3>호실 카드판</h3>
-    <p class="hint">배정된 방은 채널 배지 + 손님 이름, 빈 방은 점선 카드입니다. 미배정 손님을 빈 방 카드로 끌어다 놓거나, 손님을 눌러 선택한 뒤 빈 방 카드를 누르면 바로 배정됩니다.</p>
-    <div id="roomBoard"></div>
-    <h3>미배정 예약 <span id="unassignedCount" class="badge">0건</span></h3>
-    <p class="hint">호실이 정해지지 않은 예약입니다 (캘린더 제목이 "디럭스-·미니-·대실-"로 시작). 카드를 빈 방 카드로 끌어다 놓거나, 카드를 눌러 선택한 뒤 빈 방 카드를 누르세요. 모바일에서는 선택 후 방 누르기를 쓰세요.</p>
-    <div id="unassignedList" class="unassigned-list"></div>
-    <div id="assignMsg" class="summary" style="display:none"></div>
+        <button id="jobToggle" class="job-toggle" type="button" aria-expanded="false">
+          <span>채널 실행 작업 <span id="jobCount" class="badge">확인 중</span></span>
+          <span class="ch-bar-chevron" aria-hidden="true">▾</span>
+        </button>
+        <p class="hint">최근 실행 작업입니다. 실제 파트너센터 조작은 세션을 가진 브리지가 수행하고, 여기에는 요청·모의 실행·결과만 남습니다.</p>
+        <div id="jobList" class="job-list" hidden><div class="summary">작업 목록 확인 중…</div></div>
+        <button id="jobRefreshBtn" type="button">작업 목록 새로고침</button>
+      </div>
+    </section>
     <h3>예약 추가</h3>
     <button id="addOpenBtn" type="button">+ 예약 추가 (디럭스 / 미니 / 대실)</button>
     <p class="hint">호실을 정하지 않고 상품 타입으로 먼저 받습니다. 추가된 예약은 미배정 목록에 들어가 빈 방 카드로 배정합니다.</p>
