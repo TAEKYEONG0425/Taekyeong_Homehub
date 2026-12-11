@@ -71,7 +71,15 @@ node server.js
 - `GET /api/sync/spec` — 채널별 실연동 필요 값 스펙 (환경변수명만, 값 없음). 열기/닫기 방법(`openClose`) 포함.
 - `GET /api/rooms/grid?date=YYYY-MM-DD` — 호실판용 층별 객실 상태 (층당 8실, 공실/숙박/대실/오버부킹 + 미배정 목록).
 - `GET /api/settings/partners`, `PATCH /api/settings/partners` — 파트너 계정 조회/저장 (비밀번호 마스킹 반환), `DELETE /api/settings/partners/:channel` — 계정 삭제.
-- `POST /api/channels/:id/open`, `POST /api/channels/:id/close` — 채널 열기/닫기 (dry-run 스텁, 계정 미설정 시 409).
+- `POST /api/channels/:id/open`, `POST /api/channels/:id/close` — 채널 열기/닫기. 작업을 채널 작업 큐에 넣는다 (dry-run 기본, 계정 미설정 시 409). dry-run 작업은 서버 워커가 계획만 실행하고, live 작업은 외부 실행기가 claim해서 수행한다.
+- `GET /api/channels/status` — OTA 5사 어댑터 상태 일괄 조회 (configured / presence). `GET /api/channels/:id/status`, `GET /api/channels/:id/presence` — 채널별 상태·세션 presence 확인 (세션 있는지 여부만, 값 없음).
+- `POST /api/channels/:id/sync` — 채널 동기화 작업을 큐에 넣는다 (dry-run 기본).
+- `POST /api/channels/sync`, `POST /api/channels/close-today`, `POST /api/channels/open-today` — 일괄 별칭. 동기화는 5채널 작업 생성, 오늘 열기/닫기는 계정 있는 채널만 작업 생성 (없으면 skipped, 전부 없으면 409). 오늘 날짜는 KST 기준.
+- `GET /api/channels/jobs?status=pending_bridge&limit=20` — 브리지가 가져갈 작업 목록 (bridgeStatus 기준, 기본 20개).
+- 브리지 계약: `POST /api/channels/jobs/:id/claim`, `POST /api/channels/jobs/:id/heartbeat`, `POST /api/channels/jobs/:id/complete`, `GET /api/channels/bridge/presence` — 헤더 `x-stayops-bridge` 토큰 필수. 토큰은 환경변수 `STAYOPS_BRIDGE_TOKEN`으로만 받는다 (값은 만들지 않음, 미설정 시 503, 불일치 시 401). 상태 전이: needs_approval → queued → pending_bridge → claimed → running → done|failed. `POST /api/channels/jobs/:id/approve`는 승인 대기 작업 승인 (앱/사장용, 토큰 불필요).
+- 날짜는 전부 KST 기준이다. 서버 TZ가 UTC여도 `todayKst()`로 오늘을 구해 KST 00~09시에 하루가 밀리지 않는다. 프론트 `addDays()`도 UTC 산술로 고쳤다 (예전 코드는 KST에서 하루 밀려 날짜가 전진하지 않았다).
+- `GET /api/channels/queue`, `POST /api/channels/queue/drain` — 작업 큐 목록/통계, 대기 중인 dry-run 작업 전부 처리.
+- `POST /api/channels/queue/:id/claim`, `POST /api/channels/queue/:id/complete` — live 작업을 외부 실행기(모텔 PC / haemil 서버)가 가져가고 결과를 보고한다.
 - `POST /api/sync/run` — 전체 채널 동기화 dry-run. 실제 가격 변경·채널 닫기는 하지 않음.
 
 ### 캘린더 가져오기 — 실무 제목 포맷
@@ -102,11 +110,37 @@ node server.js
   비밀번호는 API 응답·로그에 절대 평문으로 나가지 않고, 조회하면 `passwordSet: true` + `passwordMasked: '********'` 형태로만 보인다.
   `PATCH /api/settings`로는 계정을 바꿀 수 없고, 전용 엔드포인트 `PATCH /api/settings/partners`로만 바꾼다.
 - 채널 열기/닫기 버튼은 `POST /api/channels/:id/open|close`를 부른다. 계정이 없으면 409로 계정 입력을 안내하고,
-  계정이 있어도 지금은 dry-run 스텁이라 실제 파트너센터에는 적용하지 않고 `applied: false`를 반환한다.
-  실제 조작은 파트너센터를 자동 브라우저(Playwright)로 조작하는 실행기(`lib/adapters.js`의 `BrowserExecutor`)에서 수행한다.
+  계정이 있으면 작업을 채널 작업 큐(`lib/channels/queue.js`)에 넣는다. dry-run 작업은 서버 워커가
+  계획만 실행하고 실제 파트너센터에는 적용하지 않고 `applied: false`를 반환한다.
+  live 작업(`dryRun: false`)은 서버가 임의로 실행하지 않고, 외부 실행기(모텔 PC / haemil 서버)가
+  `POST /api/channels/queue/:id/claim`으로 가져가서 `complete`로 결과를 보고한다.
+  실제 조작은 파트너센터를 자동 브라우저(Playwright)로 조작하는 실행기에서 수행한다.
   오라클 1GB 서버에서 Chromium을 돌리면 메모리가 모자라서, 실행기 위치는 설정에서 바꾼다:
   `oracle`(비권장) / `motel-pc`(모텔 PC) / `haemil-server`(haemil 전용 서버) / `custom`(직접 입력 호스트).
   자세한 채널별 필요 값은 `DESIGN.md` §5.3과 `GET /api/sync/spec`의 `openClose` 참조.
+
+## 채널 어댑터 + 작업 큐 (`lib/channels/`)
+
+- **어댑터 5사**: `lib/channels/agoda.js`(Gmail 예약 메일 + YCS 포털 세션 + 파트너 API),
+  `yeogi.js`, `nol.js`, `kkulstay.js`, `naver.js`(파트너센터 세션/쿠키 스크래핑 훅).
+  공통 인터페이스는 `lib/channels/base.js`(`status`·`checkPresence`·`listBookings`·`closeChannel`·`openChannel`·`sync`),
+  레지스트리는 `lib/channels/index.js`(`createChannelAdapters()`).
+- **세션 처리**: 로그인 세션/쿠키는 서버에 저장하지 않는다. 환경변수에서만 읽는다
+  (금콩이 보안 경로로 세션을 잡아 서버 실행 환경에 환경변수로 넣어주는 구조).
+  `GET /api/channels/:id/presence`는 세션이 있는지만 보고하고, 세션 값은 로그·응답·작업 기록
+  어디에도 남기지 않는다. 세션이 없으면 `mode: 'not-configured'`로 명확히 보고하고,
+  live 호출은 거부한다. 가짜 성공, 가짜 예약 데이터는 만들지 않는다.
+- **작업 큐**(`lib/channels/queue.js`): 마감/오픈/동기화 작업을 순차 처리한다.
+  일시적 오류만 최대 3회 재시도하고, 세션 미설정 같은 영구 오류는 바로 실패로 기록한다.
+  15개 자동 차단 신호도 큐로 간다: 해당 날짜 확정 숙박 예약이 15개 이상이면 채널 5곳의
+  마감 신호가 큐에 들어가고, 15개 미만으로 줄면 재오픈 신호 5개가 들어간다
+  (`GET /api/channels/queue`로 확인, `POST /api/channels/queue/drain`으로 dry-run 처리).
+- **포털 주소**: 아고다 YCS(`https://ycs.agoda.com`)만 확정. 여기어때·놀·네이버 파트너센터
+  주소는 미확인, 꿀스테이 주소는 없음 — 금콩 확인 후 `lib/channels/*.js`에 채워야 한다.
+- **dry-run 검증 방법**: `npm test` (test/channels.test.js — 어댑터 인터페이스·큐 동작·API·15개 차단 신호),
+  또는 서버 실행 후 `curl http://localhost:3000/api/channels/status` (전부 not-configured 확인) →
+  파트너 계정 저장 후 `POST /api/channels/:id/close` → `GET /api/channels/queue`에서 작업이
+  `done`, `applied: false`로 끝나는지 확인. 실제 파트너센터에는 아무것도 적용되지 않는다.
 
 ## 실연동 연결 방법 (키/자격증명 절대 코드에 넣지 말 것)
 
@@ -133,7 +167,7 @@ node server.js
 |---|---|---|
 | 예약 | `data/state.json`에 영속 저장 (샘플 데이터) + 캘린더 제목 가져오기 | 각 OTA 파트너센터 API 키/세션 쿠키, 실 DB |
 | 가격 변경 | 시뮬레이션만 (dry-run) | OTA 가격 변경 API + 사장 승인 절차 |
-| 채널 닫기/열기 | `POST /api/channels/:id/open|close` dry-run (스텁) | 파트너센터 계정 + Playwright 실행기 연결 |
+| 채널 닫기/열기 | `POST /api/channels/:id/open|close` → 채널 작업 큐 (dry-run 기본, live는 외부 실행기 claim) | 파트너센터 계정 + Playwright 실행기 연결 + 로그인 세션 (금콩 보안 경로) |
 | Google Calendar | 제목 파서 + 가져오기 + 호실 배정 훅, API 제목 업데이트는 스텁 | Google Calendar API OAuth + 캘린더 ID + 리프레시 토큰 |
 | 아고다 | Gmail 메일/포털 스펙 정리, 파싱 스텁 | Gmail OAuth 토큰 또는 포털 세션 쿠키 |
 | 경쟁가 | 샘플 5곳, 수기 입력 (state.json 저장) | 경쟁가 수집 소스(수기/크롤링/제휴) + 업데이트 주기 |
@@ -141,7 +175,7 @@ node server.js
 ## 검증 (테스트)
 
 ```bash
-npm test            # node --test test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·조기 퇴실 재오픈·16개 초과 오버부킹 (32개)
+npm test            # node --test test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js test/channels.test.js — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·조기 퇴실 재오픈·16개 초과 오버부킹·채널 어댑터·작업 큐·claim/complete (42개)
 node --check server.js
 node --check public/app.js
 node server.js & curl http://localhost:3000/ | head
@@ -159,6 +193,7 @@ curl -X POST http://localhost:3000/api/import/calendar -H 'Content-Type: applica
 - `lib/ics.js` — .ics 파싱
 - `lib/calendar.js` — 구글 캘린더 실무 제목 파서/생성
 - `lib/adapters.js` — Google Calendar + OTA 5사 어댑터 인터페이스/스텁 + 채널별 필요 값 스펙 + Playwright 실행기(`BrowserExecutor`) 진입점
-- `test/api.test.js`, `test/calendar.test.js`, `test/settings.test.js` — API 테스트 (Node 내장 `node:test`만 사용)
+- `lib/channels/` — OTA 5사 채널 어댑터 (`base.js` 공통 인터페이스, `agoda.js`·`yeogi.js`·`nol.js`·`kkulstay.js`·`naver.js`, `index.js` 레지스트리, `queue.js` 채널 작업 큐)
+- `test/api.test.js`, `test/calendar.test.js`, `test/settings.test.js`, `test/auto-assign.test.js`, `test/channels.test.js` — API 테스트 (Node 내장 `node:test`만 사용)
 - `data/state.json` — 실행 시 자동 생성되는 영속 상태 (Git 제외 권장)
 - `public/index.html`, `public/app.js`, `public/style.css` — 프론트엔드

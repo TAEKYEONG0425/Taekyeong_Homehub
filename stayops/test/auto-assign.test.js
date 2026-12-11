@@ -155,8 +155,11 @@ test('16개 초과: 17번째 예약은 오버부킹 표시 (초과분만)', asyn
 });
 
 test('조기 퇴실: 퇴실하면 닫혔던 채널 다시 열기', async () => {
-  const today = new Date().toISOString().slice(0, 10);
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  // KST 기준 날짜 (프로세스 TZ와 무관 — UTC 서버에서도 KST 오늘이어야 함).
+  // 예전 localFmt(getFullYear/getDate)는 TZ=UTC에서 KST 00~09시에 하루 밀렸다.
+  const kstFmt = (dt) => { const k = new Date(dt.getTime() + 9 * 3600 * 1000); const y = k.getUTCFullYear(), m = String(k.getUTCMonth() + 1).padStart(2, '0'), dd = String(k.getUTCDate()).padStart(2, '0'); return `${y}-${m}-${dd}`; };
+  const today = kstFmt(new Date());
+  const tomorrow = kstFmt(new Date(Date.now() + 86400000));
   // 시드에 오늘(2026-12-11) 예약 2건이 있어 13건만 더 채우면 15개가 된다
   const made = await fillRooms(today, tomorrow, 13, 0);
   assert.equal(made.length, 13);

@@ -22,11 +22,23 @@ stayops/
     ics.js             .ics 파싱
     calendar.js        구글 캘린더 제목 파서/생성 ([호실][타입/대실]-[이름]([채널])([도/차]) [시간])
     adapters.js        Google Calendar + OTA 5사 어댑터 인터페이스/스텁
+    channels/          OTA 5사 채널 어댑터 (실연동 구조)
+      base.js          공통 인터페이스 (상태 조회·마감/오픈·동기화·presence 확인)
+      agoda.js         아고다 (Gmail 예약 메일 + YCS 포털 세션 + 파트너 API)
+      yeogi.js         여기어때 (파트너센터 세션/쿠키 스크래핑 훅)
+      nol.js           놀 (NOL/야놀자, 파트너센터 세션/쿠키 스크래핑 훅)
+      kkulstay.js      꿀스테이 (파트너센터 세션/쿠키 스크래핑 훅)
+      naver.js         네이버 (파트너센터 세션/쿠키 스크래핑 훅)
+      index.js         어댑터 레지스트리 (createChannelAdapters)
+      queue.js         채널 작업 큐 (마감/오픈/동기화 순차 처리·재시도·claim/complete)
   data/
     state.json         실행 시 자동 생성 (예약·규칙·경쟁 모텔 영속 상태)
   test/
     api.test.js        API 테스트 (Node 내장 node:test)
     calendar.test.js   캘린더 제목 파서/가져오기/호실 배정 테스트
+    settings.test.js   설정·파트너 계정·채널 개폐·호실판 테스트
+    auto-assign.test.js 타입 단위 예약·재배정·자동 차단·조기 퇴실 테스트
+    channels.test.js   채널 어댑터·작업 큐·채널 API·15개 차단 신호 테스트
   public/
     index.html         3단 메뉴(예약관리/객실관리/설정) + 달력 / 가격 엔진 / 경쟁가 대시보드
     app.js             프론트엔드 (달력 렌더, 규칙 UI, 시뮬레이션, 경쟁가 표)
@@ -173,8 +185,25 @@ stayops/
 | GET | /api/status | 모텔 설정, 오늘 요약(잔여실/점유율/오버부킹 수/미배정 수) |
 | GET | /api/rooms | 객실 + 타입 목록 (16실, 304·504 없음) |
 | GET | /api/rooms/grid | 호실판용 층별 객실 상태 (층당 8실, 공실/숙박/대실/오버부킹 + 미배정) |
-| POST | /api/channels/:id/open | 채널 열기 (dry-run 스텁, 계정 미설정 시 409) |
-| POST | /api/channels/:id/close | 채널 닫기 (dry-run 스텁, 계정 미설정 시 409) |
+| POST | /api/channels/:id/open | 채널 열기 — 작업 큐에 넣는다 (dry-run 기본, 계정 미설정 시 409) |
+| POST | /api/channels/:id/close | 채널 닫기 — 작업 큐에 넣는다 (dry-run 기본, 계정 미설정 시 409) |
+| POST | /api/channels/close-today | 오늘(KST) 파트너 5채널 한 번에 닫기 — 계정 있는 채널만 작업 생성 (없으면 skipped, 전부 없으면 409) |
+| POST | /api/channels/open-today | 오늘(KST) 파트너 5채널 한 번에 열기 (close-today와 동일) |
+| POST | /api/channels/sync | 파트너 5채널 동기화 일괄 — 작업 5개 생성 (dry-run 기본, 프론트가 이미 부르는 경로) |
+| GET | /api/channels/jobs | 작업 목록 — `?status=pending_bridge&limit=20` 브리지 대기 작업 조회 (bridgeStatus 기준) |
+| POST | /api/channels/jobs/:id/claim | 브리지 계약: live 작업 가져가기 (헤더 `x-stayops-bridge` 토큰 필수) |
+| POST | /api/channels/jobs/:id/heartbeat | 브리지 계약: 수행 중 생존 신호 (claimed → running) |
+| POST | /api/channels/jobs/:id/complete | 브리지 계약: 결과 보고 (done\|failed) |
+| POST | /api/channels/jobs/:id/approve | 승인 대기 작업 승인 (앱/사장용, 토큰 불필요) |
+| GET | /api/channels/bridge/presence | 브리지 계약: 브리지 연결 상태 (토큰 필수, 120초 내 신호면 present) |
+| GET | /api/channels/status | OTA 5사 어댑터 상태 일괄 조회 (configured / presence) |
+| GET | /api/channels/:id/status | 채널 어댑터 상태 (configured / mode / missingEnv) |
+| GET | /api/channels/:id/presence | 라이브 세션 presence 확인 (세션 있는지 여부만, 값 없음) |
+| POST | /api/channels/:id/sync | 채널 동기화 — 작업 큐에 넣는다 (dry-run 기본) |
+| GET | /api/channels/queue | 채널 작업 큐 목록 + 통계 |
+| POST | /api/channels/queue/drain | 대기 중인 dry-run 작업 전부 순차 처리 |
+| POST | /api/channels/queue/:id/claim | live 작업을 외부 실행기가 가져간다 |
+| POST | /api/channels/queue/:id/complete | 외부 실행기가 작업 결과 보고 (applied / 오류) |
 | GET | /api/settings/partners | 파트너 계정 조회 (마스킹 반환) |
 | PATCH | /api/settings/partners | 파트너 계정 저장 (비밀번호 마스킹 반환) |
 | DELETE | /api/settings/partners/:channel | 파트너 계정 삭제 |
@@ -211,27 +240,80 @@ stayops/
 구버전 state(v1, 구 호실 R201/R101 등)를 읽으면 `lib/store.js`가 새 호실로 재배정하고
 `settings`/`roomControlLog`와 예약 신규 필드를 채운다.
 
-### 5.1 OTA 어댑터 (실연동용 인터페이스, `lib/adapters.js`)
+### 5.1 OTA 어댑터 (실연동 구조, `lib/channels/`)
 
 ```js
-// lib/adapters.js — ChannelAdapter 인터페이스
-class ChannelAdapter {
-  listBookings(from, to);   // 해당 채널 예약 조회
-  updatePrice(roomType, price); // 가격 변경
-  closeChannel(roomType);   // 판매 중단
-  openChannel(roomType);    // 판매 재개
-  status();                 // { channel, configured, mode, detail }
+// lib/channels/base.js — BaseChannelAdapter 공통 인터페이스
+class BaseChannelAdapter {
+  status();                 // { channel, configured, mode, presence, missingEnv, detail }
+  checkPresence();          // 라이브 세션이 지금 잡혀 있는지 (있는지 여부만)
+  listBookings({ from, to, dryRun }); // 해당 채널 예약 조회
+  closeChannel(opts);       // 판매 중단
+  openChannel(opts);        // 판매 재개
+  sync({ from, to, dryRun });// 동기화 요약
 }
 ```
 
-- 키가 없으면 `configured: false`이고, 모든 호출은 `NotConfiguredError`로 거부한다
-  (조용히 실패하거나 값을 지어내지 않는다).
-- 실제 연동 시 채널별로 `NaverAdapter`, `YeogiAdapter`, `NolAdapter`, `KkulstayAdapter`,
-  `AgodaAdapter`를 이 인터페이스에 맞춰 구현하고, 각 채널 파트너센터 계정/키를
-  **환경변수**로 주입한다 (`NAVER_PARTNER_ID`/`NAVER_API_KEY` 등, README 표 참조).
-  **키/자격증명을 코드에 넣지 않는다.**
+- 채널별 파일: `lib/channels/agoda.js`(`AgodaAdapter`: Gmail 예약 메일 +
+  YCS 포털 세션 + 파트너 API), `yeogi.js`, `nol.js`, `kkulstay.js`,
+  `naver.js` (파트너센터 세션/쿠키 스크래핑 훅). 레지스트리는
+  `lib/channels/index.js`의 `createChannelAdapters()` — `GET /api/channels/status`로
+  5사 상태를 한 번에 본다.
+- 키가 없으면 `configured: false`이고, live 호출은 `NotConfiguredError`로
+  거부한다 (조용히 실패하거나 값을 지어내지 않는다).
+- **세션 처리**: 로그인 세션/쿠키는 서버에 저장하지 않는다. 환경변수에서만
+  읽는다 (금콩이 보안 경로로 세션을 잡아 서버 실행 환경에 환경변수로 넣어주는
+  구조). `checkPresence()`는 세션 환경변수가 있는지만 보고하고, 값 자체는
+  로그·응답·작업 기록 어디에도 남기지 않는다. 세션이 없으면
+  `mode: 'not-configured'`로 명확히 보고한다.
+- **dry-run**: 네트워크를 쓰지 않고 실제 적용도 하지 않는다. dry-run 결과는
+  "무엇을 요청할지" 계획(plan)과 `applied: false`만 돌려준다. 가짜 예약
+  데이터를 실제인 것처럼 만들지 않는다.
+- **포털 주소**: 아고다 YCS(`https://ycs.agoda.com`)만 확정. 여기어때·놀·네이버
+  파트너센터 주소는 미확인(`portalUrlVerified: false`), 꿀스테이 주소는 아직
+  없음 — 금콩 확인 후 채워야 한다. 주소가 없으면 live 조회는 거부된다.
 - `GET /api/sync/status`로 채널별 설정 상태를, `POST /api/sync/run`으로
   dry-run 동기화 요약을 확인할 수 있다. `sync/run`은 가격 변경·채널 닫기를 절대 하지 않는다.
+
+### 5.1a 채널 작업 큐 (`lib/channels/queue.js`)
+
+채널 작업(마감/오픈/동기화)은 큐에 넣고 순차 처리한다.
+
+- **dry-run 작업**은 서버 안의 워커가 바로 처리한다 (실제 적용 없음,
+  `applied: false`). `POST /api/channels/queue/drain`으로 대기 중인
+  dry-run 작업을 전부 처리할 수 있다.
+- **live 작업**(`dryRun: false`)은 서버가 임의로 실행하지 않는다. 외부 실행기
+  (모텔 PC / haemil 서버)가 `POST /api/channels/queue/:id/claim`으로 가져가고,
+  `POST /api/channels/queue/:id/complete`로 결과를 보고한다.
+- **재시도**: 일시적 오류(네트워크 등)만 최대 3회까지 다시 시도한다.
+  세션 미설정(`NotConfiguredError`)처럼 다시 시도해도 안 되는 오류는
+  재시도하지 않고 바로 실패로 기록한다.
+- **중복 방지**: `enqueueIfAbsent(key, ...)` — 같은 날짜·채널·동작의 신호가
+  대기/진행 중이면 새로 넣지 않는다.
+- **기록**: 완료된 작업은 `channelControlLog`에 남겨 `state.json`에 영속
+  저장한다. 작업 기록에는 세션/쿠키/비밀번호 값을 절대 남기지 않는다
+  (payload에는 loginId까지만).
+- **브리지 상태머신** (`bridgeStatus`, 브리지가 보는 작업 상태):
+  `needs_approval → queued → pending_bridge → claimed → running → done|failed`.
+  live 작업은 enqueue 직후 `pending_bridge`가 된다 (서버가 임의로 실행하지
+  않음). dry-run 작업은 서버 워커가 처리하고 `bridgeStatus`는 서버 상태와
+  같이 움직인다 (`queued → running → done|failed`). `requireApproval: true`로
+  만든 작업은 `needs_approval`에서 시작하고 `POST /api/channels/jobs/:id/approve`로만
+  넘어간다. 브리지 계약 4종(`claim`/`heartbeat`/`complete`/`presence`)은
+  헤더 `x-stayops-bridge` 토큰 필수 — 토큰은 환경변수 `STAYOPS_BRIDGE_TOKEN`으로만
+  받는다 (값은 코드·파일·응답·로그에 두지 않음). 토큰 미설정 시 503,
+  토큰 없음/불일치 시 401. heartbeat는 claimed 작업을 running으로 넘기고
+  생존 신호를 갱신한다. `GET /api/channels/jobs?status=pending_bridge&limit=20`으로
+  브리지가 가져갈 작업을 조회한다.
+- **날짜는 전부 KST 기준**: `d()`/`fmt()`는 UTC 자정 기준으로 동작하고,
+  "오늘"은 `todayKst()`로 구한다. 서버 TZ가 UTC여도 KST 00~09시에 날짜가
+  하루 밀리지 않는다. 프론트 `addDays()`도 같은 패턴(로컬 자정 + toISOString)으로
+  하루가 밀렸던 것을 UTC 산술로 고쳤다.
+- **15개 자동 차단 신호**: 해당 날짜 확정 숙박 예약이 15개 이상이면
+  `refreshAutoBlocks()`가 채널 5곳의 마감(close) 작업을 큐에 넣는다
+  (dry-run, `reason: '자동 차단: ...'`). 취소·조기 퇴실로 15개 미만이 되면
+  재오픈(open) 신호 5개가 큐로 간다. 자동 차단 기록 자체는
+  `state.channelBlocks` + `GET /api/channels/blocks`에 남는다.
 
 ### 5.2 Google Calendar 동기화 설계
 
@@ -311,9 +393,12 @@ class ChannelAdapter {
    넘어가면, 16번째 이후의 초과분 예약만 오버부킹으로 표시한다.
 5. **채널 자동 차단/재오픈** (규칙 rule-5): 해당 날짜 확정 숙박 예약이 15개
    이상이면 남은 파트너 채널 5곳(네이버·여기어때·놀·꿀스테이·아고다)을 자동
-   차단하고 `state.channelBlocks`에 기록한다. 취소·조기 퇴실로 15개 미만이
-   되면 차단이 풀린다(재오픈). `GET /api/channels/blocks`로 확인하고,
-   `POST /api/pricing/simulate` 결과의 `autoBlock` 필드(dry-run)에서도 볼 수 있다.
+   차단하고 `state.channelBlocks`에 기록한다. 동시에 마감(close) 신호 5개가
+   채널 작업 큐(`lib/channels/queue.js`)로 간다 (dry-run — 실제 파트너센터
+   적용은 live 실행기가 claim해서 수행). 취소·조기 퇴실로 15개 미만이
+   되면 차단이 풀리고(재오픈) 재오픈 신호 5개가 큐로 간다.
+   `GET /api/channels/blocks`로 차단 기록을, `GET /api/channels/queue`로
+   큐 신호를 확인하고, `POST /api/pricing/simulate` 결과의 `autoBlock` 필드(dry-run)에서도 볼 수 있다.
    조기 퇴실은 `POST /api/rooms-control { action: 'checkout' }`으로 처리한다 —
    퇴실한 방의 남은 숙박 날짜가 비면서 차단이 다시 평가된다.
 6. Google Calendar/ICS 가져오기는 “후보” 상태로 먼저 넣고, 충돌이 있으면
@@ -332,6 +417,9 @@ class ChannelAdapter {
 ## 8. 실연동 전 체크리스트
 
 - [ ] 각 OTA 파트너센터 계정/ API 키 또는 로그인 세션 쿠키 (사용자/금콩/태콩이 제공 — 절대 코드에 하드코딩 금지, DESIGN.md §5.3 표 참조)
+- [ ] 파트너센터 로그인 세션 확보 (금콩이 보안 경로로 세션 잡기 — 서버에 쿠키·비밀번호 저장 금지, 환경변수로만 주입. `GET /api/channels/:id/presence`로 확인)
+- [ ] live 마감/오픈 실행기 연결 (모텔 PC 또는 haemil 서버 Playwright — `POST /api/channels/queue/:id/claim` → `complete` 흐름, 지금은 dry-run만 동작)
+- [ ] 파트너센터 주소 확인 (여기어때·놀·네이버 `portalUrlVerified: false`, 꿀스테이 주소 없음 — 금콩 확인 후 `lib/channels/*.js`에 채울 것)
 - [ ] Google Calendar API OAuth 클라이언트 ID/시크릿 + 캘린더 ID + 리프레시 토큰 (또는 .ics URL — 읽기 전용)
 - [ ] 아고다 Gmail 예약 메일 발신·제목 규칙 실메일로 확인
 - [x] 실제 객실 수/호실 확정 — 해밀스테이 16실 (3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509, 304호·504호 없음)

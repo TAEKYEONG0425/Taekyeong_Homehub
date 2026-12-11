@@ -7,7 +7,11 @@ let radiusKm = 3;
 async function api(path, opts) { const r = await fetch(path, opts); const t = await r.json().catch(() => ({})); if (!r.ok) throw new Error(t.error || r.status); return t; }
 function chColor(id) { const c = channels.find(x => x.id === id); return c ? c.color : '#999'; }
 function chName(id) { const c = channels.find(x => x.id === id); return c ? c.name : id; }
-function addDays(s, n) { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+// 날짜 더하기 (순수 산술, 브라우저 TZ 무관). 예전 코드는
+// new Date(s+'T00:00:00') 뒤 toISOString()을 써서 KST 브라우저에서
+// 하루가 밀렸다 (addDays('2026-12-11', 1)이 '2026-12-11'을 반환해
+// 날짜 루프가 안 전진하는 무한루프 패턴). UTC 기준으로만 계산한다.
+function addDays(s, n) { const [y, m, dd] = s.split('-').map(Number); const dt = new Date(Date.UTC(y, m - 1, dd + n)); return dt.toISOString().slice(0, 10); }
 function dateList(base, n) { return Array.from({ length: n }, (_, i) => addDays(base, i)); }
 
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
@@ -73,7 +77,7 @@ function renderCalendar() {
   const tf = $('#typeFilter').value, cf = $('#channelFilter').value;
   // 타입 미확인 객실(null)은 어떤 타입 필터에서도 함께 보여준다 (호실별 타입 확정 전).
   const list = rooms.filter(r => !tf || !r.typeId || r.typeId === tf);
-  let html = '<div class="cal-row cal-head"><div>객실</div>' + dates.map(d => `<div>${d.slice(5)}<br>${['일','월','화','수','목','금','토'][new Date(d + 'T00:00:00').getDay()]}</div>`).join('') + '</div>';
+  let html = '<div class="cal-row cal-head"><div>객실</div>' + dates.map(d => { const [y, m, dd] = d.split('-').map(Number); return `<div>${d.slice(5)}<br>${['일','월','화','수','목','금','토'][new Date(Date.UTC(y, m - 1, dd)).getUTCDay()]}</div>`; }).join('') + '</div>';
   let remTotal = 0, occTotal = 0;
   for (const r of list) {
     html += `<div class="cal-row"><div>${r.number}호</div>`;

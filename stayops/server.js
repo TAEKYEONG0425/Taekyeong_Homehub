@@ -8,9 +8,12 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { loadState, saveState } = require('./lib/store');
 const { parseIcs, SAMPLE_ICS } = require('./lib/ics');
 const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
+const { createChannelAdapters, PARTNER_CHANNEL_IDS } = require('./lib/channels');
+const { ChannelJobQueue } = require('./lib/channels/queue');
 const { parseCalendarTitle, buildCalendarTitle, isOurRoomNumber } = require('./lib/calendar');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
@@ -81,10 +84,106 @@ function publicSettings() {
   return { ...settings, partnerAccounts: masked };
 }
 const adapters = createAdapters();
+// 채널 어댑터(OTA 5사, lib/channels/) + 채널 작업 큐.
+// 큐 완료 기록은 channelControlLog에 남겨 state.json에 영속 저장한다
+// (비밀번호·세션·쿠키 값은 절대 기록하지 않는다 — loginId까지만).
+const channelAdapters = createChannelAdapters();
+const channelQueue = new ChannelJobQueue({
+  adapters: channelAdapters,
+  onJobDone: (done) => {
+    channelControlLog.push({
+      at: done.at, channel: done.channel, action: done.type === 'sync' ? 'sync' : done.type,
+      executor: 'channel-queue', dryRun: done.dryRun, applied: done.applied,
+      note: `${done.reason || ''} [job ${done.jobId}, ${done.status}, 시도 ${done.attempts}회]${done.error ? ' 오류: ' + done.error : ''}`,
+    });
+    persist();
+  },
+});
+// 15개 자동 차단 신호를 채널 작업 큐로 보낸다 (같은 날짜·채널·동작은 한 번만).
+function enqueueAutoBlockJobs(dateStr, action) {
+  const jobs = [];
+  for (const ch of PARTNER_CHANNEL_IDS) {
+    const { job, created } = channelQueue.enqueueIfAbsent(`auto-${action}:${dateStr}:${ch}`, {
+      type: action, channel: ch, date: dateStr,
+      reason: action === 'close'
+        ? `자동 차단: ${dateStr} 예약 15개 이상 — 남은 채널 자동 닫기`
+        : `자동 재오픈: ${dateStr} 예약 15개 미만 — 닫혔던 채널 다시 열기`,
+      dryRun: true, record: false,
+    });
+    if (created) jobs.push(job);
+  }
+  return jobs;
+}
+
+// ---- 브리지 인증·presence (외부 실행기: 모텔 PC / haemil 서버) ----
+// 브리지 토큰은 서버 실행 환경의 환경변수 STAYOPS_BRIDGE_TOKEN으로만
+// 받는다. 토큰 값을 코드·파일·응답·로그에 만들거나 넣지 않는다.
+// 토큰이 없으면 브리지 계약 API는 전부 거부한다 (fail closed).
+const BRIDGE_TOKEN_ENV = 'STAYOPS_BRIDGE_TOKEN';
+const bridgePresence = { lastSeenAt: null, lastWorker: null, heartbeats: 0 };
+function bridgeAuth(req, res) {
+  const expected = process.env[BRIDGE_TOKEN_ENV];
+  if (!expected) {
+    send(res, 503, { error: '브리지 토큰이 서버에 설정되지 않았습니다. 서버 실행 환경에 STAYOPS_BRIDGE_TOKEN을 설정해 주세요.' });
+    return false;
+  }
+  const got = req.headers['x-stayops-bridge'];
+  if (typeof got !== 'string' || !got) {
+    send(res, 401, { error: '브리지 토큰이 필요합니다 (헤더 x-stayops-bridge).' });
+    return false;
+  }
+  const a = Buffer.from(got), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    send(res, 401, { error: '브리지 토큰이 맞지 않습니다.' });
+    return false;
+  }
+  return true;
+}
+function touchBridge(worker) {
+  bridgePresence.lastSeenAt = new Date().toISOString();
+  if (worker) bridgePresence.lastWorker = worker;
+}
+
+// 오늘 날짜의 채널 열기/닫기·동기화 일괄 작업 (프론트 별칭 API용).
+// 열기/닫기는 계정이 있는 채널만 작업으로 넣고, 없는 채널은 skipped로
+// 돌려준다. 동기화는 계정 없이도 큐에 넣는다 (개별 /sync와 동일).
+// 작업이 하나도 안 만들어지면 409 (계정 입력 안내).
+function enqueueBulkChannelAction(action, body) {
+  const today = todayKst();
+  const dryRun = body.dryRun !== false;
+  const jobs = [], skipped = [];
+  for (const ch of PARTNER_CHANNEL_IDS) {
+    if (action !== 'sync') {
+      const acct = (settings.partnerAccounts || {})[ch];
+      if (!acct || !acct.loginId || !acct.password) {
+        skipped.push({ channel: ch, reason: `${channelAdapters[ch].name} 파트너 계정이 설정되지 않았습니다. 설정 탭에서 계정을 먼저 입력해 주세요.` });
+        continue;
+      }
+    }
+    const job = channelQueue.enqueue({
+      type: action, channel: ch, date: action === 'sync' ? null : today, dryRun,
+      reason: body.reason || (action === 'sync'
+        ? `동기화 (${channelAdapters[ch].name})`
+        : `수동 ${action === 'open' ? '열기' : '닫기'} — 오늘 ${today} (${channelAdapters[ch].name})`),
+      payload: action === 'sync' ? {} : { loginId: ((settings.partnerAccounts || {})[ch] || {}).loginId, executor: (settings.browserExecutor || {}).location || 'oracle' },
+      record: true,
+      requireApproval: Boolean(body.requireApproval),
+    });
+    jobs.push(job);
+  }
+  return { today, dryRun, jobs, skipped };
+}
 
 // ---- Helpers ---------------------------------------------------------------
-function d(s) { return new Date(s + 'T00:00:00'); }
-function fmt(date) { return date.toISOString().slice(0, 10); }
+// 날짜는 전부 KST(Asia/Seoul) 기준, 프로세스 TZ와 무관하게 계산한다.
+// d()/fmt()는 UTC 자정 기준으로 동작한다. 로컬 자정 기준이면 서버 TZ가
+// UTC일 때 KST 00~09시에 "오늘"이 하루 밀린다 (예: KST 12/11 01:00에
+// fmt(new Date())가 12/10을 반환). 모든 날짜 연산은 이 헬퍼로만 한다.
+const KST_OFFSET_MS = 9 * 3600 * 1000;
+function d(s) { const [y, m, dd] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd)); }
+function fmt(date) { const y = date.getUTCFullYear(), m = String(date.getUTCMonth() + 1).padStart(2, '0'), dd = String(date.getUTCDate()).padStart(2, '0'); return `${y}-${m}-${dd}`; }
+// KST 오늘 날짜 (서버 TZ가 UTC여도 KST 기준). now를 넘기면 그 시점의 KST 날짜.
+function todayKst(now = new Date()) { return fmt(new Date(now.getTime() + KST_OFFSET_MS)); }
 function nights(a, b) { return Math.round((d(b) - d(a)) / 86400000); }
 function occupiedOn(roomId, dateStr) {
   return bookings.some(b => b.roomId === roomId && b.status === 'confirmed' &&
@@ -94,7 +193,7 @@ function remaining(typeId, dateStr) {
   const rooms = CONFIG.rooms.filter(r => !typeId || r.typeId === typeId);
   return rooms.filter(r => !occupiedOn(r.id, dateStr)).length;
 }
-function isWeekend(dateStr) { const w = d(dateStr).getDay(); return w === 5 || w === 6; } // Fri/Sat
+function isWeekend(dateStr) { const w = d(dateStr).getUTCDay(); return w === 5 || w === 6; } // Fri/Sat
 function isWeekday(dateStr) { return !isWeekend(dateStr); }
 function findConflict(roomId, checkIn, checkOut, excludeId) {
   // 오버부킹 판정: 숙박(kind='stay')끼리만 충돌로 본다. 대실은 당일 시간대
@@ -107,7 +206,7 @@ function findConflict(roomId, checkIn, checkOut, excludeId) {
 function datesInRange(checkIn, checkOut) {
   const out = [];
   if (!checkIn || !checkOut) return out;
-  for (let cur = d(checkIn); cur < d(checkOut); cur.setDate(cur.getDate() + 1)) out.push(fmt(cur));
+  for (let cur = d(checkIn); cur < d(checkOut); cur.setUTCDate(cur.getUTCDate() + 1)) out.push(fmt(cur));
   return out;
 }
 // 해당 날짜에 확정된 숙박 예약(미배정 포함, 대실 제외) — 수요 건수 기준.
@@ -129,11 +228,16 @@ function refreshAutoBlocks(dates) {
       const block = { date: dateStr, channels: [...PARTNER_CHANNELS], reason: `예약 ${count}개 (16실 중 ${count}실 사용) — 남은 채널 자동 차단`, at: new Date().toISOString(), auto: true, active: true };
       channelBlocks.push(block);
       channelControlLog.push({ at: block.at, channel: 'all', action: 'auto-close', executor: 'rule-5', dryRun: false, applied: true, note: block.reason });
+      // 15개 차면 채널 자동 차단 "신호"를 작업 큐로 보낸다.
+      // 큐의 dry-run 작업은 실제 파트너센터에는 적용하지 않고,
+      // live 실행기가 연결되면 같은 큐에서 claim해서 수행한다.
+      enqueueAutoBlockJobs(dateStr, 'close');
       changes.push({ date: dateStr, action: 'auto-close', bookingsCount: count, channels: block.channels });
     } else if (count < 15 && active) {
       active.active = false;
       active.reopenedAt = new Date().toISOString();
       channelControlLog.push({ at: active.reopenedAt, channel: 'all', action: 'auto-reopen', executor: 'rule-5', dryRun: false, applied: true, note: `예약 ${count}개로 줄어서 닫혔던 채널 다시 열기` });
+      enqueueAutoBlockJobs(dateStr, 'open');
       changes.push({ date: dateStr, action: 'auto-reopen', bookingsCount: count, channels: active.channels });
     }
   }
@@ -232,7 +336,7 @@ function eventDate(v) {
   const s = String(v || '').slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
-function addDaysStr(s, n) { const dt = d(s); dt.setDate(dt.getDate() + n); return fmt(dt); }
+function addDaysStr(s, n) { const dt = d(s); dt.setUTCDate(dt.getUTCDate() + n); return fmt(dt); }
 
 // Pricing simulation (dry-run only — never changes real prices/channels)
 function simulate(dateStr, typeId) {
@@ -251,7 +355,7 @@ function simulate(dateStr, typeId) {
     let dayOk = true;
     if (rule.weekendOnly && !isWeekend(dateStr)) dayOk = false;
     if (rule.weekdayOnly && !isWeekday(dateStr)) dayOk = false;
-    if (rule.sameDayOnly && dateStr !== fmt(new Date())) dayOk = false;
+    if (rule.sameDayOnly && dateStr !== todayKst()) dayOk = false;
     if (!cond || !dayOk) { log.push(`- 규칙 "${rule.name}" 미적용 (조건 불일치)`); continue; }
     if (rule.raisePct) { price = Math.round(price * (1 + rule.raisePct / 100)); log.push(`- 규칙 "${rule.name}" 적용: +${rule.raisePct}% → ${price.toLocaleString()}원`); }
     if (rule.raiseKrw) { price += rule.raiseKrw; log.push(`- 규칙 "${rule.name}" 적용: +${rule.raiseKrw.toLocaleString()}원 → ${price.toLocaleString()}원`); }
@@ -294,14 +398,14 @@ const server = http.createServer(async (req, res) => {
   try {
     // --- APIs ---
     if (p === '/api/status') {
-      const today = fmt(new Date());
+      const today = todayKst();
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       return send(res, 200, { motelName: CONFIG.motelName, today, sampleData: true, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
-      const date = url.searchParams.get('date') || fmt(new Date());
+      const date = url.searchParams.get('date') || todayKst();
       return send(res, 200, roomGrid(date));
     }
     if (p === '/api/channels') return send(res, 200, CONFIG.channels);
@@ -311,10 +415,188 @@ const server = http.createServer(async (req, res) => {
       const list = date ? channelBlocks.filter(b => b.date === date) : channelBlocks;
       return send(res, 200, { blocks: list, active: list.filter(b => b.active) });
     }
+    // --- 채널 일괄 별칭 API (프론트가 부르는 엔드포인트) ---
+    // POST /api/channels/close-today | /open-today — 오늘(KST) 날짜로
+    //   파트너 5채널을 한 번에 닫기/열기 (계정 있는 채널만 작업 생성).
+    // POST /api/channels/sync — 파트너 5채널 동기화 일괄 (계정 불필요,
+    //   dry-run 기본). 프론트가 이미 이 경로를 부르고 있다.
+    // GET /api/channels/jobs?status=pending_bridge&limit=20 — 브리지가
+    //   가져갈 작업 목록 (bridgeStatus 기준 필터, 기본 20개).
+    // 이 블록은 개별 채널 핸들러(/api/channels/:id/sync 등)보다 앞에
+    // 있어야 한다 — /api/channels/sync도 그 패턴에 걸리기 때문이다.
+    if (p === '/api/channels/close-today' && req.method === 'POST') {
+      const body = await readJson(req);
+      const { today, dryRun, jobs, skipped } = enqueueBulkChannelAction('close', body);
+      if (!jobs.length) {
+        return send(res, 409, { error: '닫을 채널이 없습니다. 파트너 계정이 설정된 채널이 없습니다.', date: today, dryRun, skipped });
+      }
+      return send(res, 200, {
+        ok: true, action: 'close', date: today, dryRun, applied: false, jobs, skipped,
+        note: dryRun
+          ? 'dry-run: 채널 작업 큐에서 계획만 실행합니다. 실제 파트너센터에는 적용하지 않았습니다.'
+          : 'live 작업이 큐에 들어갔습니다. 외부 실행기가 claim해서 수행합니다.',
+      });
+    }
+    if (p === '/api/channels/open-today' && req.method === 'POST') {
+      const body = await readJson(req);
+      const { today, dryRun, jobs, skipped } = enqueueBulkChannelAction('open', body);
+      if (!jobs.length) {
+        return send(res, 409, { error: '열 채널이 없습니다. 파트너 계정이 설정된 채널이 없습니다.', date: today, dryRun, skipped });
+      }
+      return send(res, 200, {
+        ok: true, action: 'open', date: today, dryRun, applied: false, jobs, skipped,
+        note: dryRun
+          ? 'dry-run: 채널 작업 큐에서 계획만 실행합니다. 실제 파트너센터에는 적용하지 않았습니다.'
+          : 'live 작업이 큐에 들어갔습니다. 외부 실행기가 claim해서 수행합니다.',
+      });
+    }
+    if (p === '/api/channels/sync' && req.method === 'POST') {
+      const body = await readJson(req);
+      const { dryRun, jobs } = enqueueBulkChannelAction('sync', body);
+      return send(res, 200, {
+        ok: true, action: 'sync', dryRun, applied: false, jobs,
+        note: dryRun
+          ? 'dry-run 동기화 작업을 큐에 넣었습니다. 실제 동기화는 하지 않습니다.'
+          : 'live 동기화 작업이 큐에 들어갔습니다. 외부 실행기가 claim해서 수행합니다.',
+      });
+    }
+    if (p === '/api/channels/jobs' && req.method === 'GET') {
+      const status = url.searchParams.get('status');
+      const limit = url.searchParams.get('limit');
+      const jobs = channelQueue.listByBridgeStatus(status, limit);
+      return send(res, 200, { jobs, total: channelQueue.stats().total, filtered: jobs.length, status: status || null, bridge: channelQueue.stats().bridge });
+    }
+    // --- 브리지 계약 (외부 실행기 전용) ---
+    // 상태 전이: needs_approval → queued → pending_bridge → claimed
+    //   → running → done|failed.
+    // POST /api/channels/jobs/:id/claim — 브리지가 live 작업 가져가기.
+    // POST /api/channels/jobs/:id/heartbeat — 수행 중 생존 신호
+    //   (claimed → running). POST /api/channels/jobs/:id/complete —
+    //   결과 보고 (done|failed).
+    // POST /api/channels/jobs/:id/approve — 승인 대기 작업 승인
+    //   (앱/사장용 동작이라 브리지 토큰이 아니라 앱 로그인으로 쓴다).
+    // GET /api/channels/bridge/presence — 브리지 연결 상태.
+    // claim/heartbeat/complete/presence는 헤더 x-stayops-bridge 토큰 필수.
+    // 토큰 값은 절대 응답·로그에 나가지 않는다.
+    if (p === '/api/channels/bridge/presence' && req.method === 'GET') {
+      if (!bridgeAuth(req, res)) return;
+      // 응답은 이 호출 "이전"의 연결 상태를 보고한다 — 이 호출 자체가
+      // 신호라서, 먼저 touch하면 처음부터 present:true가 되어 버리기 때문이다.
+      const stats = channelQueue.stats();
+      const lastSeen = bridgePresence.lastSeenAt ? Date.parse(bridgePresence.lastSeenAt) : null;
+      const body = {
+        present: lastSeen !== null && Date.now() - lastSeen < 120000,
+        lastSeenAt: bridgePresence.lastSeenAt,
+        lastSeenSecondsAgo: lastSeen === null ? null : Math.floor((Date.now() - lastSeen) / 1000),
+        lastWorker: bridgePresence.lastWorker,
+        heartbeats: bridgePresence.heartbeats,
+        jobs: stats.bridge,
+        serverTime: new Date().toISOString(),
+        kstToday: todayKst(),
+        tokenConfigured: true,
+      };
+      touchBridge(null);
+      return send(res, 200, body);
+    }
+    if (p.startsWith('/api/channels/jobs/') && req.method === 'POST') {
+      const parts = p.split('/');
+      const jobId = decodeURIComponent(parts[4] || '');
+      const verb = parts[5];
+      const body = await readJson(req);
+      if (verb === 'approve') {
+        try {
+          return send(res, 200, { ok: true, job: channelQueue.approve(jobId) });
+        } catch (err) { return send(res, 409, { error: err.message }); }
+      }
+      if (!bridgeAuth(req, res)) return;
+      if (verb === 'claim') {
+        try {
+          const job = channelQueue.claim(jobId, body.worker || 'executor');
+          touchBridge(body.worker);
+          return send(res, 200, { ok: true, job });
+        } catch (err) { return send(res, 409, { error: err.message }); }
+      }
+      if (verb === 'heartbeat') {
+        try {
+          const job = channelQueue.heartbeat(jobId, body.worker);
+          touchBridge(body.worker);
+          bridgePresence.heartbeats += 1;
+          return send(res, 200, { ok: true, job });
+        } catch (err) { return send(res, 409, { error: err.message }); }
+      }
+      if (verb === 'complete') {
+        try {
+          const job = channelQueue.complete(jobId, body);
+          touchBridge(body.worker);
+          return send(res, 200, { ok: true, job });
+        } catch (err) { return send(res, 409, { error: err.message }); }
+      }
+      return send(res, 404, { error: `없는 작업 동작입니다: ${verb}` });
+    }
+    // --- 채널 어댑터 상태·presence·동기화·작업 큐 (lib/channels/) ---
+    // 상태/presence는 세션 값 없이 "있는지"만 보고한다.
+    if (p === '/api/channels/status' && req.method === 'GET') {
+      return send(res, 200, { channels: PARTNER_CHANNEL_IDS.map((id) => channelAdapters[id].status()) });
+    }
+    if (p === '/api/channels/queue' && req.method === 'GET') {
+      return send(res, 200, { stats: channelQueue.stats(), jobs: channelQueue.list() });
+    }
+    if (p === '/api/channels/queue/drain' && req.method === 'POST') {
+      const results = await channelQueue.drain();
+      return send(res, 200, { drained: results.length, jobs: results, stats: channelQueue.stats() });
+    }
+    if (p.startsWith('/api/channels/queue/') && req.method === 'POST') {
+      const parts = p.split('/');
+      const jobId = decodeURIComponent(parts[4] || '');
+      const verb = parts[5];
+      const body = await readJson(req);
+      if (verb === 'claim') {
+        try {
+          return send(res, 200, { ok: true, job: channelQueue.claim(jobId, body.worker || 'executor') });
+        } catch (err) { return send(res, 409, { error: err.message }); }
+      }
+      if (verb === 'complete') {
+        try {
+          return send(res, 200, { ok: true, job: channelQueue.complete(jobId, body) });
+        } catch (err) { return send(res, 409, { error: err.message }); }
+      }
+      return send(res, 404, { error: `없는 큐 동작입니다: ${verb}` });
+    }
+    if (p.startsWith('/api/channels/') && p.endsWith('/sync') && req.method === 'POST') {
+      const channelId = p.split('/')[3];
+      const ad = channelAdapters[channelId];
+      if (!ad) return send(res, 404, { error: `없는 채널입니다: ${channelId}` });
+      const body = await readJson(req);
+      const dryRun = body.dryRun !== false;
+      const job = channelQueue.enqueue({
+        type: 'sync', channel: channelId, dryRun,
+        reason: body.reason || `동기화 (${ad.name})`,
+        payload: {}, record: true,
+      });
+      return send(res, 200, {
+        ok: true, dryRun, applied: false, channel: channelId, job,
+        note: dryRun
+          ? 'dry-run 동기화 작업을 큐에 넣었습니다. 실제 동기화는 하지 않습니다.'
+          : 'live 동기화 작업이 큐에 들어갔습니다. 외부 실행기가 claim해서 수행합니다.',
+      });
+    }
+    if (p.startsWith('/api/channels/') && req.method === 'GET') {
+      const parts = p.split('/');
+      const channelId = parts[3];
+      const sub = parts[4];
+      const ad = channelAdapters[channelId];
+      if (!ad) return send(res, 404, { error: `없는 채널입니다: ${channelId}` });
+      if (sub === 'status') return send(res, 200, ad.status());
+      if (sub === 'presence') return send(res, 200, ad.checkPresence());
+      return send(res, 404, { error: `없는 조회입니다: ${sub}` });
+    }
     // --- 파트너 채널 열기/닫기 (예약 열기/닫기 버튼) ---
-    // POST /api/channels/:id/open | /close — 지금은 dry-run/스텁.
+    // POST /api/channels/:id/open | /close — 작업을 채널 작업 큐
+    // (lib/channels/queue.js)에 넣는다. dry-run 작업은 서버 워커가 계획만
+    // 실행하고 실제 적용은 하지 않는다. live 작업은 외부 실행기가
+    // claim → complete로 가져가서 수행한다. 계정이 없으면 409로 안내한다.
     // 실제 동작은 파트너센터를 자동 브라우저(Playwright)로 조작하는
-    // 어댑터 진입점(lib/adapters.js BrowserExecutor)에서 수행한다.
+    // 어댑터 진입점(lib/channels/* + BrowserExecutor)에서 수행한다.
     // 오라클 1GB 서버에서 브라우저를 돌리면 무거우니 실행기 위치는
     // 설정(browserExecutor.location: oracle | motel-pc | haemil-server | custom)으로
     // 바꿀 수 있다. 실제 브라우저 실행·로그인 전에는 applied:false를 반환한다.
@@ -337,13 +619,24 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const executor = settings.browserExecutor || { location: 'oracle', host: '' };
-      const log = { at: new Date().toISOString(), channel: channelId, action, executor: executor.location, host: executor.host || null, dryRun: true, applied: false, note: 'Playwright 실행기 스텁 — 실제 브라우저 조작은 실행기 연결 후 동작' };
-      channelControlLog.push(log);
-      persist();
+      const body = await readJson(req);
+      const dryRun = body.dryRun !== false;
+      // 열기/닫기는 채널 작업 큐에 넣는다. dry-run 작업은 서버 워커가
+      // 계획만 실행하고 실제 적용은 하지 않는다. live 작업은 외부 실행기
+      // (모텔 PC / haemil 서버)가 claim해서 수행한다.
+      const job = channelQueue.enqueue({
+        type: action, channel: channelId, dryRun,
+        reason: body.reason || `수동 ${action === 'open' ? '열기' : '닫기'} (${channel.name})`,
+        payload: { loginId: acct.loginId, executor: executor.location },
+        record: true,
+      });
+      const log = { at: new Date().toISOString(), channel: channelId, action, executor: executor.location, host: executor.host || null, dryRun, applied: false, jobId: job.id, note: dryRun ? '채널 작업 큐에 dry-run 작업으로 넣었습니다 (실제 적용 없음)' : '채널 작업 큐에 live 작업으로 넣었습니다 — 외부 실행기가 claim해서 수행합니다' };
       return send(res, 200, {
-        ok: true, dryRun: true, applied: false, channel: channelId, channelName: channel.name, action,
-        executor, loginId: acct.loginId,
-        note: 'dry-run: 실제 파트너센터에 열기/닫기를 적용하지 않았습니다. 브라우저 실행기(Playwright)를 연결하면 같은 진입점에서 실제 조작을 수행합니다.',
+        ok: true, dryRun, applied: false, channel: channelId, channelName: channel.name, action,
+        executor, loginId: acct.loginId, job,
+        note: dryRun
+          ? 'dry-run: 채널 작업 큐에서 계획만 실행합니다. 실제 파트너센터에는 적용하지 않았습니다.'
+          : 'live 작업이 큐에 들어갔습니다. 외부 실행기(모텔 PC / haemil 서버)가 claim해서 수행합니다. 세션이 없으면 실행기가 거부합니다.',
         log,
       });
     }
@@ -469,7 +762,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/pricing/simulate' && req.method === 'POST') {
       const body = await readJson(req);
-      return send(res, 200, simulate(body.date || fmt(new Date()), body.typeId || 'DLX'));
+      return send(res, 200, simulate(body.date || todayKst(), body.typeId || 'DLX'));
     }
     if (p === '/api/competitors' && req.method === 'GET') {
       const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
@@ -594,7 +887,7 @@ const server = http.createServer(async (req, res) => {
     }
     // --- 객실관리 (3단 메뉴 '객실관리' 탭): 입실/퇴실/청소 진입점 ---
     if (p === '/api/rooms-control' && req.method === 'GET') {
-      const today = fmt(new Date());
+      const today = todayKst();
       const lastByRoom = {};
       for (const log of roomControlLog) lastByRoom[log.roomId] = log;
       return send(res, 200, CONFIG.rooms.map(r => {
@@ -614,7 +907,7 @@ const server = http.createServer(async (req, res) => {
       if (!['checkin', 'checkout', 'clean', 'available'].includes(action)) {
         return send(res, 400, { error: `알 수 없는 동작: ${action} (checkin/checkout/clean/available)` });
       }
-      const today = fmt(new Date());
+      const today = todayKst();
       const todayBooking = bookings.find(b => b.roomId === room.id && b.status !== 'cancelled' && b.checkIn <= today && today < b.checkOut);
       let blockChanges = [];
       if (action === 'checkin' && todayBooking && todayBooking.status === 'confirmed') todayBooking.status = 'checkedin';
@@ -697,7 +990,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
+  channelQueue.start();
   server.listen(PORT, () => console.log(`StayOps running at http://localhost:${PORT} (state: ${STATE_FILE}${seeded ? ', seeded sample data' : ''})`));
 }
 
-module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber };
+module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, channelAdapters, channelQueue, d, fmt, todayKst, addDaysStr };
