@@ -156,6 +156,37 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
   `getEventById(id)` → `setTitle(newSummary)` → `{ ok: true }` / `{ ok: false, error: 'event_not_found' }`.
   동작 확인은 실제 예약을 건드리지 않는 `python3 scripts/stayops/probe-webhook.py`(존재하지 않는 `test_nonexistent`).
 
+### 캘린더 변경 → StayOps 실시간 (반대 방향, Apps Script 캘린더 트리거)
+
+구글 캘린더에서 일정이 추가·수정·삭제되면 **피클을 거치지 않고** 몇 초 안에 StayOps 예약에 반영된다.
+
+1. Apps Script(`haemil`, 사장님 계정)에 설치형 트리거 `onCalendarChange`를 단다:
+   `ScriptApp.newTrigger('onCalendarChange').forUserCalendar('<캘린더 ID>').onEventUpdated().create()`.
+   캘린더가 바뀔 때만 발동하며, 트리거 안에서 그 캘린더의 이벤트 목록(지난 60일~앞 550일)을 읽어
+   `POST https://<stayops>/api/calendar/webhook-sync` 로 보낸다(`X-Stayops-Cal-Secret` 헤더).
+2. StayOps는 `/api/calendar/sync` 와 **같은 파서·기준**(`lib/calsync.js` `reconcile`)으로
+   새 예약 생성 / 바뀐 예약 갱신 / 사라진 예약 취소를 한다. 캘린더에 없는 게 아니라
+   "이번 목록에 없다"는 것만으로 취소하므로 구간(window) 밖 예약은 건드리지 않는다.
+   `mode: 'changes'` 로 보내면 목록에 없는 예약을 취소하지 않는다.
+3. **호실 보호** — 1분 지연 큐에서 아직 구글에 반영되지 않은(`delayed`/`pending`/`sending`)
+   또는 방금 반영된(기본 10분, `STAYOPS_CAL_ROOM_GUARD_MS`) 예약은 **호실만 덮어쓰지 않는다**.
+   드래그로 옮긴 방이 구버전 캘린더 제목 때문에 되돌아가는 일을 막는다. 응답의 `roomProtected`에 남는다.
+
+```
+POST /api/calendar/webhook-sync
+X-Stayops-Cal-Secret: <secret>          (또는 Authorization: Basic base64(user:secret), 본문 secret)
+{ "events": [{ "id", "summary", "start": "2026-12-20", "end": "2026-12-21" }],
+  "window": { "from": "2026-10-12", "to": "2028-06-15" },
+  "source": "apps-script", "trigger": "onCalendarChange" }
+→ { ok: true, counts: { created, updated, cancelled, unchanged, roomProtected }, roomProtected: [...], ... }
+GET  /api/calendar/webhook-sync/status   (브리지 토큰) — 마지막 수신 요약·이력 10건·보호 목록
+```
+
+- secret은 아웃바운드와 같은 값(`data/.cal-webhook.json`의 `secret`)을 쓰고, `STAYOPS_CAL_WEBHOOK_SECRET`이 있으면 그것을 쓴다. 설정이 없으면 503.
+- 이벤트 ID는 Calendar API(`abc123`)와 CalendarApp(`abc123@google.com`)의 접미사 차이를 떼고 비교한다(같은 일정을 두 번 만들지 않음).
+- `status: 'cancelled'` 이벤트는 목록에서 빠진 것으로 보고 예약을 취소한다.
+- Caddy 앞단 Basic Auth가 있으면 이 경로(`/api/calendar/webhook-sync`)만 예외로 두고, 인증은 위 secret 헤더가 맡는다.
+
 ## 파트너 계정 + 채널 열기/닫기 (설정 탭)
 
 - 설정 탭에서 채널별 파트너센터 계정(ID/비밀번호)을 입력하면 서버 로컬 `data/state.json`에만 저장된다.

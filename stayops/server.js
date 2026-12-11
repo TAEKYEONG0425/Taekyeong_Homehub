@@ -16,6 +16,7 @@ const boardMeta = require('./public/board-meta');
 const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boardMeta;
 const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
+const calinbound = require('./lib/calinbound');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const PUBLIC = path.join(__dirname, 'public');
@@ -434,8 +435,27 @@ function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
   if (calendarWrites.length > CALENDAR_WRITE_KEEP) calendarWrites.splice(0, calendarWrites.length - CALENDAR_WRITE_KEEP);
   return write;
 }
-function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }
-function delayedCalendarWrites() { return calendarWrites.filter(w => w.status === 'delayed'); }
+function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }function delayedCalendarWrites() { return calendarWrites.filter(w => w.status === 'delayed'); }
+// 호실 변경이 아직 구글 캘린더에 반영 중이거나 방금 반영된 예약.
+// 인바운드(캘린더 → StayOps) 동기화가 구버전 제목을 읽어 로컬 호실을 되돌리는 것을 막는다.
+//  - delayed / pending / sending : 1분 지연 큐에서 아직 보내지 않았거나 재시도 중
+//  - done 인데 완료 후 유예 시간(기본 10분) 안 : 구글 쪽 읽기가 잠시 늦을 수 있음
+const CAL_ROOM_GUARD_MS = (() => {
+  const n = Number(process.env.STAYOPS_CAL_ROOM_GUARD_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 10 * 60 * 1000;
+})();
+function protectedRoomBookingIds(now = Date.now()) {
+  const set = new Set();
+  for (const w of calendarWrites) {
+    if (!w || !w.bookingId) continue;
+    if (w.status === 'delayed' || w.status === 'pending' || w.status === 'sending') { set.add(String(w.bookingId)); continue; }
+    if (w.status === 'done' && w.completedAt) {
+      const t = Date.parse(w.completedAt);
+      if (Number.isFinite(t) && now - t < CAL_ROOM_GUARD_MS) set.add(String(w.bookingId));
+    }
+  }
+  return set;
+}
 function dueCalendarWrites(now = Date.now()) {
   return calendarWrites.filter(w => w.status === 'delayed' && (!w.scheduledAt || Date.parse(w.scheduledAt) <= now));
 }
@@ -778,7 +798,7 @@ const server = http.createServer(async (req, res) => {
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), memoCount: memos.length });
+      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, memoCount: memos.length });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
@@ -1522,6 +1542,96 @@ const server = http.createServer(async (req, res) => {
         unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length,
         autoBlockChanges,
         note: dryRun ? '미리보기입니다. 저장하지 않았습니다.' : '캘린더 기준으로 예약을 맞췄습니다.',
+      });
+    }
+    // --- 구글 캘린더 → StayOps 실시간 인버운드 (Apps Script 캘린더 트리거) ---
+    // POST /api/calendar/webhook-sync
+    //   body: { events:[{id,summary,start,end}], window:{from,to}, mode?:'full'|'changes',
+    //           secret?, source?, trigger?, dryRun? }
+    //   인증: X-Stayops-Cal-Secret 헤더 / Basic Auth 비밀번호 / body.secret (모두 같은 secret)
+    //   처리: /api/calendar/sync 와 같은 calsync.reconcile — 생성·갱신·취소 기준이 같다.
+    //   안전: 호실 변경이 지연 큐에 대기 중인 예약은 호실을 덮어쓰지 않는다.
+    //   mode 'changes' 는 목록에 없는 예약을 취소하지 않는다(변경분만 받는 용도).
+    if (p === '/api/calendar/webhook-sync' && req.method === 'POST') {
+      const secret = calwebhook.inboundSecret(CAL_WEBHOOK);
+      if (!secret) {
+        return send(res, 503, {
+          ok: false, error: 'not_configured',
+          hint: 'data/.cal-webhook.json 의 secret 또는 환경변수 STAYOPS_CAL_WEBHOOK_SECRET 을 설정하세요.',
+        });
+      }
+      let body;
+      try { body = await readJson(req); } catch (_) { return send(res, 400, { ok: false, error: 'invalid_json' }); }
+      const auth = calinbound.authorize({
+        secret,
+        authorization: req.headers.authorization,
+        headerSecret: req.headers['x-stayops-cal-secret'],
+        bodySecret: body && body.secret,
+      });
+      if (!auth.ok) return send(res, 401, { ok: false, error: 'unauthorized' });
+      const events = calinbound.normalizeEvents(body);
+      if (!events) return send(res, 400, { ok: false, error: 'events_array_required' });
+      const mode = String(body && body.mode || 'full').toLowerCase() === 'changes' ? 'changes' : 'full';
+      const dryRun = Boolean(body && body.dryRun === true);
+      const protect = protectedRoomBookingIds();
+      const report = calsync.reconcile(state, {
+        events,
+        window: calinbound.normalizeWindow(body),
+        dryRun,
+        roomTypes: CONFIG.roomTypes,
+        rooms: CONFIG.rooms,
+        protectRoomIds: protect,
+        cancelMissing: mode !== 'changes',
+      });
+      const at = new Date().toISOString();
+      let autoBlockChanges = [];
+      if (!dryRun) {
+        const touched = [...report.created, ...report.updated.map(u => ({ id: u.id })), ...report.cancelled.map(c => ({ id: c.id }))];
+        const dates = [...new Set(touched.flatMap(x => {
+          const b = bookings.find(y => y.id === x.id);
+          if (!b) return [];
+          return b.kind === 'dayuse' ? [b.checkIn] : datesInRange(b.checkIn, b.checkOut);
+        }))];
+        autoBlockChanges = refreshAutoBlocks(dates);
+        state.calendarInbound = {
+          at, ok: true, auth: auth.method, mode, dryRun,
+          source: String((body && body.source) || 'apps-script').slice(0, 60),
+          trigger: body && body.trigger ? String(body.trigger).slice(0, 80) : null,
+          fetched: events.length,
+          counts: report.counts,
+          window: report.fetched ? calinbound.normalizeWindow(body) : null,
+        };
+        if (!Array.isArray(state.calendarInboundHistory)) state.calendarInboundHistory = [];
+        state.calendarInboundHistory.push({
+          at: report.at, mode, fetched: events.length, ...report.counts,
+          trigger: state.calendarInbound.trigger,
+        });
+        if (state.calendarInboundHistory.length > 30) state.calendarInboundHistory = state.calendarInboundHistory.slice(-30);
+        persist();
+      }
+      const over = overbookedIds();
+      return send(res, 200, {
+        ok: true, dryRun, mode, auth: auth.method,
+        window: calinbound.normalizeWindow(body),
+        sampleData: bookings.some(b => b.source === 'mock'),
+        ...report,
+        overbookedCount: over.size, overbookedIds: [...over],
+        unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length,
+        autoBlockChanges,
+        note: dryRun ? '미리보기입니다. 저장하지 않았습니다.' : '캘린더 변경을 예약에 반영했습니다.',
+      });
+    }
+    // 인버운드 웹훅 상태(마지막 수신 요약) — 브리지 토큰 필요
+    if (p === '/api/calendar/webhook-sync/status' && req.method === 'GET') {
+      if (!bridgeAuthed()) return needBridge();
+      return send(res, 200, {
+        ok: true,
+        configured: Boolean(calwebhook.inboundSecret(CAL_WEBHOOK)),
+        outbound: calwebhook.describe(CAL_WEBHOOK),
+        roomGuardMs: CAL_ROOM_GUARD_MS,
+        protectedBookings: [...protectedRoomBookingIds()],
+        last: state.calendarInbound || null,
+        history: Array.isArray(state.calendarInboundHistory) ? state.calendarInboundHistory.slice(-10) : [],
       });
     }
     // 캘린더 동기화 상태 요약(마지막 동기화 시각·건수).

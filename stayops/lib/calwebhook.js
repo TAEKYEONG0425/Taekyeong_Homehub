@@ -68,6 +68,14 @@ function loadConfig({ stateFile, env = process.env, configFile = null } = {}) {
   return { enabled: false, url: null, secret: '', source: 'none' };
 }
 
+// 인바운드(구글 캘린더 → StayOps) 요청을 검증할 secret.
+// 아웃바운드 웹훅과 같은 값을 기본으로 쓰고, STAYOPS_CAL_WEBHOOK_SECRET 이 있으면 그것을 쓴다.
+function inboundSecret(cfg, env = process.env) {
+  const envSecret = String(env.STAYOPS_CAL_WEBHOOK_SECRET || '').trim();
+  if (envSecret) return envSecret;
+  return String((cfg && cfg.secret) || '').trim();
+}
+
 // 응답·로그용 요약 (secret 없음)
 function describe(cfg) {
   if (!cfg) return { enabled: false, source: 'none' };
@@ -119,4 +127,4 @@ async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs =
   }
 }
 
-module.exports = { loadConfig, describe, pushWrite, normalizeConfig, DEFAULT_TIMEOUT_MS };
+module.exports = { loadConfig, describe, pushWrite, normalizeConfig, inboundSecret, DEFAULT_TIMEOUT_MS };
