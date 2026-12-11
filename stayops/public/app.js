@@ -85,8 +85,15 @@ function renderCalendar() {
   for (const r of list) {
     html += `<div class="cal-row"><div>${r.number}호</div>`;
     for (const d of dates) {
-      const b = bookings.find(x => x.roomId === r.id && x.status === 'confirmed' && x.checkIn <= d && d < x.checkOut && (!cf || x.channel === cf));
-      if (b) { occTotal++; html += `<div class="cell booked" style="background:${chColor(b.channel)}" title="${b.id} ${b.guestName}">${chName(b.channel)}<br>${b.guestName}</div>`; }
+      // 대실은 체크인 당일에만 표시한다 (checkOut === checkIn).
+      const b = bookings.find(x => x.roomId === r.id && x.status === 'confirmed'
+        && (x.kind === 'dayuse' ? x.checkIn === d : (x.checkIn <= d && d < x.checkOut))
+        && (!cf || x.channel === cf));
+      if (b) {
+        occTotal++;
+        const tag = b.kind === 'dayuse' && b.timeRange ? ' (대실 ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시)' : '';
+        html += `<div class="cell booked" style="background:${chColor(b.channel)}" title="${b.id} ${b.guestName}${tag}">${chName(b.channel)}<br>${b.guestName}${tag}</div>`;
+      }
       else { remTotal++; html += `<div class="cell free">빈 방</div>`; }
     }
     html += '</div>';

@@ -61,6 +61,25 @@ test('파서: 태경 예시 5개 제목', () => {
   assert.equal(e.roomNumber, '301'); assert.equal(e.guestName, 'daeseop kim'); assert.equal(e.channel, 'agoda');
 });
 
+test('파서: 실 캘린더 변형 (분 단위 시간, 현장(현), 채널 없는 결제 메모)', () => {
+  const a = parseCalendarTitle('306대실-김동혁(꿀)차 18:30-23:30');
+  assert.equal(a.roomNumber, '306');
+  assert.equal(a.kind, 'dayuse');
+  assert.equal(a.channel, 'kkulstay');
+  assert.deepEqual(a.timeRange, { startHour: 18, endHour: 23, startMin: 30, endMin: 30 });
+  const b = parseCalendarTitle('508디럭스-박미래(현)도');
+  assert.equal(b.channel, 'manual');
+  assert.equal(b.transport, 'walk');
+  const c = parseCalendarTitle('303디럭스-카드5만');
+  assert.equal(c.roomNumber, '303');
+  assert.equal(c.guestName, '카드5만');
+  assert.equal(c.channel, 'manual');
+  // 괄호 메모·결제 안내가 붙은 비정형 제목은 예약으로 읽지 않는다
+  assert.equal(parseCalendarTitle('306이다영(이른입실)14시 2만 결재요망'), null);
+  // 제목 생성도 분 단위 시간과 현장 채널을 되살린다
+  assert.equal(buildCalendarTitle({ roomNumber: '306', kind: 'dayuse', guestName: '김동혁', channel: 'kkulstay', transport: 'car', timeRange: { startHour: 18, startMin: 30, endHour: 23, endMin: 30 } }), '306대실-김동혁(꿀)차 18:30-23:30');
+});
+
 test('파서: 미배정 제목 (호실 없음)', () => {
   const a = parseCalendarTitle('미니-윤승주(때)차');
   assert.equal(a.roomNumber, null); assert.equal(a.typeId, 'MINI'); assert.equal(a.kind, 'stay');
