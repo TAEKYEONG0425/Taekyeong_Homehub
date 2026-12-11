@@ -39,6 +39,7 @@
       <label>객실 타입 <select id="typeFilter"><option value="">전체</option></select></label>
       <label>채널 <select id="channelFilter"><option value="">전체</option></select></label>
     </div>
+    <div id="closeBar" style="display:none"><button id="extraOpenBtn" type="button">15/15 마감 (조기퇴실 +1실 열기)</button><span id="closeMsg" class="hint"></span></div>
     <div id="legend" class="legend"></div>
     <div id="summary" class="summary"></div>
     <div id="typeRemain" class="type-remain"></div>
@@ -51,17 +52,26 @@
     <p class="hint">호실이 정해지지 않은 예약입니다 (캘린더 제목이 "디럭스-·미니-·대실-"로 시작). 카드를 빈 방 카드로 끌어다 놓거나, 카드를 눌러 선택한 뒤 빈 방 카드를 누르세요. 모바일에서는 선택 후 방 누르기를 쓰세요.</p>
     <div id="unassignedList" class="unassigned-list"></div>
     <div id="assignMsg" class="summary" style="display:none"></div>
-    <h3>예약 추가 (수기)</h3>
-    <form id="addForm" class="form">
-      <label>객실 <select id="fRoom" required></select></label>
-      <label>채널 <select id="fChannel" required></select></label>
-      <label>손님 <input id="fGuest" placeholder="홍길동" required></label>
-      <label>체크인 <input type="date" id="fIn" required></label>
-      <label>체크아웃 <input type="date" id="fOut" required></label>
-      <label>1박 요금 <input type="number" id="fPrice" value="55000"></label>
-      <button type="submit">예약 추가</button>
-      <span id="addMsg"></span>
-    </form>
+    <h3>예약 추가</h3>
+    <button id="addOpenBtn" type="button">+ 예약 추가 (디럭스 / 미니 / 대실)</button>
+    <p class="hint">호실을 정하지 않고 상품 타입으로 먼저 받습니다. 추가된 예약은 미배정 목록에 들어가 빈 방 카드로 배정합니다.</p>
+    <div id="addModal" class="modal" style="display:none">
+      <div class="modal-box">
+        <h3>예약 추가</h3>
+        <form id="addForm" class="form">
+          <label>상품 타입 <select id="fType" required><option value="DLX">디럭스</option><option value="MINI">미니</option><option value="DAYUSE">대실</option></select></label>
+          <label>채널 <select id="fChannel" required></select></label>
+          <label>손님 <input id="fGuest" placeholder="홍길동" required></label>
+          <label>체크인 <input type="date" id="fIn" required></label>
+          <label>체크아웃 <input type="date" id="fOut" required></label>
+          <label id="fTimeWrap" style="display:none">대실 시간 <input type="number" id="fStartHour" min="0" max="23" value="15" style="width:64px"> 시 ~ <input type="number" id="fEndHour" min="0" max="23" value="20" style="width:64px"> 시</label>
+          <label>1박 요금 <input type="number" id="fPrice" value="55000"></label>
+          <button type="submit">예약 추가</button>
+          <button type="button" id="addCloseBtn">닫기</button>
+          <span id="addMsg"></span>
+        </form>
+      </div>
+    </div>
     <h3>예약 목록</h3>
     <div class="tablewrap"><table id="bookingTable"><thead><tr><th>예약</th><th>객실</th><th>채널</th><th>손님</th><th>기간</th><th>요금</th><th>상태</th><th></th></tr></thead><tbody></tbody></table></div>
     <h3>Google Calendar 가져오기 (.ics)</h3>
