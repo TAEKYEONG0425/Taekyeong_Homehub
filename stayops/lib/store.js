@@ -6,18 +6,19 @@ const fs = require('fs');
 const path = require('path');
 
 // Seed = the previous in-memory sample data (해밀스테이, 2026-12-11 기준).
-// 실제 호실: 301~309, 501~509 (3자리). 호실별 타입은 일부만 확인됨:
+// 실제 호실: 3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509,
+// 총 16실. 304호·504호는 없다. 호실별 타입은 일부만 확인됨:
 //   301·509 = 미니, 306 = 디럭스. 나머지는 미확인(null) — 확정되면 채울 것.
 // 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 2,
+    version: 3,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
     bookings: [
       { id: 'B0001', roomId: 'R302', typeId: 'DLX', channel: 'naver', guestName: '홍*동', checkIn: '2026-12-11', checkOut: '2026-12-13', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0002', roomId: 'R303', typeId: 'DLX', channel: 'yeogi', guestName: '김*수', checkIn: '2026-12-11', checkOut: '2026-12-12', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
-      { id: 'B0003', roomId: 'R304', typeId: 'DLX', channel: 'nol', guestName: '이*영', checkIn: '2026-12-12', checkOut: '2026-12-14', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0003', roomId: 'R308', typeId: 'DLX', channel: 'nol', guestName: '이*영', checkIn: '2026-12-12', checkOut: '2026-12-14', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0004', roomId: 'R301', typeId: 'MINI', channel: 'agoda', guestName: '박*민', checkIn: '2026-12-12', checkOut: '2026-12-15', pricePerNight: 45000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0005', roomId: 'R305', typeId: 'DLX', channel: 'kkulstay', guestName: '최*아', checkIn: '2026-12-13', checkOut: '2026-12-14', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0006', roomId: 'R306', typeId: 'DLX', channel: 'google', guestName: '정*훈', checkIn: '2026-12-13', checkOut: '2026-12-16', pricePerNight: 85000, status: 'confirmed', source: 'ics', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
@@ -43,21 +44,35 @@ function defaultState() {
     ],
     // 3단 메뉴(예약관리/객실관리/설정)용 설정 + 객실관리 로그.
     // externalUrls: 객실 화면 등 외부 URL을 설정에서 바꿀 수 있게 둔다.
+    // partnerAccounts: 파트너센터 계정 (채널별 {loginId, password, updatedAt}).
+    //   비밀번호는 서버 로컬 state.json에만 저장되고, API 응답·로그에는
+    //   절대 평문으로 나가지 않는다 (마스킹된 형태로만 반환).
+    // browserExecutor: 채널 열기/닫기용 Playwright 실행기 위치.
+    //   'oracle' = 오라클 1GB 서버 (무거워서 비권장), 'motel-pc' = 모텔 PC,
+    //   'haemil-server' = haemil 전용 서버, 'custom' = 직접 입력한 호스트.
     settings: {
       externalUrls: { roomsScreen: '', dashboard: '' },
       competitorRadiusKm: 3,
+      partnerAccounts: {},
+      browserExecutor: { location: 'oracle', host: '' },
     },
     roomControlLog: [], // { at, roomId, action: checkin|checkout|clean|available, note }
+    channelControlLog: [], // { at, channel, action: open|close, executor, dryRun, applied, note }
   };
 }
 
-// 구버전 state(v1: 구 호실 R201/R101 등, settings 없음)를 읽으면
-// 새 필드를 채우고 구 호실 예약은 새 호실로 재배정한다.
-const ROOM_REMAP = { R201: 'R302', R202: 'R303', R203: 'R305', R204: 'R307', R205: 'R304', R206: 'R306', R207: 'R308', R101: 'R301', R102: 'R509' };
+// 구버전 state를 읽으면 새 필드를 채우고 구 호실 예약은 새 호실로 재배정한다.
+// v1: 구 호실 R201/R101 등, settings 없음.
+// v2: 301~309/501~509 18실 체계 — 304호·504호는 없는 호실이라 R308/R508로 옮긴다
+//   (없는 호실을 그대로 두면 캘린더 가져오기·오버부킹 판정이 어긋난다).
+const ROOM_REMAP = { R201: 'R302', R202: 'R303', R203: 'R305', R204: 'R307', R205: 'R309', R206: 'R306', R207: 'R308', R101: 'R301', R102: 'R509', R304: 'R308', R504: 'R508' };
 function normalize(state) {
   if (!state.settings) state.settings = defaultState().settings;
+  if (!state.settings.partnerAccounts) state.settings.partnerAccounts = {};
+  if (!state.settings.browserExecutor) state.settings.browserExecutor = defaultState().settings.browserExecutor;
   if (!Array.isArray(state.roomControlLog)) state.roomControlLog = [];
-  if (typeof state.version !== 'number' || state.version < 2) state.version = 2;
+  if (!Array.isArray(state.channelControlLog)) state.channelControlLog = [];
+  if (typeof state.version !== 'number' || state.version < 3) state.version = 3;
   for (const b of state.bookings) {
     if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];
     if (!b.kind) b.kind = 'stay';
@@ -98,7 +113,13 @@ function loadState(statePath) {
     return { state: seed, seeded: true, corrupt: false };
   }
   try {
-    return { state: validate(JSON.parse(fs.readFileSync(statePath, 'utf8'))), seeded: false, corrupt: false };
+    const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    const before = JSON.stringify(raw);
+    const state = validate(raw);
+    // 마이그레이션(버전 상향·구 호실 재배정·새 설정 필드)이 있으면
+    // 디스크 파일에도 바로 반영해 둔다 (다음 기동 때 다시 마이그레이션하지 않게).
+    if (JSON.stringify(state) !== before) saveState(statePath, state);
+    return { state, seeded: false, corrupt: false };
   } catch (err) {
     const backup = statePath + '.corrupt-' + Date.now();
     try { fs.copyFileSync(statePath, backup); } catch (_) { /* ignore */ }

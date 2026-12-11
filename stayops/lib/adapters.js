@@ -53,6 +53,65 @@ class ChannelAdapter {
 // 웹 세션/쿠키로 예약 목록 페이지를 읽는 스크래핑 훅 (공식 API가 없을 때).
 // 키 이름은 자리 표시자이며, 실제 발급받은 키 이름에 맞게 바꾸면 된다.
 // 자격증명 값은 절대 코드에 넣지 않고 환경변수로만 주입한다.
+//
+// 예약 열기/닫기(판매 개폐)는 별도 경로다: 파트너센터를 자동 브라우저
+// (Playwright)로 조작하는 BrowserExecutor 진입점이다. 오라클 1GB 서버에서
+// Chromium을 돌리면 메모리가 모자라서 무겁기 때문에, 실행기 위치는
+// 설정(browserExecutor.location)으로 바꾼다: 'oracle'(비권장) /
+// 'motel-pc'(모텔 PC) / 'haemil-server'(haemil 전용 서버) / 'custom'(직접 입력 호스트).
+// 실행기가 연결되기 전에는 모든 열기/닫기 호출이 dry-run으로 applied:false를
+// 반환하고, 실제 파트너센터에는 아무것도 적용하지 않는다.
+const EXECUTOR_LOCATIONS = {
+  oracle: { label: '오라클 1GB 서버', note: 'Chromium 실행 시 메모리 부족 — 비권장' },
+  'motel-pc': { label: '모텔 PC', note: '사장 PC에서 Playwright 실행 — 권장 (사장 PC가 켜져 있어야 함)' },
+  'haemil-server': { label: 'haemil 전용 서버', note: '채널 자동화 전용으로 띄우는 서버 — 권장' },
+  custom: { label: '직접 입력 호스트', note: 'browserExecutor.host에 실행기 주소를 직접 입력' },
+};
+
+// 채널별 열기/닫기(판매 개폐)에 정확히 무엇이 필요한지.
+// 값은 여기에 두지 않고, 필요한 "이름"만 문서화한다.
+const CHANNEL_OPEN_CLOSE_SPECS = [
+  { channel: 'naver', name: '네이버', method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['네이버 예약 파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'], executor: EXECUTOR_LOCATIONS },
+  { channel: 'yeogi', name: '여기어때', method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['여기어때 파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'], executor: EXECUTOR_LOCATIONS },
+  { channel: 'nol', name: '놀 (NOL/야놀자)', method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['놀 파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'], executor: EXECUTOR_LOCATIONS },
+  { channel: 'kkulstay', name: '꿀스테이', method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['꿀스테이 파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'], executor: EXECUTOR_LOCATIONS },
+  { channel: 'agoda', name: '아고다', method: '파트너센터 브라우저 자동화 (Playwright) — 공식 API가 있으면 API 우선', needs: ['아고다 파트너(익스트라넷) 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'], executor: EXECUTOR_LOCATIONS },
+];
+
+// Playwright 자동 브라우저 실행기 진입점 (스텁).
+// 실제 구현: 실행기 위치의 Playwright 서버에 연결해 파트너센터에 로그인하고
+// 판매 개폐(객실 열기/닫기) 버튼을 조작한다. 실행기가 연결되기 전에는
+// dry-run으로 applied:false만 반환한다. 자격증명 값은 절대 로그에 남기지 않는다.
+class BrowserExecutor {
+  constructor(location, host) {
+    this.location = location || 'oracle';
+    this.host = host || '';
+  }
+  get configured() {
+    // 실행기 위치만으로는 부족하고, 실제 연결(Playwright 서버 가동)이 필요하다.
+    // 지금은 어느 위치든 "연결 안 됨" 상태로 dry-run만 한다.
+    return false;
+  }
+  status() {
+    return {
+      executor: this.location,
+      label: (EXECUTOR_LOCATIONS[this.location] || {}).label || this.location,
+      host: this.host || null,
+      configured: false,
+      mode: 'not-connected',
+      detail: (EXECUTOR_LOCATIONS[this.location] || {}).note || '실행기 위치를 설정 탭에서 선택해 주세요.',
+    };
+  }
+  // 채널 열기/닫기 조작 진입점 (스텁 — dry-run).
+  async setChannelOpen(channelId, open) {
+    return {
+      configured: false, dryRun: true, applied: false,
+      channel: channelId, action: open ? 'open' : 'close',
+      executor: this.location, host: this.host || null,
+      note: 'Playwright 실행기 미연결 — 실제 파트너센터 조작은 하지 않았습니다. 실행기를 연결하면 같은 진입점에서 실제 조작을 수행합니다.',
+    };
+  }
+}
 const OTA_DEFS = [
   { id: 'naver', name: '네이버', env: ['NAVER_PARTNER_ID', 'NAVER_API_KEY', 'NAVER_PARTNER_SESSION_COOKIE'] },
   { id: 'yeogi', name: '여기어때', env: ['YEOGI_PARTNER_ID', 'YEOGI_API_KEY', 'YEOGI_PARTNER_SESSION_COOKIE'] },
@@ -70,6 +129,7 @@ const CHANNEL_SPECS = [
       { method: '.ics URL (읽기 전용)', needs: ['캘린더 비공개 .ics 주소'], env: ['GOOGLE_CALENDAR_ICS_URL'], note: '설정 → 캘린더 내보내기 주소. 가져오기만 가능하고 제목 업데이트는 API 경로가 필요' },
       { method: 'Calendar API (양방향)', needs: ['Google Cloud OAuth 클라이언트 ID/시크릿', '캘린더 ID', '리프레시 토큰 (calendar.events 스코프)'], env: ['GOOGLE_CALENDAR_ID', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'GOOGLE_OAUTH_REFRESH_TOKEN'], note: 'events.list/insert/update/delete. 제목 앞에 호실 붙이기는 events.update로 처리' },
     ],
+    openClose: { method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'] },
   },
   {
     channel: 'agoda', name: '아고다',
@@ -78,24 +138,28 @@ const CHANNEL_SPECS = [
       { method: '아고다 파트너 포털 스크래핑 훅', needs: ['아고다 파트너(익스트라넷) 로그인 세션 쿠키'], env: ['AGODA_PORTAL_SESSION_COOKIE'], note: '로그인 세션으로 예약 목록 페이지 조회. 쿠키 만료 시 재로그인 필요, 공식 API가 있으면 API 우선' },
       { method: '파트너 API (있을 경우)', needs: ['아고다 파트너 ID/API 키'], env: ['AGODA_PARTNER_ID', 'AGODA_API_KEY'], note: '아고다 공식 파트너 API 발급 여부는 미확인 — 발급되면 이 경로 우선' },
     ],
+    openClose: { method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'] },
   },
   {
     channel: 'naver', name: '네이버',
     paths: [
       { method: '파트너센터 세션/쿠키 동기화', needs: ['네이버 예약 파트너센터 로그인 세션 쿠키', '파트너 ID'], env: ['NAVER_PARTNER_ID', 'NAVER_PARTNER_SESSION_COOKIE'], note: '예약 목록 페이지 스크래핑 훅. 공식 API가 있으면 NAVER_API_KEY 경로로 교체' },
     ],
+    openClose: { method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'] },
   },
   {
     channel: 'yeogi', name: '여기어때',
     paths: [
       { method: '파트너센터 세션/쿠키 동기화', needs: ['여기어때 파트너센터 로그인 세션 쿠키', '파트너 ID'], env: ['YEOGI_PARTNER_ID', 'YEOGI_PARTNER_SESSION_COOKIE'], note: '예약 목록 페이지 스크래핑 훅. 공식 API가 있으면 YEOGI_API_KEY 경로로 교체' },
     ],
+    openClose: { method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'] },
   },
   {
     channel: 'nol', name: '놀 (NOL/야놀자)',
     paths: [
       { method: '파트너센터 세션/쿠키 동기화', needs: ['놀 파트너센터 로그인 세션 쿠키', '파트너 ID'], env: ['NOL_PARTNER_ID', 'NOL_PARTNER_SESSION_COOKIE'], note: '예약 목록 페이지 스크래핑 훅. 공식 API가 있으면 NOL_API_KEY 경로로 교체' },
     ],
+    openClose: { method: '파트너센터 브라우저 자동화 (Playwright)', needs: ['파트너센터 계정 ID/비밀번호 (설정 탭 입력)', '브라우저 실행기 위치 (모텔 PC 또는 haemil 서버 권장)'] },
   },
   {
     channel: 'kkulstay', name: '꿀스테이',
@@ -200,4 +264,4 @@ async function syncAll(adapters) {
   return { dryRun: true, applied: false, results };
 }
 
-module.exports = { ChannelAdapter, OtaAdapter, AgodaAdapter, GoogleCalendarAdapter, NotConfiguredError, OTA_DEFS, CHANNEL_SPECS, createAdapters, syncAll };
+module.exports = { ChannelAdapter, OtaAdapter, AgodaAdapter, GoogleCalendarAdapter, BrowserExecutor, NotConfiguredError, OTA_DEFS, CHANNEL_SPECS, CHANNEL_OPEN_CLOSE_SPECS, EXECUTOR_LOCATIONS, createAdapters, syncAll };

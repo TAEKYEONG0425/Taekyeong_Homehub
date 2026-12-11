@@ -20,13 +20,18 @@ const STATE_FILE = process.env.STATE_FILE
   : path.join(__dirname, 'data', 'state.json');
 
 // ---- Config (editable: motel name, rooms, base prices) --------------------
-// 해밀스테이 실제 호실: 301~309, 501~509 (3자리), 총 18실.
+// 해밀스테이 실제 호실: 3층 301,302,303,305,306,307,308,309 /
+// 5층 501,502,503,505,506,507,508,509 — 총 16실. 304호·504호는 없다.
 // 호실별 고정 타입은 일부만 확인됨: 301·509 = 미니, 306 = 디럭스.
 // 나머지는 미확인(null) — 타입이 확정되면 아래 KNOWN_ROOM_TYPES에 채우면 된다.
 // 캘린더 제목의 타입(디럭스/미니/대실)은 예약 속성으로 저장한다 (lib/calendar.js).
 // 대실은 객실 타입이 아니라 예약 종류(kind='dayuse')다.
 // 기본가는 임시값: 디럭스 85,000원 / 미니룸 45,000원 (사장 확정 전), 대실 요금 미확정.
 const KNOWN_ROOM_TYPES = { '301': 'MINI', '306': 'DLX', '509': 'MINI' };
+const VALID_ROOM_NUMBERS = [
+  '301', '302', '303', '305', '306', '307', '308', '309',
+  '501', '502', '503', '505', '506', '507', '508', '509',
+];
 const CONFIG = {
   motelName: '해밀스테이',
   radiusKmDefault: 3,
@@ -34,10 +39,7 @@ const CONFIG = {
     { id: 'DLX', name: '디럭스', basePrice: 85000, capacity: 2 },
     { id: 'MINI', name: '미니룸', basePrice: 45000, capacity: 2 },
   ],
-  rooms: [
-    ...[301, 302, 303, 304, 305, 306, 307, 308, 309, 501, 502, 503, 504, 505, 506, 507, 508, 509]
-      .map((n) => ({ id: `R${n}`, number: String(n), typeId: KNOWN_ROOM_TYPES[String(n)] || null })),
-  ],
+  rooms: VALID_ROOM_NUMBERS.map((n) => ({ id: `R${n}`, number: n, typeId: KNOWN_ROOM_TYPES[n] || null })),
   channels: [
     { id: 'naver', name: '네이버', color: '#03C75A' },
     { id: 'yeogi', name: '여기어때', color: '#FF5A5F' },
@@ -57,11 +59,24 @@ let competitors = state.competitors;
 let nextBooking = state.nextBooking;
 let settings = state.settings;
 let roomControlLog = state.roomControlLog;
+let channelControlLog = state.channelControlLog || [];
 function persist() {
   state.bookings = bookings; state.pricingRules = pricingRules;
   state.competitors = competitors; state.nextBooking = nextBooking;
   state.settings = settings; state.roomControlLog = roomControlLog;
+  state.channelControlLog = channelControlLog;
   saveState(STATE_FILE, state);
+}
+// 파트너 계정은 응답·로그에 절대 평문으로 나가지 않는다.
+// settings를 외부에 줄 때는 비밀번호를 빼고 마스킹된 형태만 준다.
+function maskPartnerAccount(acct) {
+  if (!acct) return null;
+  return { loginId: acct.loginId || '', passwordSet: Boolean(acct.password), passwordMasked: acct.password ? '********' : '', updatedAt: acct.updatedAt || null };
+}
+function publicSettings() {
+  const masked = {};
+  for (const [ch, acct] of Object.entries(settings.partnerAccounts || {})) masked[ch] = maskPartnerAccount(acct);
+  return { ...settings, partnerAccounts: masked };
 }
 const adapters = createAdapters();
 
@@ -104,6 +119,35 @@ function overbookedIds() {
 function withOverbooked(list) {
   const over = overbookedIds();
   return list.map(b => ({ ...b, overbooked: over.has(b.id) }));
+}
+// 호실판(4x4)용 층별 객실 상태. 폰은 층당 8실을 4칸씩 2줄,
+// PC는 8칸 한 줄로 보여준다 (프론트에서 같은 데이터를 쓴다).
+// 상태: free(공실) / occupied(숙박) / dayuse(대실) / overbooked(숙박 겹침).
+function roomGrid(dateStr) {
+  const over = overbookedIds();
+  const floors = [3, 5].map((floor) => {
+    const rooms = CONFIG.rooms.filter(r => r.number.startsWith(String(floor)));
+    return {
+      floor,
+      rooms: rooms.map(r => {
+        const todayBookings = bookings.filter(b => b.roomId === r.id && b.status !== 'cancelled' &&
+          (b.kind === 'dayuse' ? b.checkIn === dateStr : (b.checkIn <= dateStr && dateStr < b.checkOut)));
+        const overbooked = todayBookings.some(b => over.has(b.id));
+        const dayuse = todayBookings.find(b => b.kind === 'dayuse');
+        const stay = todayBookings.find(b => b.kind !== 'dayuse');
+        const status = overbooked ? 'overbooked' : stay ? 'occupied' : dayuse ? 'dayuse' : 'free';
+        const main = stay || dayuse || null;
+        return {
+          id: r.id, number: r.number, typeId: r.typeId, status,
+          booking: main ? { id: main.id, guestName: main.guestName, channel: main.channel, kind: main.kind, timeRange: main.timeRange, overbooked: over.has(main.id) } : null,
+          bookingCount: todayBookings.length,
+        };
+      }),
+    };
+  });
+  const unassigned = bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned')
+    .map(b => ({ id: b.id, typeId: b.typeId, kind: b.kind, guestName: b.guestName, channel: b.channel, checkIn: b.checkIn, checkOut: b.checkOut, transport: b.transport, timeRange: b.timeRange }));
+  return { date: dateStr, layout: { mobile: '층당 4칸씩 2줄', pc: '층당 8칸 한 줄' }, floors, unassigned, unassignedCount: unassigned.length };
 }
 // Free room of a type for a date range (used by .ics confirm auto-assign).
 // 타입이 확정된 객실을 우선하고, 없으면 타입 미확인 객실에서 찾는다.
@@ -170,7 +214,47 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { motelName: CONFIG.motelName, today, sampleData: true, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
+    if (p === '/api/rooms/grid' && req.method === 'GET') {
+      const date = url.searchParams.get('date') || fmt(new Date());
+      return send(res, 200, roomGrid(date));
+    }
     if (p === '/api/channels') return send(res, 200, CONFIG.channels);
+    // --- 파트너 채널 열기/닫기 (예약 열기/닫기 버튼) ---
+    // POST /api/channels/:id/open | /close — 지금은 dry-run/스텁.
+    // 실제 동작은 파트너센터를 자동 브라우저(Playwright)로 조작하는
+    // 어댑터 진입점(lib/adapters.js BrowserExecutor)에서 수행한다.
+    // 오라클 1GB 서버에서 브라우저를 돌리면 무거우니 실행기 위치는
+    // 설정(browserExecutor.location: oracle | motel-pc | haemil-server | custom)으로
+    // 바꿀 수 있다. 실제 브라우저 실행·로그인 전에는 applied:false를 반환한다.
+    if (p.startsWith('/api/channels/') && (p.endsWith('/open') || p.endsWith('/close')) && req.method === 'POST') {
+      const parts = p.split('/');
+      const channelId = parts[3];
+      const action = parts[4]; // 'open' | 'close'
+      const channel = CONFIG.channels.find(c => c.id === channelId);
+      if (!channel) return send(res, 404, { error: `없는 채널입니다: ${channelId}` });
+      if (!['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'].includes(channelId)) {
+        return send(res, 400, { error: `채널 열기/닫기 대상이 아닙니다: ${channel.name} (파트너 채널만 가능)` });
+      }
+      const acct = (settings.partnerAccounts || {})[channelId];
+      if (!acct || !acct.loginId || !acct.password) {
+        return send(res, 409, {
+          error: `${channel.name} 파트너 계정이 설정되지 않았습니다. 설정 탭에서 계정(ID/비밀번호)을 먼저 입력해 주세요.`,
+          channel: channelId, missing: 'partnerAccount',
+          executor: settings.browserExecutor || { location: 'oracle', host: '' },
+          dryRun: true, applied: false,
+        });
+      }
+      const executor = settings.browserExecutor || { location: 'oracle', host: '' };
+      const log = { at: new Date().toISOString(), channel: channelId, action, executor: executor.location, host: executor.host || null, dryRun: true, applied: false, note: 'Playwright 실행기 스텁 — 실제 브라우저 조작은 실행기 연결 후 동작' };
+      channelControlLog.push(log);
+      persist();
+      return send(res, 200, {
+        ok: true, dryRun: true, applied: false, channel: channelId, channelName: channel.name, action,
+        executor, loginId: acct.loginId,
+        note: 'dry-run: 실제 파트너센터에 열기/닫기를 적용하지 않았습니다. 브라우저 실행기(Playwright)를 연결하면 같은 진입점에서 실제 조작을 수행합니다.',
+        log,
+      });
+    }
     if (p === '/api/bookings' && req.method === 'GET') {
       const from = url.searchParams.get('from'), to = url.searchParams.get('to');
       let list = bookings;
@@ -271,7 +355,8 @@ const server = http.createServer(async (req, res) => {
     // --- Google Calendar 이벤트 가져오기 (실무 제목 포맷) ---
     // POST /api/import/calendar { events: [{ id, title, start, end }] }
     // 제목 포맷: [호실][타입/대실]-[이름]([채널])([도/차]) [시간]
-    // 301~309/501~509로 시작하는 이벤트만 객실 예약으로 가져오고,
+    // 301,302,303,305,306,307,308,309 / 501,502,503,505,506,507,508,509
+    // (304호·504호는 없음)로 시작하는 이벤트만 객실 예약으로 가져오고,
     // 그 외(노르·해밀·개인 일정 등)는 제외한다. 숙박이 겹쳐도 저장하고
     // overbooked로 표시한다 (자동 거부하지 않음).
     if (p === '/api/import/calendar' && req.method === 'POST') {
@@ -281,7 +366,7 @@ const server = http.createServer(async (req, res) => {
       for (const ev of events) {
         const parsed = parseCalendarTitle(ev.title || '');
         if (!parsed) { excluded.push({ event: ev, reason: '예약 제목 형식이 아님 (객실 예약이 아닌 일정)' }); continue; }
-        if (parsed.roomNumber && !parsed.validRoom) { excluded.push({ event: ev, reason: `우리 호실이 아님: ${parsed.roomNumber}호 (301~309, 501~509만 해당)` }); continue; }
+        if (parsed.roomNumber && !parsed.validRoom) { excluded.push({ event: ev, reason: `우리 호실이 아님: ${parsed.roomNumber}호 (301,302,303,305,306,307,308,309 / 501,502,503,505,506,507,508,509만 해당 — 304호·504호 없음)` }); continue; }
         if (ev.id && bookings.some(b => b.calendarEventId === ev.id)) { duplicates.push({ event: ev, reason: '이미 가져온 이벤트' }); continue; }
         const startDate = eventDate(ev.start);
         const endDate = eventDate(ev.end);
@@ -315,12 +400,59 @@ const server = http.createServer(async (req, res) => {
       });
     }
     // --- 설정 (3단 메뉴 '설정' 탭) ---
-    if (p === '/api/settings' && req.method === 'GET') return send(res, 200, settings);
+    // 파트너 계정 비밀번호는 절대 평문으로 반환하지 않는다.
+    // partnerAccounts는 전용 엔드포인트(/api/settings/partners)로만 바꾼다.
+    if (p === '/api/settings' && req.method === 'GET') return send(res, 200, publicSettings());
     if (p === '/api/settings' && req.method === 'PATCH') {
       const body = await readJson(req);
+      delete body.partnerAccounts; // 계정은 /api/settings/partners 전용
+      if (body.browserExecutor) {
+        const loc = body.browserExecutor.location;
+        const allowed = ['oracle', 'motel-pc', 'haemil-server', 'custom'];
+        if (loc && !allowed.includes(loc)) return send(res, 400, { error: `알 수 없는 실행기 위치: ${loc} (${allowed.join(' / ')})` });
+        settings.browserExecutor = { ...settings.browserExecutor, ...body.browserExecutor };
+        delete body.browserExecutor;
+      }
       settings = { ...settings, ...body, externalUrls: { ...settings.externalUrls, ...(body.externalUrls || {}) } };
       persist();
-      return send(res, 200, settings);
+      return send(res, 200, publicSettings());
+    }
+    // --- 파트너 계정 (설정 탭: 채널별 ID/비밀번호 입력·저장) ---
+    // 비밀번호는 서버 로컬 state.json에만 저장되고, 응답·로그에는
+    // passwordSet/masked 형태만 나간다. 값 자체는 어디에도 출력하지 않는다.
+    if (p === '/api/settings/partners' && req.method === 'GET') {
+      const masked = {};
+      for (const [ch, acct] of Object.entries(settings.partnerAccounts || {})) masked[ch] = maskPartnerAccount(acct);
+      return send(res, 200, { partners: masked });
+    }
+    if (p === '/api/settings/partners' && req.method === 'PATCH') {
+      const body = await readJson(req);
+      const channelId = body.channel;
+      if (!['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'].includes(channelId)) {
+        return send(res, 400, { error: `파트너 계정 대상이 아닙니다: ${channelId} (네이버·여기어때·놀·꿀스테이·아고다만 가능)` });
+      }
+      if (typeof body.loginId !== 'string' || !body.loginId.trim()) {
+        return send(res, 400, { error: 'loginId(파트너센터 아이디)가 필요합니다.' });
+      }
+      const prev = (settings.partnerAccounts || {})[channelId] || {};
+      // password가 비어 있으면 기존 비밀번호 유지, 새 값이 오면 교체.
+      const next = {
+        loginId: body.loginId.trim(),
+        password: typeof body.password === 'string' && body.password.length > 0 ? body.password : (prev.password || ''),
+        updatedAt: new Date().toISOString(),
+      };
+      settings.partnerAccounts = { ...(settings.partnerAccounts || {}), [channelId]: next };
+      persist();
+      return send(res, 200, { channel: channelId, account: maskPartnerAccount(next) });
+    }
+    if (p.startsWith('/api/settings/partners/') && req.method === 'DELETE') {
+      const channelId = decodeURIComponent(p.split('/')[4] || '');
+      if (!settings.partnerAccounts || !settings.partnerAccounts[channelId]) {
+        return send(res, 404, { error: `저장된 계정이 없습니다: ${channelId}` });
+      }
+      delete settings.partnerAccounts[channelId];
+      persist();
+      return send(res, 200, { ok: true, channel: channelId, deleted: true });
     }
     // --- 객실관리 (3단 메뉴 '객실관리' 탭): 입실/퇴실/청소 진입점 ---
     if (p === '/api/rooms-control' && req.method === 'GET') {

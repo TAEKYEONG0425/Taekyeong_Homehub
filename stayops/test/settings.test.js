@@ -1,0 +1,177 @@
+// StayOps 설정·채널 개폐·호실판 테스트 — Node 내장만 사용. Run: npm test
+// 16실 체계(304·504 없음), 304/504 거부, 파트너 계정 마스킹,
+// 채널 열기/닫기 dry-run, /api/rooms/grid. 별도 포트/임시 STATE_FILE 사용.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { isOurRoomNumber, parseCalendarTitle } = require('../lib/calendar');
+
+const PORT = 3459;
+const BASE = `http://127.0.0.1:${PORT}`;
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stayops-set-test-'));
+const STATE_FILE = path.join(tmpDir, 'state.json');
+let proc;
+
+async function waitUp() {
+  for (let i = 0; i < 50; i++) {
+    try { const r = await fetch(BASE + '/api/status'); if (r.ok) return; } catch (_) {}
+    await new Promise(r => setTimeout(r, 200));
+  }
+  throw new Error('server did not start');
+}
+function startServer() {
+  proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: String(PORT), STATE_FILE },
+    stdio: 'pipe',
+  });
+  return waitUp();
+}
+async function stopServer() {
+  if (proc) { proc.kill(); await new Promise(r => proc.once('exit', r)); proc = null; }
+}
+async function api(p, opts) {
+  const r = await fetch(BASE + p, opts);
+  const body = await r.json().catch(() => ({}));
+  return { status: r.status, body };
+}
+const json = (o) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
+const patchJson = (o) => ({ method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
+
+before(async () => { await startServer(); });
+after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+test('304호·504호는 우리 호실이 아니다', () => {
+  assert.equal(isOurRoomNumber('304'), false);
+  assert.equal(isOurRoomNumber('504'), false);
+  assert.equal(isOurRoomNumber('303'), true);
+  assert.equal(isOurRoomNumber('305'), true);
+  assert.equal(isOurRoomNumber('503'), true);
+  assert.equal(isOurRoomNumber('505'), true);
+  const p304 = parseCalendarTitle('304디럭스-홍길동(네)도');
+  assert.equal(p304.roomNumber, '304');
+  assert.equal(p304.validRoom, false);
+  const p504 = parseCalendarTitle('504미니-홍길동(네)도');
+  assert.equal(p504.validRoom, false);
+});
+
+test('304/504 예약은 거부된다 (직접 예약·가져오기·배정)', async () => {
+  const st = await api('/api/status');
+  assert.equal(st.body.roomsTotal, 16);
+  const bad = await api('/api/bookings', json({ roomId: 'R304', checkIn: '2026-12-20', checkOut: '2026-12-21' }));
+  assert.equal(bad.status, 400);
+  const bad2 = await api('/api/bookings', json({ roomId: 'R504', checkIn: '2026-12-20', checkOut: '2026-12-21' }));
+  assert.equal(bad2.status, 400);
+  const imp = await api('/api/import/calendar', json({
+    events: [
+      { id: 'ev-304', title: '304디럭스-홍길동(네)도', start: '2026-12-27', end: '2026-12-28' },
+      { id: 'ev-504', title: '504미니-홍길동(네)도', start: '2026-12-27', end: '2026-12-28' },
+      { id: 'ev-305', title: '305디럭스-홍길동(네)도', start: '2026-12-27', end: '2026-12-28' },
+    ],
+  }));
+  assert.equal(imp.body.imported, 1);
+  assert.equal(imp.body.excluded.length, 2);
+  assert.ok(imp.body.excluded.every(e => /우리 호실이 아님/.test(e.reason)));
+  const list = await api('/api/bookings?from=2026-12-27&to=2026-12-28');
+  const some = list.body.find(b => b.calendarEventId === 'ev-305');
+  assert.ok(some, '가져온 305호 예약이 있어야 함');
+  const assign = await api('/api/bookings/' + some.id + '/assign-room', json({ roomId: 'R504' }));
+  assert.equal(assign.status, 400);
+});
+
+test('파트너 계정: 저장·마스킹 — 비밀번호는 응답에 절대 평문으로 안 나간다', async () => {
+  const secret = 'test-password-1234-절대노출금지';
+  const saved = await api('/api/settings/partners', patchJson({ channel: 'yeogi', loginId: 'haemil_yeogi', password: secret }));
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.account.loginId, 'haemil_yeogi');
+  assert.equal(saved.body.account.passwordSet, true);
+  assert.equal(saved.body.account.passwordMasked, '********');
+  assert.ok(!JSON.stringify(saved.body).includes(secret), '응답에 비밀번호 평문이 없어야 함');
+  const get = await api('/api/settings/partners');
+  assert.equal(get.body.partners.yeogi.passwordSet, true);
+  assert.ok(!JSON.stringify(get.body).includes(secret), '목록 조회에도 평문이 없어야 함');
+  const settings = await api('/api/settings');
+  assert.ok(!JSON.stringify(settings.body).includes(secret), '설정 전체 조회에도 평문이 없어야 함');
+  assert.equal(settings.body.partnerAccounts.yeogi.passwordMasked, '********');
+  // PATCH /api/settings 로는 계정을 바꿀 수 없다 (전용 엔드포인트만)
+  const patched = await api('/api/settings', patchJson({ partnerAccounts: { yeogi: { loginId: 'hacked', password: secret } } }));
+  assert.equal(patched.body.partnerAccounts.yeogi.loginId, 'haemil_yeogi');
+  // 잘못된 채널 / 아이디 없음
+  const badCh = await api('/api/settings/partners', patchJson({ channel: 'google', loginId: 'x', password: 'y' }));
+  assert.equal(badCh.status, 400);
+  const noId = await api('/api/settings/partners', patchJson({ channel: 'nol', loginId: ' ', password: 'y' }));
+  assert.equal(noId.status, 400);
+  // 삭제
+  const del = await api('/api/settings/partners/yeogi', { method: 'DELETE' });
+  assert.equal(del.status, 200);
+  const afterDel = await api('/api/settings/partners');
+  assert.equal(afterDel.body.partners.yeogi, undefined);
+});
+
+test('브라우저 실행기 위치 설정', async () => {
+  const bad = await api('/api/settings', patchJson({ browserExecutor: { location: '우주정거장' } }));
+  assert.equal(bad.status, 400);
+  const ok = await api('/api/settings', patchJson({ browserExecutor: { location: 'motel-pc', host: '' } }));
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.browserExecutor.location, 'motel-pc');
+  const spec = await api('/api/sync/spec');
+  const naver = spec.body.channels.find(c => c.channel === 'naver');
+  assert.ok(naver.openClose, '채널 스펙에 열기/닫기 방법이 있어야 함');
+  assert.match(naver.openClose.method, /Playwright/);
+});
+
+test('채널 열기/닫기: 계정 없으면 409, 계정 있으면 dry-run', async () => {
+  // 계정 없는 채널은 409 + 필요한 것 안내
+  const noAcct = await api('/api/channels/naver/open', json({}));
+  assert.equal(noAcct.status, 409);
+  assert.match(noAcct.body.error, /파트너 계정/);
+  assert.equal(noAcct.body.applied, false);
+  const badCh = await api('/api/channels/google/open', json({}));
+  assert.equal(badCh.status, 400);
+  const badCh2 = await api('/api/channels/unknown/close', json({}));
+  assert.equal(badCh2.status, 404);
+  // 계정 저장 후에는 dry-run 응답 (실제 적용 안 함)
+  await api('/api/settings/partners', patchJson({ channel: 'agoda', loginId: 'haemil_agoda', password: 'pw-test-5678' }));
+  const open = await api('/api/channels/agoda/open', json({}));
+  assert.equal(open.status, 200);
+  assert.equal(open.body.dryRun, true);
+  assert.equal(open.body.applied, false);
+  assert.equal(open.body.action, 'open');
+  assert.equal(open.body.loginId, 'haemil_agoda');
+  assert.ok(!JSON.stringify(open.body).includes('pw-test-5678'), '열기 응답에 비밀번호 평문이 없어야 함');
+  const close = await api('/api/channels/agoda/close', json({}));
+  assert.equal(close.status, 200);
+  assert.equal(close.body.action, 'close');
+  assert.equal(close.body.applied, false);
+  // 비밀번호 없이 아이디만 바꾸면 기존 비밀번호 유지
+  await api('/api/settings/partners', patchJson({ channel: 'agoda', loginId: 'haemil_agoda2', password: '' }));
+  const open2 = await api('/api/channels/agoda/open', json({}));
+  assert.equal(open2.status, 200);
+  assert.equal(open2.body.loginId, 'haemil_agoda2');
+});
+
+test('호실판: 층당 8실, 304·504 없음, 상태 포함', async () => {
+  const { status, body } = await api('/api/rooms/grid?date=2026-12-11');
+  assert.equal(status, 200);
+  assert.equal(body.date, '2026-12-11');
+  assert.equal(body.floors.length, 2);
+  assert.deepEqual(body.floors.map(f => f.floor), [3, 5]);
+  for (const f of body.floors) {
+    assert.equal(f.rooms.length, 8);
+    assert.ok(f.rooms.every(r => ['free', 'occupied', 'dayuse', 'overbooked'].includes(r.status)));
+  }
+  assert.deepEqual(body.floors[0].rooms.map(r => r.number), ['301', '302', '303', '305', '306', '307', '308', '309']);
+  assert.deepEqual(body.floors[1].rooms.map(r => r.number), ['501', '502', '503', '505', '506', '507', '508', '509']);
+  assert.ok(!JSON.stringify(body).includes('"304"') && !JSON.stringify(body).includes('"504"'));
+  // 오늘(2026-12-11) 샘플 예약: 302·303호 숙박 있음
+  const r302 = body.floors[0].rooms.find(r => r.number === '302');
+  assert.equal(r302.status, 'occupied');
+  assert.equal(r302.booking.guestName, '홍*동');
+  const r305 = body.floors[0].rooms.find(r => r.number === '305');
+  assert.equal(r305.status, 'free');
+  assert.equal(typeof body.unassignedCount, 'number');
+  assert.ok(Array.isArray(body.unassigned));
+  assert.ok(body.layout.mobile && body.layout.pc);
+});

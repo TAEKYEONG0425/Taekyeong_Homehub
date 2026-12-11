@@ -41,20 +41,20 @@ const json = (o) => ({ method: 'POST', headers: { 'Content-Type': 'application/j
 before(async () => { await startServer(); });
 after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
-test('status: 해밀스테이, 18실, 영속 저장 켜짐', async () => {
+test('status: 해밀스테이, 16실, 영속 저장 켜짐', async () => {
   const { status, body } = await api('/api/status');
   assert.equal(status, 200);
   assert.equal(body.motelName, '해밀스테이');
-  assert.equal(body.roomsTotal, 18);
+  assert.equal(body.roomsTotal, 16);
   assert.equal(body.persisted, true);
   assert.equal(body.stateFile, 'data/state.json');
   assert.equal(body.overbookedCount, 0);
 });
 
-test('rooms: 실제 호실 301~309, 501~509 (18실), 확인된 타입만 지정', async () => {
+test('rooms: 실제 호실 16실 (304·504 없음), 확인된 타입만 지정', async () => {
   const { body } = await api('/api/rooms');
-  assert.equal(body.rooms.length, 18);
-  assert.deepEqual(body.rooms.map(r => r.number), ['301', '302', '303', '304', '305', '306', '307', '308', '309', '501', '502', '503', '504', '505', '506', '507', '508', '509']);
+  assert.equal(body.rooms.length, 16);
+  assert.deepEqual(body.rooms.map(r => r.number), ['301', '302', '303', '305', '306', '307', '308', '309', '501', '502', '503', '505', '506', '507', '508', '509']);
   assert.equal(body.rooms.find(r => r.number === '301').typeId, 'MINI');
   assert.equal(body.rooms.find(r => r.number === '306').typeId, 'DLX');
   assert.equal(body.rooms.find(r => r.number === '509').typeId, 'MINI');
