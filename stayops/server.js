@@ -193,6 +193,8 @@ const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 const D = require('./lib/dates');
 const d = D.parseYmd;
 const fmt = D.fmt;
+// 영업일 기준일 — 자정이 아니라 매일 11:00 KST에 날짜가 넘어간다(public/business-day.js).
+const businessToday = D.businessToday;
 const nights = D.nights;
 function occupiedOn(roomId, dateStr) {
   return bookings.some(b => b.roomId === roomId && b.status === 'confirmed' &&
@@ -215,7 +217,7 @@ function findConflict(roomId, checkIn, checkOut, excludeId) {
 const datesInRange = D.datesInRange;
 // 지난 날짜의 자동 차단 기록은 active로 남기지 않는다(오늘 화면·배지가 과거 날짜에 물들지 않게).
 (function retirePastBlocks() {
-  const today = fmt(new Date());
+  const today = businessToday();
   let changed = false;
   for (const b of channelBlocks) {
     if (b.active && b.date < today) { b.active = false; b.retiredAt = new Date().toISOString(); changed = true; }
@@ -240,7 +242,7 @@ const PARTNER_CHANNELS = ['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'];
 // channelControlLog에도 auto-close/auto-reopen으로 남긴다.
 function refreshAutoBlocks(dates) {
   const changes = [];
-  const todayStr = fmt(new Date());
+  const todayStr = businessToday();
   for (const dateStr of [...new Set(dates)]) {
     if (dateStr < todayStr) continue; // 지난 날짜는 채널을 닫을 필요가 없다
     const count = bookingsOnDate(dateStr).length;
@@ -886,7 +888,7 @@ function simulate(dateStr, typeId) {
     let dayOk = true;
     if (rule.weekendOnly && !isWeekend(dateStr)) dayOk = false;
     if (rule.weekdayOnly && !isWeekday(dateStr)) dayOk = false;
-    if (rule.sameDayOnly && dateStr !== fmt(new Date())) dayOk = false;
+    if (rule.sameDayOnly && dateStr !== businessToday()) dayOk = false;
     if (!ruleDateOk(rule, dateStr)) { log.push(`- 규칙 "${rule.name}" 미적용 (기간 ${rulePeriodLabel(rule)} 밖)`); continue; }
     if (!cond || !dayOk) { log.push(`- 규칙 "${rule.name}" 미적용 (조건 불일치)`); continue; }
     appliedRules.push({ id: rule.id, name: rule.name, period: rulePeriodLabel(rule) });
@@ -947,15 +949,15 @@ const server = http.createServer(async (req, res) => {
   try {
     // --- APIs ---
     if (p === '/api/status') {
-      const today = fmt(new Date());
+      const today = businessToday();
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, memoCount: memos.length });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, memoCount: memos.length });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
-      const date = url.searchParams.get('date') || fmt(new Date());
+      const date = url.searchParams.get('date') || businessToday();
       return send(res, 200, roomGrid(date));
     }
     if (p === '/api/channels') return send(res, 200, CONFIG.channels);
@@ -969,7 +971,7 @@ const server = http.createServer(async (req, res) => {
       hint: '환경변수 STAYOPS_BRIDGE_TOKEN과 x-stayops-bridge 헤더를 확인하세요.',
     });
     if (p === '/api/channels/status' && req.method === 'GET') {
-      const today = url.searchParams.get('date') || fmt(new Date());
+      const today = url.searchParams.get('date') || businessToday();
       return send(res, 200, {
         ok: true,
         today,
@@ -1071,7 +1073,7 @@ const server = http.createServer(async (req, res) => {
     if ((p === '/api/channels/close-today' || p === '/api/channels/open-today' || p === '/api/channels/sync') && req.method === 'POST') {
       const body = await readJson(req);
       const action = p.endsWith('close-today') ? 'close-today' : (p.endsWith('open-today') ? 'open-today' : 'sync');
-      const date = action === 'sync' ? (body.date || fmt(new Date())) : (body.date || fmt(new Date()));
+      const date = action === 'sync' ? (body.date || businessToday()) : (body.date || businessToday());
       const dryRun = body.dryRun === true;
       const confirm = body.confirm === true;
       const targets = channels.resolve(body.channels);
@@ -1105,7 +1107,7 @@ const server = http.createServer(async (req, res) => {
       if (!adapter) return send(res, 404, { ok: false, error: `없는 채널입니다: ${parts[3]}` });
       const body = await readJson(req);
       const action = 'sync';
-      const date = body.date || fmt(new Date());
+      const date = body.date || businessToday();
       const dryRun = body.dryRun === true;
       const approved = body.confirm === true || (action === 'close-today' && Boolean(settings.autoCloseChannels));
       const result = queue.createJobs(state, { channels: [adapter], action, date, dryRun, approved, requestedBy: body.requestedBy || 'ui' });
@@ -1183,7 +1185,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const body = await readJson(req);
-      const date = body.date || fmt(new Date());
+      const date = body.date || businessToday();
       const dryRun = body.dryRun === true;
       const queueAction = action === 'open' ? 'open-today' : 'close-today';
       // 실행 큐에 바로 넣지 않고, 사람의 승인(confirm:true)이나 자동 마감 토글이 있을 때만 브리지로 넘긴다.
@@ -1653,7 +1655,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/pricing/simulate' && req.method === 'POST') {
       const body = await readJson(req);
-      return send(res, 200, simulate(body.date || fmt(new Date()), body.typeId || 'DLX'));
+      return send(res, 200, simulate(body.date || businessToday(), body.typeId || 'DLX'));
     }
     if (p === '/api/competitors' && req.method === 'GET') {
       const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
@@ -1963,7 +1965,7 @@ const server = http.createServer(async (req, res) => {
     }
     // --- 객실관리 (3단 메뉴 '객실관리' 탭): 입실/퇴실/청소 진입점 ---
     if (p === '/api/rooms-control' && req.method === 'GET') {
-      const today = fmt(new Date());
+      const today = businessToday();
       const lastByRoom = {};
       for (const log of roomControlLog) lastByRoom[log.roomId] = log;
       return send(res, 200, CONFIG.rooms.map(r => {
@@ -1983,7 +1985,7 @@ const server = http.createServer(async (req, res) => {
       if (!['checkin', 'checkout', 'clean', 'available'].includes(action)) {
         return send(res, 400, { error: `알 수 없는 동작: ${action} (checkin/checkout/clean/available)` });
       }
-      const today = fmt(new Date());
+      const today = businessToday();
       const todayBooking = bookings.find(b => b.roomId === room.id && b.status !== 'cancelled' && b.checkIn <= today && today < b.checkOut);
       let blockChanges = [];
       if (action === 'checkin' && todayBooking && todayBooking.status === 'confirmed') todayBooking.status = 'checkedin';
