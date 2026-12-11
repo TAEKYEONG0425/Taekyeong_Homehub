@@ -243,6 +243,8 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 /* 드롭 불가한 방: 타입이 안 맞거나 그 기간에 이미 예약이 있음 → 끄는 동안 미리 빨갛게 */
 .room-card.drop-no{border-color:#e57373;background:#fdecec;box-shadow:0 0 0 2px rgba(183,28,28,.22)}
 .room-card.drop-no::after{content:'배정 불가';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#b71c1c}
+/* 투숙 카드는 손님 이름과 겹치므로 빨간 테두리만 (문구는 생략) */
+.room-card.drop-no.occupied::after{content:none}
 /* 이미 손님이 있는 방에 드롭 → 두 방 맞바꾸기 */
 .room-card.drop-swap{border-color:#2f6fdb;background:#eef4ff;box-shadow:0 0 0 3px rgba(47,111,219,.28)}
 .room-card.drop-swap::after{content:'↔ 맞바꾸기';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#2f6fdb}
