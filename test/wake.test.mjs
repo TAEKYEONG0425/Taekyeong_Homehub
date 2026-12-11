@@ -175,7 +175,7 @@ test('상시 호출 — app.js·호출어 모듈·스타일의 캐시 버전이 
   const wake = version(/src="lib\/wake\.mjs\?v=([^"]+)"/);
   const style = version(/href="style\.css\?v=([^"]+)"/);
   assert.equal(new Set([app, wake, style]).size, 1, `버전이 다릅니다: app=${app} wake=${wake} style=${style}`);
-  assert.equal(app, '2026-12-11d');
+  assert.equal(app, '2026-12-11e');
 });
 
 test('상시 호출 — app.js가 먼저 실행돼도 나중에 붙은 모듈을 알아본다(옛 캐시 대비)', () => {
