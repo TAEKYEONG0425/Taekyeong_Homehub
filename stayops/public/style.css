@@ -80,7 +80,20 @@ textarea{width:100%}
   .summary{font-size:13px}
   h2{font-size:18px}
   h3{font-size:16px}
+  .assign-row{flex-direction:column;align-items:stretch}
+  .assign-row button{width:100%}
 }
+/* 미배정 예약 */
+.hint{font-size:13px;color:#555;margin:4px 0 10px}
+.unassigned-list{display:flex;flex-direction:column;gap:10px;margin:10px 0}
+.un-card{background:#fff;border:1px solid #ddd;border-left:5px solid #999;border-radius:8px;padding:10px 12px;cursor:grab}
+.un-card.dragging{opacity:.5}
+.un-card:active{cursor:grabbing}
+.un-title{font-weight:700;font-size:14px}
+.un-meta{font-size:13px;color:#555;margin:4px 0 8px}
+.assign-row{display:flex;gap:8px;align-items:center}
+.assign-row select{flex:1;min-width:0}
+.cell.drop-ok{outline:2px dashed #1a7f4b;outline-offset:-2px;background:#c8e6c9}
 /* 아주 작은 화면 (480px 이하) */
 @media (max-width:480px){
   .cal-row{grid-template-columns:72px repeat(14,56px)}
