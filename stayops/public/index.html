@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212d">
+<link rel="stylesheet" href="style.css?v=20261212e">
 </head>
 <body>
 <header class="app-header">
@@ -128,14 +128,23 @@
           <button id="extraOpenBtn" type="button">+1실 열기</button>
           <span id="closeMsg" class="hint"></span>
         </div>
-        <!-- 호실 연장 칩 바 — 투숙 중인 호실 카드에 끌어다 놓거나(마우스·터치) 칩을 누르고 방을 누른다 -->
+        <!-- 호실 연장 칩 바 — 기본은 '칩을 누르고 → 호실 카드를 누르기'(탭).
+             연장 시간 칩은 마우스/터치로 카드에 끌어다 놓아도 된다.
+             [입실 취소]는 탭 전용(끌기 없음) — 방 카드를 미배정 칸으로 직접 끌어 빼는 길은 그대로 둔다. -->
         <div id="extendBar" class="extend-bar" role="group" aria-label="호실 연장">
-          <span class="extend-title">연장</span>
-          <button type="button" class="ext-chip" data-ext="90" draggable="true">1시간 30분 <b>(12:30)</b></button>
-          <button type="button" class="ext-chip" data-ext="180" draggable="true">3시간 <b>(14:00)</b></button>
-          <button type="button" class="ext-chip" data-ext="300" draggable="true">5시간 <b>(16:00)</b></button>
-          <button type="button" class="ext-chip cancel" data-ext="cancel" draggable="true">연장 취소</button>
-          <button type="button" class="ext-chip vacate" data-ext="vacate" draggable="true">입실 취소</button>
+          <div class="extend-head">
+            <span class="extend-title">연장</span>
+            <span class="extend-sub">칩을 누른 뒤 호실 카드를 누르세요</span>
+          </div>
+          <div class="extend-row extend-row-time">
+            <button type="button" class="ext-chip" data-ext="90" draggable="true"><span class="ext-lbl">1시간 30분</span><b>(12:30)</b></button>
+            <button type="button" class="ext-chip" data-ext="180" draggable="true"><span class="ext-lbl">3시간</span><b>(14:00)</b></button>
+            <button type="button" class="ext-chip" data-ext="300" draggable="true"><span class="ext-lbl">5시간</span><b>(16:00)</b></button>
+          </div>
+          <div class="extend-row extend-row-manage">
+            <button type="button" class="ext-chip cancel" data-ext="cancel" draggable="true"><span class="ext-lbl">연장 취소</span></button>
+            <button type="button" class="ext-chip vacate" data-ext="vacate"><span class="ext-lbl">입실 취소</span></button>
+          </div>
           <span id="extendHint" class="extend-hint"></span>
         </div>
         <div class="un-block" id="unassignedCard">
@@ -360,6 +369,6 @@
 <script src="daily-view.js?v=20261212d"></script>
 <script src="rules-view.js?v=20261212d"></script>
 <script src="touch-dnd.js?v=20261212d"></script>
-<script src="app.js?v=20261212d"></script>
+<script src="app.js?v=20261212e"></script>
 </body>
 </html>
