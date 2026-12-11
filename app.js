@@ -39,6 +39,8 @@ const CONFIG = {
     thinqEnergy: '/api/thinq/energy',
     thinqEvents: '/api/thinq/events',
     routines: '/api/routines',
+    macrodroidConfig: '/api/macrodroid/config',
+    macrodroidTest: '/api/macrodroid/test',
   },
   targets: {
     light: 'light.living_room',
@@ -225,6 +227,8 @@ const state = {
   /** 시간 예약(루틴) — 서버가 들고 있는 예약 목록과 예약할 수 있는 기기 목록. */
   routines: [],
   routineTargets: [],
+  /** 매크로드로이드 웹훅 설정 — 서버가 준 모습(Device ID·토큰은 마스킹만). */
+  macrodroid: null,
   /** 새 예약 폼에서 고른 요일(0=일 … 6=토). 기본은 평일. */
   routineDraftDays: [1, 2, 3, 4, 5],
   /** Home Assistant 연결 여부 — 모르면 true로 두어 "이미 됐다"고 단정하지 않는다. */
@@ -629,6 +633,7 @@ function renderAll() {
   renderAppDevices();
   renderRoutineDevices();
   renderRoutines();
+  renderMacrodroid();
   syncAll();
 }
 
@@ -1370,6 +1375,11 @@ async function handleAction(act, el) {
     case 'photo:delete': return removePhoto(el.dataset.id);
     case 'timetree:save': return saveTimetreeSettings();
     case 'timetree:sync': return syncTimetreeNow();
+    case 'macrodroid:save': return saveMacrodroid();
+    case 'macrodroid:clear': return clearMacrodroid();
+    case 'macrodroid:secret': return rotateMacrodroidSecret();
+    case 'macrodroid:test': return testMacrodroid(el.dataset.key, el);
+    case 'macrodroid:copy': return copyMacroIdentifier(el.dataset.text);
     case 'thinq:power': return thinqPower(el.dataset.id, el.dataset.on === 'true');
     case 'thinq:temp': return thinqTemperature(el.dataset.id, Number(el.dataset.delta));
     case 'thinq:temp-set': return thinqTemperatureSet(el);
@@ -3556,6 +3566,204 @@ async function syncTimetreeNow() {
       button.textContent = '지금 동기화';
     }
   }
+}
+
+/* --------------------------------------------------- 매크로드로이드 연동 */
+
+function macrodroidView() {
+  return state.macrodroid && typeof state.macrodroid === 'object' ? state.macrodroid : null;
+}
+
+/** 서버가 준 연동 상태를 화면에 그린다. Device ID·토큰 원문은 서버가 주지 않으므로 여기에도 없다. */
+function renderMacrodroid() {
+  const view = macrodroidView();
+  const configured = Boolean(view && view.configured);
+  const badge = $('#macrodroid-badge');
+  const status = $('#macrodroid-status');
+  const deviceState = $('#macrodroid-device-state');
+  const secretState = $('#macrodroid-secret-state');
+  const list = $('#macrodroid-macros');
+
+  if (badge) {
+    badge.textContent = configured ? '설정됨' : '미설정';
+    badge.dataset.state = configured ? 'ok' : 'off';
+  }
+  if (status) {
+    if (state.backend === 'demo') status.textContent = '백엔드에 연결되면 폰 매크로로 신호를 보낼 수 있어요.';
+    else if (!view) status.textContent = '연동 상태를 확인하는 중…';
+    else if (!configured) status.textContent = 'Device ID를 넣으면 TV·조명·난방 명령을 폰 매크로로도 실행해요.';
+    else status.textContent = `연결됨 ${view.deviceIdMasked || '••••'} · 켜기·끄기 명령에 함께 신호를 보내요.`;
+  }
+  if (deviceState) {
+    deviceState.textContent = configured
+      ? `저장된 Device ID ${view.deviceIdMasked} · 바꿀 때만 새로 입력해 주세요.`
+      : 'Device ID는 서버(data/macrodroid.json)에만 저장되고, 화면에는 다시 보이지 않아요.';
+  }
+  if (secretState) {
+    const secret = view && view.webhookSecret;
+    secretState.textContent = secret && secret.configured
+      ? `토큰이 저장돼 있어요. (${secret.masked}) 새로 만들면 폰에 넣은 값도 같이 바꿔 주세요.`
+      : '폰에서 홈허브로 알리려면 토큰을 만들어 MacroDroid HTTP 요청의 X-Macrodroid-Secret 헤더에 넣어 주세요.';
+  }
+  if (list) {
+    const macros = view && Array.isArray(view.macros) ? view.macros : [];
+    list.innerHTML = macros.length
+      ? macros.map((macro) => `
+      <li class="macrodroid-macro" data-key="${esc(macro.key)}">
+        <span class="macrodroid-macro-label"><strong>${esc(macro.label)}</strong><small>${esc(macro.action || '')}</small></span>
+        <input class="macrodroid-macro-id" type="text" data-macro="${esc(macro.key)}" value="${esc(macro.identifier)}"
+               maxlength="64" spellcheck="false" autocomplete="off" aria-label="${esc(macro.label)} 매크로 식별자">
+        <span class="macrodroid-macro-actions">
+          <button class="mini-btn" type="button" data-act="macrodroid:test" data-key="${esc(macro.key)}">테스트 쏘기</button>
+          <button class="mini-btn" type="button" data-act="macrodroid:copy" data-text="${esc(macro.identifier)}" aria-label="${esc(macro.label)} 매크로 이름 복사">복사</button>
+        </span>
+      </li>`).join('')
+      : '<li class="macrodroid-empty">서버에 연결되면 기본 매크로 목록이 여기에 보여요.</li>';
+  }
+}
+
+async function loadMacrodroid() {
+  if (state.backend !== 'live') {
+    renderMacrodroid();
+    return false;
+  }
+  try {
+    const res = await request('GET', CONFIG.endpoints.macrodroidConfig);
+    if (res && res.ok && res.data && res.data.ok) {
+      state.macrodroid = res.data;
+      renderMacrodroid();
+      return true;
+    }
+  } catch (_) {
+    /* 서버가 아직 없으면 조용히 둔다. */
+  }
+  renderMacrodroid();
+  return false;
+}
+
+/** 설정 저장·해제·토큰 만들기가 같은 길을 쓴다. 성공하면 서버가 준 모습으로 다시 그린다. */
+async function patchMacrodroid(payload) {
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 매크로드로이드 설정을 저장할 수 있어요.', 'warn');
+    return null;
+  }
+  const button = $('#macrodroid-save');
+  if (button) button.disabled = true;
+  try {
+    const res = await request('POST', CONFIG.endpoints.macrodroidConfig, payload);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok || body.ok === false) {
+      toast(body.message || '매크로드로이드 설정을 저장하지 못했어요.', 'warn');
+      return null;
+    }
+    state.macrodroid = body;
+    renderMacrodroid();
+    return body;
+  } catch (_) {
+    toast('매크로드로이드 설정을 저장하지 못했어요. 연결을 확인해 주세요.', 'warn');
+    return null;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function macrodroidFormPayload() {
+  const payload = {};
+  const input = $('#macrodroid-device-id');
+  const deviceId = String(input && input.value ? input.value : '').trim();
+  if (deviceId) payload.deviceId = deviceId;
+  const macros = {};
+  $$('#macrodroid-macros input[data-macro]').forEach((node) => {
+    macros[node.dataset.macro] = String(node.value || '').trim();
+  });
+  if (Object.keys(macros).length) payload.macros = macros;
+  return payload;
+}
+
+async function saveMacrodroid() {
+  const payload = macrodroidFormPayload();
+  if (!Object.keys(payload).length) {
+    toast('저장할 내용이 없어요. Device ID를 넣어 주세요.', 'warn');
+    return;
+  }
+  const body = await patchMacrodroid(payload);
+  if (!body) return;
+  const input = $('#macrodroid-device-id');
+  if (input && payload.deviceId) input.value = '';
+  if (body.webhookSecretValue) showMacrodroidSecret(body.webhookSecretValue);
+  toast(body.message || '매크로드로이드 설정을 저장했어요');
+}
+
+async function clearMacrodroid() {
+  const body = await patchMacrodroid({ deviceId: '' });
+  if (!body) return;
+  const input = $('#macrodroid-device-id');
+  if (input) input.value = '';
+  toast(body.message || '매크로드로이드 연결을 해제했어요');
+}
+
+/** 역방향 이벤트 토큰 — 새로 만든 값만 이 화면에 한 번 보여 준다. */
+async function rotateMacrodroidSecret() {
+  const body = await patchMacrodroid({ rotateSecret: true });
+  if (!body) return;
+  if (body.webhookSecretValue) showMacrodroidSecret(body.webhookSecretValue);
+  toast('역방향 이벤트 토큰을 만들었어요. 이 값은 지금만 보여요.');
+}
+
+function showMacrodroidSecret(value) {
+  const shown = $('#macrodroid-secret-value');
+  if (!shown) return;
+  shown.value = String(value || '');
+  shown.hidden = false;
+  try {
+    shown.focus();
+    shown.select();
+  } catch (_) {
+    /* 선택까지는 못 해도 값은 보인다. */
+  }
+}
+
+async function testMacrodroid(key, el) {
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 매크로를 테스트할 수 있어요.', 'warn');
+    return;
+  }
+  if (!key) return;
+  if (el) el.disabled = true;
+  try {
+    const res = await request('POST', CONFIG.endpoints.macrodroidTest, { key });
+    const body = (res && res.data) || {};
+    if (body && typeof body.configured === 'boolean') state.macrodroid = body;
+    renderMacrodroid();
+    if (!res || !res.ok || body.ok === false) {
+      toast(body.message || '테스트 신호를 보내지 못했어요.', 'warn');
+      return;
+    }
+    toast(body.message || '테스트 신호를 보냈어요');
+  } catch (_) {
+    toast('테스트 신호를 보내지 못했어요. 연결을 확인해 주세요.', 'warn');
+  } finally {
+    if (el) el.disabled = false;
+  }
+}
+
+/** 매크로 이름을 복사한다 — 폰 MacroDroid 트리거의 식별자 칸에 붙여 넣는다. */
+async function copyMacroIdentifier(text) {
+  const value = String(text || '').trim();
+  if (!value) {
+    toast('복사할 매크로 이름이 없어요.', 'warn');
+    return;
+  }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(value);
+      toast(`${value} 를 복사했어요`);
+      return;
+    }
+  } catch (_) {
+    /* 클립보드가 막혔으면 아래 안내로 내려간다. */
+  }
+  toast(`${value} — 길게 눌러 복사해 주세요`, 'warn');
 }
 
 /* ------------------------------------------------------ LG ThinQ 실기기 */
@@ -6895,6 +7103,7 @@ async function boot() {
   await loadThinq();
   await loadThinqEnergy({ quiet: true });
   await loadRoutines();
+  await loadMacrodroid();
   await loadStandby();
   setStandbyBubble();
 
@@ -7028,6 +7237,13 @@ window.HomeHub = {
   applyRoutines,
   loadRoutines,
   renderRoutines,
+  loadMacrodroid,
+  renderMacrodroid,
+  saveMacrodroid,
+  clearMacrodroid,
+  rotateMacrodroidSecret,
+  testMacrodroid,
+  copyMacroIdentifier,
   renderRoutineDevices,
   renderRoutineActions,
   syncRoutineForm,

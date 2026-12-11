@@ -922,7 +922,98 @@ curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
 매일 7시 30분에 주방 가스밸브 잠가줘 예약
 ```
 
-## 14. 환경변수
+## 14. 매크로드로이드(MacroDroid Pro) 웹훅 — 폰 매크로로 TV·월패드 실행
+
+TV·일반조명·난방은 LG ThinQ 공식 API에 없어서 지금까지는 링콩(폰)이 LG ThinQ 앱 화면을 눌렀다. MacroDroid Pro를 쓰는 폰에서는 같은 일을 **정해진 웹훅 매크로 한 번**으로 끝낼 수 있다. 홈허브 서버가 부르는 주소는 오직 다음 한 가지다.
+
+```
+https://trigger.macrodroid.com/<deviceId>/<identifier>?value=...
+```
+
+- `deviceId`는 영문·숫자·`-`·`_` 6~80자, `identifier`는 영문·숫자·`.`·`-`·`_` 1~64자만 통과시킨다. 만들어진 주소를 한 번 더 검사해 호스트(`trigger.macrodroid.com`)·`https`·경로 두 칸이 아니면 **fetch하지 않는다**(SSRF·임의 URL·사설 IP 차단).
+- 설정은 `data/macrodroid.json`에만 저장한다. `deviceId`·역방향 이벤트 토큰은 응답·화면에 원문으로 나가지 않고 `configured`와 마스킹(`••••••abcd`)만 나간다. **새로 만든 토큰만** 그 응답 한 번에 `webhookSecretValue`로 보여 준다.
+- 발신은 `fetch` GET + `redirect: 'error'`다. 실패해도 명령 자체는 실패시키지 않고 `macrodroid: { fired, ok, status, message }`로만 알려 준다.
+
+### `GET /api/macrodroid/config`
+
+```json
+{
+  "ok": true,
+  "configured": true,
+  "deviceIdMasked": "••••••7d4d",
+  "urlTemplate": "https://trigger.macrodroid.com/<deviceId>/<identifier>",
+  "macros": [
+    { "key": "tv_on", "label": "TV 켜기", "action": "TV 전원 켜기", "identifier": "homehub_tv_on", "enabled": true },
+    { "key": "light_off", "label": "조명 끄기", "action": "거실 조명 끄기", "identifier": "homehub_light_off", "enabled": true }
+  ],
+  "webhookSecret": { "configured": true, "masked": "••••••K9xz" },
+  "eventEndpoint": "/api/macrodroid/event",
+  "eventHeader": "X-Macrodroid-Secret",
+  "updatedAt": "2026-12-11T04:12:31.000Z",
+  "lastTest": { "key": "tv_on", "identifier": "homehub_tv_on", "ok": true, "status": 200, "at": "…" },
+  "lastEvent": { "event": "return_home", "value": "현관", "at": "…" },
+  "recent": []
+}
+```
+
+### `POST /api/macrodroid/config`
+
+넘기지 않은 항목은 그대로 둔다.
+
+| 필드 | 뜻 |
+|---|---|
+| `deviceId` | 저장(형식이 틀리면 `400 invalid_config`). `""`이면 연결 해제 |
+| `macros` | `{ "tv_on": "homehub_tv_on", "light_off": "" }` — 이름을 바꾸거나 `""`로 그 매크로만 끔 |
+| `rotateSecret: true` | 역방향 이벤트 토큰을 새로 만든다(응답에 `webhookSecretValue` 한 번) |
+| `webhookSecret` | 직접 정한 토큰(12자 이상). 응답에 되돌려 주지 않는다 |
+| `clearSecret: true` | 토큰 삭제 |
+
+기본 매크로 이름: `homehub_tv_on` · `homehub_tv_off` · `homehub_youtube` · `homehub_light_on` · `homehub_light_off` · `homehub_heating_on` · `homehub_heating_off` · `homehub_custom`.
+
+### `POST /api/macrodroid/test`
+
+`{ "key": "tv_on" }` 또는 `{ "identifier": "내_매크로", "params": { "value": "테스트" } }`.
+
+| 경우 | 응답 |
+|---|---|
+| Device ID 미설정 | `400 { "ok": false, "code": "not_configured" }` |
+| 모르는 key · 틀린 identifier | `400 { "code": "unknown_macro" \| "invalid_identifier" \| "no_identifier" }` |
+| 웹훅을 쐈음 | `200 { "ok": <웹훅 응답이 2xx인지>, "status": 200, "identifier": "homehub_tv_on", "message": "…" }` |
+
+`key`는 위 8개 중 하나만 받는다.
+
+### `POST /api/macrodroid/event` — 폰 → 홈허브(역방향)
+
+`X-Macrodroid-Secret` 헤더가 저장된 토큰과 같아야 한다(타이밍 안전 비교). 토큰이 없으면 `401 missing_secret`, 틀리면 `401 bad_secret` — 열린 입구를 만들지 않는다.
+
+```json
+{ "event": "return_home", "value": "현관" }
+```
+
+맞으면 `200 { "ok": true, "event": { "event": "return_home", "value": "현관", "at": "…" }, "receivedAt": "…" }`를 돌려주고 태경비서방 기록(`/api/office`)에 한 줄 남긴다.
+
+### 어느 명령이 어느 매크로로 가나
+
+| 기기(`target`) | 동작 | 매크로 `key` |
+|---|---|---|
+| `tv` · `media_player.living_tv` | `turn_on` / `turn_off` | `tv_on` / `tv_off` |
+| `tv` · `media_player.living_tv` | `select_source` + `source: YouTube` | `tv_youtube` |
+| `light.*` (`light.living`, `light.living_room`, …) | `turn_on` / `turn_off` | `light_on` / `light_off` |
+| `heat.*` | `turn_on` / `turn_off` | `heating_on` / `heating_off` |
+
+- `POST /api/command`(직접 제어·음성·시간 예약)과 `scene`(거실·안방·취침·귀가·외출) 모두에서 함께 나간다. 링콩 릴레이·HA·ThinQ 동작은 그대로 유지된다(설정하지 않으면 아무것도 달라지지 않는다).
+- `toggle`은 지금 상태를 모르므로 부르지 않는다 — 두 번 실행되면 반대로 될 수 있다. `vent`·`gas`도 기본 매크로에 없다.
+- 쿼리로 넘기는 변수는 `value`·`text`·`volume`·`brightness`·`source`·`room`·`message`뿐이고(그 밖의 키는 버림), 값은 200자로 자르고 퍼센트 인코딩한다. MacroDroid는 **이미 있는 변수만** 채우므로 폰에 변수를 만들어 두어야 한다.
+
+### 폰(MacroDroid)에서 할 일
+
+1. MacroDroid → **Add Macro** → Triggers의 Connectivity에서 **Webhook (URL)** 을 고르고 식별자(예: `homehub_tv_on`)를 넣는다. 화면에 나오는 주소의 앞부분이 Device ID다.
+2. Actions에 TV를 켜는 동작(예: HTTP 요청·Intent·IR)을 넣는다.
+3. 홈허브 제어판의 **📱 매크로드로이드 연동** 카드에 Device ID를 붙여 넣고 **설정 저장** → 각 줄의 **테스트 쏘기**로 폰이 반응하는지 확인한다.
+4. 폰에서 홈허브로 알림을 보내려면 **역방향 이벤트 토큰 만들기** → `POST https://<홈허브 주소>/api/macrodroid/event` 에 `X-Macrodroid-Secret: <토큰>` 헤더와 `{ "event": "return_home" }` 본문.
+5. 폰을 바꿀 때는 MacroDroid의 **Export Device ID / Import Device ID**로 옮기면 웹훅 주소가 그대로 유지된다(앱을 지웠다 깔면 Device ID가 바뀐다).
+
+## 15. 환경변수
 
 | 이름 | 기본 | 설명 |
 | --- | --- | --- |
@@ -971,8 +1062,10 @@ curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
 | `HOMEHUB_OPENAI_API_KEY` / `OPENAI_API_KEY` | – | OpenAI 키(서버에만). Gemini 키가 없으면 자유 질문을 OpenAI로 |
 | `HOMEHUB_GEMINI_MODEL` / `HOMEHUB_OPENAI_MODEL` | `gemini-3.5-flash-lite` / `gpt-4o-mini` | AI 모델 이름 |
 | `HOMEHUB_AI_TIMEOUT_MS` | `8000` | 자유 질문 한 건의 제한 시간(200~20000ms) |
+| `HOMEHUB_MACRODROID_CONFIG_FILE` | `data/macrodroid.json` | 매크로드로이드 Device ID·매크로 이름·역방향 토큰 저장 위치 |
+| `HOMEHUB_MACRODROID_TIMEOUT_MS` | `6000` | 웹훅 발신 제한 시간(1~20초) |
 
-## 15. 정적 화면 — 거실 무대(`/monchhichi-homehub/`)
+## 16. 정적 화면 — 거실 무대(`/monchhichi-homehub/`)
 
 `monchhichi-homehub/` 폴더는 화면 한 벌(index.html·app.js·style.css·assets/)로, 서버가 같은 출처에서 그대로 내보낸다.
 
@@ -984,13 +1077,13 @@ curl -X DELETE http://127.0.0.1:8787/api/routines/rt_1a2b3c4d5e6f
 
 - 허용 확장자만 내보낸다: `.html .css .js .mjs .json .png .webp .jpg .jpeg .svg .ico .mp3 .wav .woff2`. `README.md` 같은 문서는 404.
 - `..`·`%2e%2e`로 폴더를 벗어나는 주소는 404다(path traversal 차단). 루트 `/`의 정적 허용 목록(`STATIC_NAMES`)과 `assets/` 규칙은 그대로다.
-- 무대는 **별도의 새 API를 두지 않고** 위 1~14의 기존 API만 쓴다: `GET /api/status`(기기·`baby`·`timerAlerts`) · `GET /api/thinq`(`cards[]`의 `kind`, `summary.finished`) · `GET /api/thinq/events`(`kind` 워셔/드라이어 완료) · `POST /api/command`(`{route,target,action,params}`) · `POST /api/voice`(응답 `speech`) · `POST /api/tts`.
+- 무대는 **별도의 새 API를 두지 않고** 위 1~15의 기존 API만 쓴다: `GET /api/status`(기기·`baby`·`timerAlerts`) · `GET /api/thinq`(`cards[]`의 `kind`, `summary.finished`) · `GET /api/thinq/events`(`kind` 워셔/드라이어 완료) · `POST /api/command`(`{route,target,action,params}`) · `POST /api/voice`(응답 `speech`) · `POST /api/tts`.
 - 루트 홈허브 화면 상단 바의 `몬치치` 링크가 이 화면으로 가고, 무대 왼쪽 위 `← 홈허브`가 루트로 돌아온다.
 
-## 16. 테스트
+## 17. 테스트
 
 ```bash
 node --test test/*.test.mjs
 ```
 
-`test/`에는 상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·시간 예약(루틴)·TTS·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API·Edge TTS·AI 대화는 가짜 서버(목업 fetch·가짜 WebSocket 서버)로 검증합니다 — 테스트는 실제 Gemini/OpenAI에 붙지 않습니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
+`test/`에는 상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·시간 예약(루틴)·매크로드로이드 웹훅·TTS·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API·Edge TTS·AI 대화는 가짜 서버(목업 fetch·가짜 WebSocket 서버)로 검증합니다 — 테스트는 실제 Gemini/OpenAI에 붙지 않습니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.

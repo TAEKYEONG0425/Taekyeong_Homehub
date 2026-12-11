@@ -143,6 +143,9 @@ const CONFIG = {
 - `POST /api/thinq/devices/:deviceId/wind` — `{ wind: "LOW" | "MID" | "HIGH" | "AUTO" }` 에어컨 바람 세기(약·중·강·자동)
 - `POST /api/thinq/devices/:deviceId/refrigeration` — `{ location: "냉장실" | "냉동실", temperature }` 냉장고 칸별 목표 온도
 - `POST /api/thinq/devices/:deviceId/control` — 원본 제어 본문(허용 그룹만). `THINQ_TOKEN`은 서버 환경변수에만 둡니다
+- `GET /api/macrodroid/config` · `POST /api/macrodroid/config` — 매크로드로이드(MacroDroid Pro) 웹훅 설정. Device ID·역방향 토큰은 마스킹만 나가고 `data/macrodroid.json`에만 저장합니다
+- `POST /api/macrodroid/test` — `{ key: "tv_on" }` 특정 매크로를 폰으로 한 번 쐈어 보기
+- `POST /api/macrodroid/event` — 폰 → 홈허브 역방향 이벤트. `X-Macrodroid-Secret` 토큰이 맞을 때만 받습니다
 
 응답이 없거나 4xx·5xx면 화면은 **데모 모드**로 내려가 로컬 시뮬레이션으로 계속 동작하고, 상단 배지가 `데모 모드`로 바뀝니다.
 
@@ -166,6 +169,7 @@ lib/voice-parser.mjs       한국어 음성·자연어 파서
 lib/wake.mjs               "금콩아" 호출어 파서(오인식·띄어쓰기) — 화면과 테스트가 같이 씀
 lib/ai-chat.mjs            하이브리드 AI 대화 — 못 알아들은 자유 질문만 Gemini/OpenAI(키는 서버에만)
 lib/relay.mjs              링콩 릴레이 큐 + NORR 방
+lib/macrodroid.mjs         매크로드로이드 웹훅 — Device ID·매크로 이름·역방향 토큰(서버에만), SSRF 방어 발신
 lib/thinq-app.mjs          ThinQ 앱 전용 기기(TV·조명·난방·환기·가스밸브) — 릴레이 명령·지시문·안전
 lib/office.mjs             NORR 방 읽기/쓰기 (없으면 홈허브 활동 기록)
 lib/mascot.mjs             몬치치 대사·상태
@@ -176,6 +180,8 @@ docs/API.md                프론트 계약 + 확장 규격
 ```
 
 ### 이번에 더한 것
+
+- **📱 매크로드로이드(MacroDroid Pro) 연동** — TV·월패드(조명/난방)는 LG ThinQ 공식 API에 없어서 지금까지는 링콩이 폰의 LG ThinQ 앱을 열어 눌렀습니다. 이제 폰에서 MacroDroid Pro를 쓰면, 홈허브가 정해 둔 매크로를 **웹훅 한 번**으로 실행합니다(`https://trigger.macrodroid.com/<deviceId>/<identifier>`). 말로 하거나 버튼·장면·시간 예약으로 TV 켜기/끄기·유튜브·조명·난방을 시키면 링콩 릴레이와 나란히 매크로 신호가 나가고, `toggle`처럼 결과가 달라질 수 있는 동작은 부르지 않습니다. 제어판의 **📱 매크로드로이드 연동** 카드에서 Device ID를 넣고 매크로 이름을 바꾸거나 줄마다 **테스트 쏘기**로 확인하며, 폰에서 홈허브로 알림을 보내는 역방향은 토큰(`X-Macrodroid-Secret`)이 맞을 때만 받습니다. Device ID·토큰은 `data/macrodroid.json`에만 저장되고 화면에는 `••••••abcd`로만 보이며, 발신 주소는 위 형식만 만들어지도록 두 번 검사합니다(임의 URL·사설 IP 차단). 폰을 바꿀 때는 MacroDroid의 Export/Import Device ID로 주소를 그대로 옮길 수 있습니다. (`lib/macrodroid.mjs`, `GET·POST /api/macrodroid/config`, `POST /api/macrodroid/test`, `POST /api/macrodroid/event`)
 
 - **몬치치 거실 무대** — 상단 바의 작은 `몬치치` 버튼으로 `/monchhichi-homehub/`에 들어가면 거실이 화면 전체로 펼쳐지고, 실제 몬치치 사진이 세탁기·건조기·아기 침대·TV·에어컨 사이를 오가며 집안일을 합니다. 세탁기·건조기 운전이 끝나면(`/api/thinq/events`) 빨래를 꺼내고 개는 장면을, 수유 시간이 되면(`/api/status`의 `timerAlerts`) 분유 주는 장면을 저절로 연출하고, 아래 단추로 실제 기기를 조작합니다(TV `thinqapp`, 에어컨·세탁기·건조기 `thinq`). 서버는 `monchhichi-homehub/` 폴더만 허용 확장자로 내보내고(`..` 탈출·README는 404), 루트 화면·타이머·ThinQ·「금콩아」 호출은 그대로입니다.
 
