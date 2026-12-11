@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>몬치치 거실</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="app">
+  <!-- 2D living-room stage: the whole screen is the game -->
+  <section class="stage" id="stage" aria-label="몬치치 거실 무대">
+    <div class="window"><span>☀️</span></div>
+
+    <!-- TV -->
+    <div id="tv" class="appliance tv" data-device="tv">
+      <div class="tv-screen" id="tvScreen">꺼짐</div>
+      <div class="tv-stand"></div>
+    </div>
+
+    <!-- Air conditioner -->
+    <div id="ac" class="appliance ac" data-device="ac">
+      <div class="ac-body">에어컨 <b id="acTemp">24°C</b></div>
+      <div id="wind" class="wind" hidden>〰️ 〰️ 〰️</div>
+    </div>
+
+    <!-- Washer / Dryer -->
+    <div id="washer" class="appliance washer" data-device="washer">
+      <div class="machine-door">🌀</div>
+      <span class="label">세탁기</span>
+    </div>
+    <div id="dryer" class="appliance dryer" data-device="dryer">
+      <div class="machine-door">🔥</div>
+      <span class="label">건조기</span>
+    </div>
+
+    <!-- Baby crib -->
+    <div id="crib" class="appliance crib" data-device="baby">
+      <div class="baby" id="babyMonchhichi" title="베이비 몬치치">🍼</div>
+      <span class="label">베이비 몬치치</span>
+    </div>
+
+    <!-- Props shown during scenes -->
+    <div id="basket" class="prop basket" hidden>🧺 빨래 바구니</div>
+    <div id="folded" class="prop folded" hidden>👕 개어진 빨래</div>
+    <div id="bottle" class="prop bottle" hidden>🍼 분유</div>
+    <div id="remote" class="prop remote" hidden>📱 리모컨</div>
+
+    <!-- Monchhichi himself. The character image comes from the PNG slots
+         in assets/motions/ (washer.png, dryer.png, baby.png, tv.png,
+         ac.png, idle.png). Swap those files for the real Monchhichi PNGs.
+         or fails to load, only a plain neutral shape shows — never a
+         drawn character. -->
+    <div id="monchhichi" class="monchhichi idle" role="img" aria-label="몬치치">
+      <img id="charImg" class="char-img" src="assets/motions/idle.png" alt="몬치치" hidden>
+      <div id="charFallback" class="char-fallback" hidden></div>
+      <div class="speech" id="speech" hidden></div>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+  </section>
+
+  <!-- Bottom dock: scene buttons, appliance controls, voice -->
+  <nav class="dock" aria-label="몬치치에게 시키기">
+    <div class="scene-row">
+      <button type="button" data-scene="washer_done">🧺 세탁기 종료</button>
+      <button type="button" data-scene="dryer_done">👕 건조기 종료</button>
+      <button type="button" data-scene="baby_feed">🍼 아기 밥 먹이기</button>
+      <button type="button" data-scene="tv_ac">📺 TV · 에어컨</button>
+      <button type="button" data-scene="idle" class="ghost">대기</button>
+    </div>
+    <div class="control-row">
+      <button type="button" data-command='{"device":"tv","action":"toggle"}'>TV 켜기 / 끄기</button>
+      <button type="button" data-command='{"device":"ac","action":"toggle"}'>에어컨 켜기 / 끄기</button>
+      <button type="button" data-command='{"device":"washer","action":"start"}'>세탁기 시작</button>
+      <button type="button" data-command='{"device":"dryer","action":"start"}'>건조기 시작</button>
+      <form id="voiceForm">
+        <input id="voiceInput" type="text" placeholder="몬치치에게 말 걸기" aria-label="몬치치에게 말 걸기">
+        <button type="submit">보내기</button>
+      </form>
+    </div>
+    <p id="voiceAnswer" class="voice-answer" aria-live="polite"></p>
+  </nav>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
