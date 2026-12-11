@@ -16,6 +16,8 @@ const html = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
 const app = fs.readFileSync(path.join(PUBLIC, 'app.js'), 'utf8');
 const css = fs.readFileSync(path.join(PUBLIC, 'style.css'), 'utf8');
 const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+// 현금·카드 금액 표시 로직은 room-card.js 한 곳에 있고 화면(app.js)이 그걸 쓴다 — Node에서 그대로 불러 검사한다.
+const RoomCard = require(path.join(PUBLIC, 'room-card.js'));
 
 // style.css 에서 선택자 규칙 하나를 꺼낸다 ('#6B7280' 값 비교용)
 // 같은 이름이 다른 규칙의 뒷부분(.week-card .daily-toggle 등)에 들어 있어도
@@ -86,4 +88,126 @@ test('색상 범례·채널 필터에서 Google Calendar 항목이 빠진다', (
   assert.match(server, /\{ id: 'google', name: 'Google Calendar', color: '#4285F4' \}/);
   // 화면의 한 글자 배지 표에는 남아 있다(구글에서 온 예약 표시용)
   assert.match(app, /google: '구'/);
+});
+
+// ---- 현금·카드 금액 표시 (태경님 2026-12-12) -----------------------------------
+// 현금(cash)·카드(card) 예약은 호실 카드판 손님 이름 옆에 결제 금액을 함께 보여 준다.
+//   예: '차유미 50,000원'. 금액이 0/비어 있으면 표시하지 않고, 이름에 이미 금액이
+//   적혀 있으면(50,000 · 5만원 · 5만 등) 중복 표기하지 않는다.
+//   다른 채널(야놀자·여기어때·아고다·꿀스테이·네이버·직접)은 이름만 그린다.
+test('현금·카드 예약은 이름 옆에 결제 금액을 보여 준다', () => {
+  // 현금 + amount
+  assert.deepEqual(
+    RoomCard.guestNameWithAmount({ channel: 'cash', guestName: '차유미', amount: 50000 }),
+    { name: '차유미', amount: 50000, amountText: '50,000원' },
+  );
+  // 카드 + 금액 필드가 쉼표 문자열이어도 읽는다
+  assert.equal(
+    RoomCard.guestNameWithAmount({ channel: 'card', guestName: '차유미', amount: '50,000원' }).amountText,
+    '50,000원',
+  );
+  // amount → totalPrice → pricePerNight 순서
+  assert.equal(RoomCard.bookingAmount({ channel: 'cash', amount: 50000, totalPrice: 90000, pricePerNight: 45000 }), 50000);
+  assert.equal(RoomCard.bookingAmount({ channel: 'card', totalPrice: 90000, pricePerNight: 45000 }), 90000);
+  assert.equal(RoomCard.bookingAmount({ channel: 'card', totalPrice: 0, pricePerNight: 45000 }), 45000);
+  // 화면: 이름 옆에 .rc-amt 스팬으로 그리고(이름 문자열은 건드리지 않는다), 금액은 room-card.js가 계산한다
+  const cell = app.slice(app.indexOf('function occupiedCellHtml'), app.indexOf('function renderBoard() {'));
+  assert.match(cell, /RoomCard\.guestNameWithAmount\(b, guestDisplay\)/);
+  assert.match(cell, /<div class="rc-line"><span class="rc-name">\$\{name\}<\/span>\$\{label\.amountText \? `<span class="rc-amt">\$\{escHtml\(label\.amountText\)\}<\/span>` : ''\}/);
+  assert.ok(rule('.rc-amt'), '.rc-amt 규칙이 없음');
+});
+
+test('금액이 0이거나 비어 있으면 금액을 그리지 않는다', () => {
+  for (const b of [
+    { channel: 'cash', guestName: '차유미' },
+    { channel: 'cash', guestName: '차유미', amount: 0, totalPrice: 0, pricePerNight: null },
+    { channel: 'card', guestName: '차유미', amount: '', totalPrice: null },
+  ]) {
+    assert.equal(RoomCard.guestNameWithAmount(b).amountText, '', JSON.stringify(b));
+  }
+  // 이름은 그대로 남는다(빈 이름이 아니면)
+  assert.equal(RoomCard.guestNameWithAmount({ channel: 'cash', guestName: '차유미' }).name, '차유미');
+});
+
+test('이름에 이미 금액이 적혀 있으면 중복 표기하지 않는다', () => {
+  // 이름 안의 금액 표기: 쉼표 숫자 · 5만원 · 5만 · ₩50,000 · 12.5만
+  for (const name of ['차유미 50,000', '차유미 50000', '차유미 5만원', '차유미 5만', '차유미 ₩50,000', '차유미 50,000원']) {
+    const out = RoomCard.guestNameWithAmount({ channel: 'cash', guestName: name, amount: 50000 });
+    assert.equal(out.amountText, '', `'${name}' 인데 금액을 또 붙임`);
+    assert.equal(out.name, name);
+  }
+  // 손으로 적은 금액('카드5만')이 가격 필드(객실 기본가 85,000)와 달라도 이름을 믿고 덧붙이지 않는다
+  assert.equal(RoomCard.guestNameWithAmount({ channel: 'card', guestName: '카드5만', pricePerNight: 85000 }).amountText, '');
+  // 대실 시간(15-20) 같은 두 자리 숫자는 금액으로 보지 않는다
+  assert.equal(RoomCard.nameHasAmount('대실 15-20 홍길동'), false);
+  assert.deepEqual(RoomCard.nameAmounts('차유미 5만원'), [50000]);
+});
+
+test('현금·카드가 아닌 채널(야놀자·여기어때·아고다·꿀스테이·네이버·직접)은 금액을 표시하지 않는다', () => {
+  for (const channel of ['nol', 'yeogi', 'agoda', 'kkulstay', 'naver', 'manual', 'google', undefined, null]) {
+    const out = RoomCard.guestNameWithAmount({ channel, guestName: '홍길동', amount: 85000 });
+    assert.equal(out.amountText, '', `채널 ${channel} 에 금액이 붙음`);
+    assert.equal(out.name, '홍길동');
+  }
+  assert.equal(RoomCard.isCashCard({ channel: 'cash' }), true);
+  assert.equal(RoomCard.isCashCard({ channel: 'card' }), true);
+  assert.equal(RoomCard.isCashCard({ channel: 'naver' }), false);
+});
+
+// ---- 연장 바 확대 + 입실 취소 칩 (태경님 2026-12-12) --------------------------
+//  1. 연장 칩이 얇아 손가락으로 잡기 어렵다 → 위·아래 여백·높이를 넉넉하게(최소 38px)
+//  2. '연장 취소' 옆에 '입실 취소' 칩 — 끌어다 놓으면 그 예약의 호실을 비우고
+//     미배정으로 되돌린다(방 초기화 + 연장 정리 + 캘린더 제목에서 호실 번호 제거 + Undo).
+const CalendarLib = require(path.join(ROOT, 'lib', 'calendar.js'));
+
+test('연장 칩은 손가락으로 잡기 넉넉한 높이·여백을 갖는다', () => {
+  const chip = rule('.ext-chip');
+  assert.ok(chip, '.ext-chip 규칙이 없음');
+  const h = /min-height:(\d+)px/.exec(chip);
+  assert.ok(h && Number(h[1]) >= 36, `min-height가 36px 이상이어야 함(현재 ${h ? h[1] : '없음'})`);
+  const pad = /padding:(\d+)px\s+(\d+)px/.exec(chip);
+  assert.ok(pad && Number(pad[1]) >= 6 && Number(pad[2]) >= 10, `위·아래 여백이 6px 이상이어야 함(현재 ${pad ? pad[0] : '없음'})`);
+  const fs2 = /font-size:([\d.]+)px/.exec(chip);
+  assert.ok(fs2 && Number(fs2[1]) >= 12, `칩 글자가 12px 이상이어야 함(현재 ${fs2 ? fs2[1] : '없음'})`);
+  const bar = rule('.extend-bar');
+  assert.match(bar, /padding:9px 10px/, '칩 바 여백도 넓혀야 함');
+  assert.match(bar, /gap:7px/);
+  // 예전 얇은 규격(패딩 2px 6px · 10px 글자)이 남아 있지 않다
+  assert.doesNotMatch(chip, /padding:2px 6px/);
+});
+
+test('연장 바에 빨간 [입실 취소] 칩이 연장 취소 바로 옆에 있다', () => {
+  assert.match(html, /class="ext-chip cancel" data-ext="cancel" draggable="true">연장 취소<\/button>\s*<button type="button" class="ext-chip vacate" data-ext="vacate" draggable="true">입실 취소<\/button>/);
+  assert.match(rule('.ext-chip.vacate'), /background:#F3B8B8/);
+  assert.match(rule('.ext-chip.vacate'), /color:#5C1010/);
+  assert.match(rule('.ext-chip.vacate.selected'), /background:#E48484/);
+  // 보드에서 입실 취소 칩을 끌고 올 때/칩을 먼저 눌렀을 때 빨간 표시
+  assert.match(css, /#roomBoard \.room-card\.drop-vacate\{/);
+  assert.match(css, /#roomBoard\.vacate-mode \.room-card\.occupied::after\{content:'입실 취소'/);
+});
+
+test('입실 취소는 호실을 비우고 미배정으로 되돌린다 (서버·화면 배선)', () => {
+  // 화면: 칩을 놓거나 누르면 서버 unassign-room을 부른다
+  assert.match(app, /async function unassignBooking\(bookingId\)/);
+  assert.match(app, /'\/api\/bookings\/' \+ bookingId \+ '\/unassign-room'/);
+  // 2단 카드의 특정 예약(칸)에 놓으면 그 예약이 대상, 방 묶음에 놓으면 숙박(없으면 대실)
+  assert.match(app, /function extTargetOn\(el, roomId\)/);
+  assert.match(app, /if \(dragPayload\.kind === 'ext' && String\(dragPayload\.id\) === 'vacate'\) return extTargetOn\(el, roomId\) \? 'ext' : 'no';/);
+  assert.match(app, /if \(id === 'vacate'\) \{\s*const target = extTargetOn\(el, roomId\);/);
+  // 연장 칩을 먼저 누른 뒤 방을 누르는 방식에서도 대실 칸에 입실 취소를 놓을 수 있다
+  assert.match(app, /if \(cell\.classList\.contains\('dayuse'\) && selectedExtend !== 'vacate'\) return;/);
+  assert.match(app, /board\.classList\.toggle\('vacate-mode', selectedExtend === 'vacate'\)/);
+  // 서버: roomId를 비우고 assignment='unassigned', 연장 정리, 캘린더 제목에서 호실 번호 제거
+  const route = server.slice(server.indexOf("endsWith('/unassign-room')"), server.indexOf("endsWith('/unassign-room')") + 4200);
+  assert.match(route, /b\.roomId = null/);
+  assert.match(route, /b\.assignment = 'unassigned'/);
+  assert.match(route, /b\.extension = null/);
+  assert.match(route, /removeRoomNumber\(rawTitle\)/);
+  assert.match(route, /enqueueCalendarWrite\(b, oldTitle, newTitle, 'unassign-room'\)/);
+  assert.match(route, /pushUndoEntry\('unassign-room'/);
+  // 제목에서 앞 호실 번호만 뗀다(뒷부분은 그대로)
+  assert.equal(CalendarLib.removeRoomNumber('306디럭스-황선민(때)도'), '디럭스-황선민(때)도');
+  assert.equal(CalendarLib.removeRoomNumber('305미니-차유미(때)차 3257. 미리주차'), '미니-차유미(때)차 3257. 미리주차');
+  assert.equal(CalendarLib.removeRoomNumber('디럭스-김(현)도'), '디럭스-김(현)도');
+  assert.equal(CalendarLib.removeRoomNumber('307대실-전혜수(현)도 15-20'), '대실-전혜수(현)도 15-20');
 });

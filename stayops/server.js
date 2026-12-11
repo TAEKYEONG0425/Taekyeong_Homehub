@@ -11,7 +11,7 @@ const path = require('path');
 const { loadState, saveState } = require('./lib/store');
 const { parseIcs, SAMPLE_ICS } = require('./lib/ics');
 const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
-const { parseCalendarTitle, buildCalendarTitle, titleForRoom, isOurRoomNumber } = require('./lib/calendar');
+const { parseCalendarTitle, buildCalendarTitle, titleForRoom, isOurRoomNumber, removeRoomNumber } = require('./lib/calendar');
 const boardMeta = require('./public/board-meta');
 const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boardMeta;
 const calsync = require('./lib/calsync');
@@ -1369,6 +1369,94 @@ const server = http.createServer(async (req, res) => {
         note: movedStays.length
           ? `연박 배정: ${movedStays.map(m => `${m.guestName} ${roomById(m.from)?.number || m.from}→${roomById(m.to)?.number || m.to}`).join(', ')}`
           : null,
+      });
+    }
+    // 입실 취소 — 그 예약의 호실을 비우고 미배정으로 되돌린다(방 초기화).
+    //   POST /api/bookings/:id/unassign-room
+    //   - roomId → null, assignment → 'unassigned' (미배정 목록에 다시 나타난다)
+    //   - 걸려 있던 호실 연장(노란 일정)도 함께 정리한다
+    //   - 캘린더 제목에서 앞 호실 번호를 뗀다: "306디럭스-황선민(때)도" → "디럭스-황선민(때)도"
+    //     → 1분 지연 큐로 구글 캘린더에도 반영(그 사이 실행취소하면 보내지 않는다)
+    //   - 실행취소(POST /api/bookings/undo)로 호실·제목·연장이 그대로 돌아온다
+    if (p.startsWith('/api/bookings/') && p.endsWith('/unassign-room') && req.method === 'POST') {
+      const id = p.split('/')[3];
+      const b = bookings.find(x => x.id === id);
+      if (!b) return send(res, 404, { error: '예약이 없습니다.' });
+      if (b.status !== 'confirmed') return send(res, 409, { error: '취소된 예약은 입실 취소할 수 없습니다.', code: 'not_confirmed' });
+      if (!b.roomId) return send(res, 409, { error: '이미 미배정인 예약입니다.', code: 'already_unassigned' });
+      const room = roomById(b.roomId);
+      const roomLabel = room ? room.number + '호' : String(b.roomId).replace(/^R/, '') + '호';
+      const oldTitle = b.calendarTitle || null;
+      const before = newUndoCollector();
+      before.snap(b);
+      // 걸려 있던 연장 — 노란 일정 제목·날짜를 먼저 적어 둔다(호실을 비우기 전에).
+      const prevExt = b.extension ? { ...b.extension } : null;
+      const prevExtTitle = prevExt ? (prevExt.calendarTitle || extensionCalendarTitle(b, room, prevExt)) : null;
+      const prevExtDate = prevExt ? extensionDateFor(b, prevExt) : null;
+      // 아직 구글에 안 나간 연장 쓰기는 이번 결정으로 대체한다.
+      for (const w of calendarWrites) {
+        if (w.kind === 'extension' && w.bookingId === b.id && (w.status === 'delayed' || w.status === 'pending')) {
+          w.status = 'cancelled';
+          w.cancelledAt = new Date().toISOString();
+          w.resultNote = 'superseded(입실 취소)';
+        }
+      }
+      // 아직 안 나간 배정·이동 쓰기도 같은 이유로 대체한다(입실 취소 제목이 최종 상태).
+      for (const w of calendarWrites) {
+        if (w.kind !== 'extension' && w.bookingId === b.id && (w.status === 'delayed' || w.status === 'pending')) {
+          w.status = 'cancelled';
+          w.cancelledAt = new Date().toISOString();
+          w.resultNote = 'superseded(입실 취소)';
+        }
+      }
+      // 미배정 제목: 원본 제목의 앞 호실 번호만 뗀다(뒷부분 원본 보존).
+      const rawTitle = String(oldTitle || '');
+      const newTitle = (rawTitle && (parseCalendarTitle(rawTitle) || /^(30[1-9]|50[1-9])\s*/.test(rawTitle)))
+        ? removeRoomNumber(rawTitle)
+        : buildCalendarTitle({ roomNumber: null, typeId: b.typeId, kind: b.kind, guestName: b.guestName, channel: b.channel, transport: b.transport, timeRange: b.timeRange });
+      b.roomId = null;
+      b.assignment = 'unassigned';
+      b.extension = null;
+      b.calendarTitle = newTitle;
+      // 연장 노란 일정 지우기(있었을 때만)
+      const extWrite = prevExt
+        ? enqueueExtensionWrite(b, {
+          action: 'delete',
+          eventId: prevExt.calendarEventId || null,
+          date: prevExtDate,
+          oldSummary: prevExtTitle,
+          prev: { summary: prevExtTitle, date: prevExtDate, eventId: prevExt.calendarEventId || null },
+          reason: 'unassign-room',
+        })
+        : null;
+      const write = enqueueCalendarWrite(b, oldTitle, newTitle, 'unassign-room');
+      const summary = `${roomLabel} ${b.guestName} 입실 취소 → 미배정${prevExt ? ' (연장 정리)' : ''}`;
+      pushUndoEntry('unassign-room', summary, before.list, [write, extWrite].map(w => w && w.id));
+      persist();
+      const delaySec = Math.round(CAL_DELAY_MS / 1000);
+      return send(res, 200, {
+        ok: true,
+        booking: { ...b },
+        fromRoomId: room ? room.id : null,
+        calendarTitle: newTitle,
+        extensionRemoved: Boolean(prevExt),
+        extensionCalendar: extWrite
+          ? { action: 'delete', writeId: extWrite.id, title: prevExtTitle, date: prevExtDate, scheduledAt: extWrite.scheduledAt, delaySec }
+          : null,
+        calendarUpdate: {
+          status: !write ? 'none' : (!write.eventId ? 'local' : 'delayed'),
+          writeId: write ? write.id : null,
+          eventId: b.calendarEventId || null,
+          oldTitle, newTitle,
+          scheduledAt: write ? write.scheduledAt : null,
+          delaySec: write ? delaySec : 0,
+          note: !write
+            ? '캘린더 제목이 그대로라 바뀌지 않았습니다.'
+            : !write.eventId
+              ? `${delaySec}초 뒤 로컬 제목만 마무리합니다(캘린더 이벤트 연결 없음).`
+              : `${delaySec}초 뒤 구글 캘린더에서 호실 번호를 뗍니다. 그 전에 실행취소를 누르면 반영하지 않습니다.`,
+        },
+        undo: { count: undoHistory.length, summary },
       });
     }
     // 두 예약의 호실을 맞바꾸기(방 이동 대신 서로 교환).

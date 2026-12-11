@@ -133,6 +133,15 @@ function replaceRoomNumber(rawTitle, roomNumber) {
   return num + t;
 }
 
+// 제목 앞의 호실 번호만 뗀다 — '306디럭스-황선민(때)도' → '디럭스-황선민(때)도'
+//   입실 취소로 미배정으로 되돌릴 때 쓴다(나머지 글자는 한 자도 바꾸지 않는다).
+//   호실 번호가 없으면 그대로 둔다.
+function removeRoomNumber(rawTitle) {
+  const t = String(rawTitle == null ? '' : rawTitle);
+  const m = t.match(/^(30[1-9]|50[1-9])\s*/);
+  return m ? t.slice(m[0].length) : t;
+}
+
 // 예약의 원본 제목(calendarTitle/rawTitle)에서 호실만 바꾼 제목을 만든다.
 // 원본이 우리 예약 제목 형식이 아니면(수기·이상 제목) 기존처럼 필드로 새로 만든다.
 function titleForRoom(booking, roomNumber) {
@@ -163,6 +172,6 @@ function buildCalendarTitle(b) {
 module.exports = {
   CHANNEL_BY_CODE, CODE_BY_CHANNEL, TRANSPORT_BY_CHAR, CHAR_BY_TRANSPORT,
   isOurRoomNumber, parseCalendarTitle, buildCalendarTitle, VALID_ROOM_NUMBERS,
-  replaceRoomNumber, titleForRoom, LEADING_ROOM_RE,
+  replaceRoomNumber, titleForRoom, LEADING_ROOM_RE, removeRoomNumber,
   EXTENSION_TITLE_RE, isExtensionTitle,
 };

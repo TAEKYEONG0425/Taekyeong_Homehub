@@ -58,6 +58,63 @@
     return false;
   }
 
+  // ---- 현금·카드 결제 금액 (태경님 2026-12-12) ----------------------------------
+  //   "현금·카드로 받은 예약은 호실 카드판 손님 이름 옆에 결제 금액도 보여 줘.
+  //    이름에 이미 금액을 적어 뒀으면(예: '카드5만') 또 붙이지 마."
+  //   - 대상 채널: cash(현금) · card(카드)만. 야놀자·여기어때·아고다 등은 이름만.
+  //   - 금액: 예약의 amount → totalPrice(예약 전체 결제액) → pricePerNight(1박 요금) 순서로
+  //     처음 나오는 0보다 큰 값. 0이거나 비어 있으면 표시하지 않는다.
+  //   - 이름에 금액이 이미 적혀 있으면(쉼표 숫자·5만/5만원·12.5만 등) 그 이름을 그대로 쓰고
+  //     금액을 덧붙이지 않는다. 캘린더에서 온 예약의 가격 필드는 객실 기본가(계산값)라
+  //     손으로 적은 이름 속 금액이 더 정확하기 때문이다.
+  const CASH_CHANNELS = { cash: true, card: true };
+  function isCashCard(b) { return !!b && CASH_CHANNELS[b.channel] === true; }
+  // 숫자·'50,000원'·'50000'·'5만' 같은 값을 원 단위 정수로
+  const UNIT_WON = { '만': 10000, '천': 1000, '백': 100 };
+  function toWon(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v) : 0;
+    const s = String(v == null ? '' : v);
+    const u = /(\d+(?:\.\d+)?)\s*(만|천|백)\s*원?/.exec(s);
+    if (u) return Math.round(Number(u[1]) * UNIT_WON[u[2]]);
+    const digits = s.replace(/[^0-9]/g, '');
+    return digits ? Number(digits) : 0;
+  }
+  function commaWon(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function amountText(n) { const v = toWon(n); return v > 0 ? commaWon(v) + '원' : ''; }
+  // 예약에서 보여 줄 결제 금액(원). 없으면 0.
+  function bookingAmount(b) {
+    if (!b) return 0;
+    for (const k of ['amount', 'totalPrice', 'pricePerNight']) {
+      const n = toWon(b[k]);
+      if (n > 0) return n;
+    }
+    return 0;
+  }
+  // 이름 안에 적힌 금액 후보들 — '50,000' · '50000' · '5만' · '5만원' · '12.5만'
+  function nameAmounts(name) {
+    const s = String(name == null ? '' : name);
+    const out = [];
+    let m;
+    const unitRe = /(\d+(?:\.\d+)?)\s*(만|천|백)\s*원?/g;
+    while ((m = unitRe.exec(s))) out.push(Math.round(Number(m[1]) * UNIT_WON[m[2]]));
+    // 2자리 숫자(대실 시간 15-20 등)는 금액으로 보지 않는다 — 3자리 이상만.
+    const numRe = /\d{1,3}(?:,\d{3})+|\d{3,}/g;
+    while ((m = numRe.exec(s))) out.push(Number(m[0].replace(/,/g, '')));
+    return out;
+  }
+  // 이름 문자열에 이미 금액이 들어 있나
+  function nameHasAmount(name) { return nameAmounts(name).length > 0; }
+
+  // 카드에 그릴 손님 이름 + 결제 금액 — { name, amount, amountText }
+  //   amountText 가 비어 있으면 금액을 그리지 않는다(현금·카드 아님 / 금액 없음 / 이름에 이미 금액).
+  function guestNameWithAmount(b, formatName) {
+    const name = displayName(b, formatName);
+    const amount = isCashCard(b) ? bookingAmount(b) : 0;
+    if (!amount) return { name, amount: 0, amountText: '' };
+    if (nameHasAmount(name)) return { name, amount, amountText: '' };
+    return { name, amount, amountText: amountText(amount) };
+  }
+
   // 대실 줄: '대실 15-20 홍길동'
   function dayuseLine(b, formatName) {
     const time = (B && B.dayHoursText) ? B.dayHoursText(b) : '';
@@ -140,5 +197,11 @@
     staysOverlap,
     dayuseLine,
     isDayuse,
+    isCashCard,
+    bookingAmount,
+    amountText,
+    nameAmounts,
+    nameHasAmount,
+    guestNameWithAmount,
   };
 });
