@@ -391,11 +391,13 @@ body.dragging-active{user-select:none}
 .un-head b,.un-head .un-day{white-space:nowrap}
 .un-head .hint{flex:1 1 100%;text-align:right;margin-top:1px}
 .un-head b{font-size:12px;font-weight:800;display:inline-flex;align-items:center;gap:5px}
-.unassigned-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:7px;max-width:100%}
+.unassigned-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:6px;max-width:100%}
+/* 컴팩트 카드 — 이름 · 채널 풀네임 배지 · 타입/날짜만. 카드 안 드롭다운·[배정] 버튼은 없다. */
 .un-card{
   background:linear-gradient(180deg,#fff,#fbfaf7);border:1px solid var(--line);
-  border-left:3px solid var(--ch,#999);border-radius:13px;padding:9px 10px;
+  border-left:3px solid var(--ch,#999);border-radius:11px;padding:6px 8px;
   cursor:grab;box-shadow:var(--shadow-sm);min-width:0;
+  display:flex;flex-direction:column;gap:2px;
   /* 세로로 읽는 그리드 — 손짓은 페이지 스크롤에 양보하고, 길게 누르면 드래그(app.js) */
   touch-action:pan-y;
 }
@@ -404,21 +406,25 @@ body.dragging-active{user-select:none}
 .un-card:active{cursor:grabbing}
 .un-card.dragging{opacity:.5}
 .un-card.selected{background:#fffaef;border-color:#e8cf9a;box-shadow:0 0 0 2px rgba(201,162,74,.35)}
-.un-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.un-name{font-size:13px;font-weight:800;color:var(--ink);overflow:hidden;overflow-wrap:anywhere;
+.un-top{display:flex;align-items:center;gap:4px;min-width:0}
+.un-name{flex:1 1 auto;min-width:0;font-size:11.5px;font-weight:800;color:var(--ink);line-height:1.2;
+  overflow:hidden;overflow-wrap:anywhere;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.un-ch{display:inline-flex;align-items:center;justify-content:center;flex:none;width:19px;height:19px;border-radius:7px;color:#fff;font-size:9.5px;font-weight:900}
-.un-meta{font-size:10.5px;color:var(--ink-2);margin-top:3px;font-weight:600}
-.un-meta2{font-size:10px;color:var(--muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.assign-row{display:flex;gap:5px;margin-top:8px}
-.assign-row select{
-  flex:1;min-width:0;padding:5px 6px;font-size:11px;font-weight:600;color:var(--ink);
-  border:1px solid var(--line-strong);border-radius:9px;background:#fff;
-}
-.assign-row button{background:var(--navy);color:#fff;border:0;border-radius:9px;padding:5px 10px;font-size:11px;font-weight:800;cursor:pointer}
-.assign-row button:disabled{background:#c9c5bc;cursor:not-allowed}
-.assign-row button.btn-auto{background:#2f6fdb}
-.assign-row button.btn-auto:hover{filter:brightness(1.08)}
+/* 채널 풀네임 배지 — 호실 카드(.rc-ch)와 같은 로고색 */
+.un-ch{flex:none;font-size:8.5px;font-weight:900;line-height:1.45;padding:0 4px;border-radius:5px;color:#fff;
+  white-space:nowrap;letter-spacing:-.02em;box-shadow:inset 0 1px 0 rgba(255,255,255,.28)}
+.un-ch.ch-nol{background:#FF3478}
+.un-ch.ch-yeogi{background:#FF3B5C}
+.un-ch.ch-agoda{background:#6C2FF2}
+.un-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
+.un-ch.ch-naver{background:#03C75A}
+.un-ch.ch-direct{background:#607D8B}
+.un-ch.ch-google{background:#4285F4}
+.un-meta{font-size:10px;color:var(--ink-2);font-weight:700;line-height:1.35;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 연박 + 빈 방 없음일 때만 뜨는 작은 자동 배정 버튼 */
+.un-auto{flex:none;border:0;border-radius:6px;background:#2f6fdb;color:#fff;font-size:10px;
+  line-height:1.5;padding:0 4px;cursor:pointer}
 
 /* ---------- 채널 실행 작업 ---------- */
 .jobs-card{padding:0;overflow:hidden}
@@ -628,14 +634,11 @@ h4{font-size:12px;font-weight:800}
   #addOpenBtn .btn-label{display:none}
   .fab{display:none}
   .board-hint{display:none}
-  .assign-row{display:none}
-  /* 미배정: 가로 스크롤 1장 → 작고 촘촘한 2~3열 세로 그리드(한눈에 전부) */
-  .un-card{padding:6px 8px;align-self:stretch;border-radius:11px}
-  .un-name{font-size:12px}
-  .un-ch{width:16px;height:16px;border-radius:5px;font-size:8.5px}
-  .un-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;font-size:9.5px}
-  .un-meta2{font-size:9px}
-  .un-top{gap:4px}
+  /* 미배정: 작고 촘촘한 2~3열 세로 그리드(한눈에 전부) */
+  .un-card{padding:5px 7px;align-self:stretch;border-radius:10px}
+  .un-name{font-size:11px}
+  .un-ch{font-size:8px;padding:0 3.5px}
+  .un-meta{font-size:9.5px}
   .un-head{margin-bottom:5px}
   .un-head .hint{display:none}
   .un-day{font-size:9.5px}
@@ -655,7 +658,7 @@ h4{font-size:12px;font-weight:800}
   .btn-gold{margin-left:0;padding:7px 11px;font-size:11.5px}
   .toolbar .btn-gold{margin-left:auto}
   .unassigned-list{
-    display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));
     gap:6px;margin:0;padding:0;
   }
   .summary-line{font-size:10px}
@@ -687,15 +690,17 @@ body.large-text-mode{font-size:17px}
 body.large-text-mode .card-head h2{font-size:19px}
 body.large-text-mode .card-head .sub{font-size:14px}
 body.large-text-mode .hint{font-size:14px;line-height:1.55}
-body.large-text-mode .board{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
-body.large-text-mode .room-card{min-height:76px;padding:9px 10px;border-radius:15px;gap:4px}
-body.large-text-mode .rc-no{font-size:19px}
-body.large-text-mode .rc-type{font-size:12.5px;padding:1px 6px;border-radius:7px;line-height:1.5}
-body.large-text-mode .rc-ch{font-size:11px;padding:2px 7px;border-radius:7px}
-body.large-text-mode .rc-name{font-size:15px;line-height:1.22;-webkit-line-clamp:3}
-body.large-text-mode .rc-time{font-size:12.5px;padding:1px 6px;border-radius:7px}
-body.large-text-mode .rc-empty{font-size:14px}
-body.large-text-mode .rc-tag{font-size:12px;padding:1px 6px}
+/* 큰글씨 모드에서는 호실 카드판의 열 수는 그대로 4열 — 글자·카드 높이·여백만 키운다.
+   480px 이하(폴드 접힘)만 2열로 내려 읽기 편하게 한다. */
+body.large-text-mode .board{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+body.large-text-mode .room-card{min-height:86px;padding:10px 11px;border-radius:15px;gap:5px}
+body.large-text-mode .rc-no{font-size:21px}
+body.large-text-mode .rc-type{font-size:13px;padding:1px 7px;border-radius:7px;line-height:1.5}
+body.large-text-mode .rc-ch{font-size:11.5px;padding:2px 8px;border-radius:7px}
+body.large-text-mode .rc-name{font-size:16px;line-height:1.24;-webkit-line-clamp:2}
+body.large-text-mode .rc-time{font-size:13px;padding:1px 7px;border-radius:7px}
+body.large-text-mode .rc-empty{font-size:15px}
+body.large-text-mode .rc-tag{font-size:13px;padding:1px 7px}
 body.large-text-mode .floor-head{font-size:14px;margin-bottom:6px}
 body.large-text-mode .floor-head b{font-size:17px}
 body.large-text-mode .type-remain .chip{font-size:14px;padding:4px 11px}
@@ -710,12 +715,12 @@ body.large-text-mode .wc-name{font-size:11px}
 body.large-text-mode .wchip{min-height:24px;font-size:11.5px}
 body.large-text-mode .wc-ch{width:16px;height:16px;font-size:10px}
 body.large-text-mode .wc-room{font-size:12px}
-body.large-text-mode .un-card{padding:12px 13px}
-body.large-text-mode .un-name{font-size:17px}
-body.large-text-mode .un-meta2{font-size:13px;white-space:normal}
-body.large-text-mode .un-meta{font-size:13px}
-body.large-text-mode .unassigned-list{grid-template-columns:1fr}
-body.large-text-mode .un-ch{width:26px;height:26px;border-radius:8px;font-size:12px}
+body.large-text-mode .un-card{padding:9px 10px;border-radius:13px;gap:4px}
+body.large-text-mode .un-name{font-size:15px;line-height:1.24}
+body.large-text-mode .un-meta{font-size:12.5px}
+body.large-text-mode .unassigned-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+body.large-text-mode .un-ch{font-size:11px;padding:0 6px;border-radius:6px}
+body.large-text-mode .un-auto{font-size:12px;padding:0 6px}
 body.large-text-mode .lt-btn,body.large-text-mode .undo-btn{font-size:14px;padding:6px 13px}
 body.large-text-mode .undo-btn b{min-width:19px;height:19px;font-size:12px}
 body.large-text-mode .cal-pending{font-size:13px;padding:3px 10px}
@@ -727,14 +732,17 @@ body.large-text-mode .maintab,body.large-text-mode .tab{font-size:15px}
 body.large-text-mode .summary-line{font-size:13px}
 body.large-text-mode table{font-size:14px}
 body.large-text-mode .modal-box{font-size:16px}
-@media (max-width:640px){
+@media (max-width:480px){
+  /* 폴드 접힘(390px)·좁은 폰에서만 큰글씨 모드도 2열 */
+  body.large-text-mode .board{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
   body.large-text-mode .card-head h2{font-size:17px}
-  body.large-text-mode .room-card{min-height:72px;padding:8px 9px}
-  body.large-text-mode .rc-no{font-size:17px}
-  body.large-text-mode .rc-type{font-size:11.5px;padding:1px 5px}
-  body.large-text-mode .rc-ch{font-size:10px;padding:1px 5px}
-  body.large-text-mode .rc-name{font-size:14px}
-  body.large-text-mode .rc-time{font-size:11px}
+  body.large-text-mode .room-card{min-height:80px;padding:9px 10px}
+  body.large-text-mode .rc-no{font-size:19px}
+  body.large-text-mode .rc-type{font-size:12px;padding:1px 6px}
+  body.large-text-mode .rc-ch{font-size:10.5px;padding:2px 6px}
+  body.large-text-mode .rc-name{font-size:15px}
+  body.large-text-mode .rc-time{font-size:12px}
+  body.large-text-mode .unassigned-list{grid-template-columns:1fr}
   body.large-text-mode .cal-monthbar{font-size:18px}
   body.large-text-mode .cal-monthbar.multi{font-size:15px}
 }
