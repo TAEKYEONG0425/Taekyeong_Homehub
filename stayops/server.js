@@ -117,7 +117,13 @@ if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId
 if (!state.bridge.channels) state.bridge.channels = {};
 function persist() {
   state.bookings = bookings; state.pricingRules = pricingRules;
-  state.competitors = competitors; state.nextBooking = nextBooking;
+  state.competitors = competitors;
+  // 예약 번호 카운터는 둘 중 큰 값을 쓴다.
+  // lib/calsync.js reconcile 이 새 예약을 만들며 state.nextBooking 을 올리는데,
+  // 예전엔 여기서 모듈 변수 값으로 덮어써 번호가 되돌아가고 서로 다른 예약이
+  // 같은 B0013 같은 번호를 갖는 사고가 있었다(2026-12-12 실제 발생).
+  state.nextBooking = Math.max(Number(nextBooking) || 1, Number(state.nextBooking) || 1);
+  nextBooking = state.nextBooking;
   state.settings = settings; state.roomControlLog = roomControlLog;
   state.channelControlLog = channelControlLog;
   state.channelBlocks = channelBlocks;

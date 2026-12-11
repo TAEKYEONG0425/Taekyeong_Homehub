@@ -155,6 +155,15 @@ test('변경분 모드(changes): 목록에 없는 예약은 취소하지 않는�
   const r = await post({ events: [ev('e9', '509미니-새손님(아)도', '2027-07-01', '2027-07-02')], window: WINDOW, mode: 'changes' });
   assert.equal(r.body.counts.created, 1);
   assert.equal(r.body.counts.cancelled, 0);
+
+  // 새 예약 번호는 기존 예약과 겹치면 안 된다(예전엔 카운터가 저장되지 않아 B0013 등이 중복됐다).
+  const ids = (await api('/api/bookings?from=2027-05-01&to=2027-10-01')).body.map(b => b.id);
+  const newId = r.body.created[0].id;
+  assert.equal(ids.filter(id => id === newId).length, 1, `예약 번호 중복: ${newId}`);
+  const next = await post({ events: [ev('e11', '307미니-또손님(네)도', '2027-08-01', '2027-08-02')], window: WINDOW, mode: 'changes' });
+  const second = next.body.created[0].id;
+  assert.notEqual(second, newId, '다음 동기화도 새 번호를 이어서 매겨야 함');
+  assert.equal(ids.includes(second), false, `두 번째 번호 중복: ${second}`);
 });
 
 test('전체 모드(full): 목록에서 사라진 예약만 취소(구간 안)', async () => {
@@ -162,6 +171,7 @@ test('전체 모드(full): 목록에서 사라진 예약만 취소(구간 안)',
     events: [
       ev('e1', '302디럭스-홍길순(때)도', '2027-06-02', '2027-06-04'),
       ev('e9', '509미니-새손님(아)도', '2027-07-01', '2027-07-02'),
+      ev('e11', '307미니-또손님(네)도', '2027-08-01', '2027-08-02'),
     ],
     window: WINDOW,
   });
