@@ -142,11 +142,12 @@
           <div class="un-head">
             <b>미배정 <span id="unassignedCount" class="badge">0건</span></b>
             <button id="addOpenBtn" type="button" class="btn-gold un-add" aria-label="예약 추가">＋<span class="btn-label"> 예약 추가</span></button>
-            <span class="hint">카드를 빈 방으로 끌어다 놓으세요</span>
+            <span class="hint">카드를 빈 방에 놓으면 배정 · 손님 있는 방에 놓으면 겹쳐 넣기(2단·3단)</span>
           </div>
+          <div class="un-drop-hint" id="unDropHint" aria-hidden="true">여기에 놓으면 이 방에서 빠져 미배정으로 돌아갑니다</div>
           <div id="unassignedList" class="unassigned-list"></div>
         </div>
-        <p class="hint board-hint" id="boardHint">카드를 빈 방에 끌어다 놓으면 배정·방 이동, 이미 손님이 있는 방에 놓으면 두 방이 맞바뀝니다. (마우스·터치 모두) 빈 방을 눌러 배정하는 예전 방식도 그대로 됩니다.</p>
+        <p class="hint board-hint" id="boardHint">카드를 빈 방에 끌어다 놓으면 배정, 이미 손님이 있는 방에 놓으면 그 방에 겹쳐 쌓입니다(2단·3단 — 칸마다 따로 이동·입실 취소). 반대로 호실 카드를 위 미배정 칸에 놓으면 미배정으로 빠집니다. (마우스·터치 모두)</p>
       </section>
     </div>
 

@@ -789,21 +789,38 @@ function pushUndoEntry(action, summary, before, writeIds) {
     at: new Date().toISOString(),
     bookings: Array.isArray(before) ? before : [],
     calendarWrites: (Array.isArray(writeIds) ? writeIds : []).filter(Boolean),
+    // 되돌릴 때 함께 겹쳐 있어도 되는 상대(그때 그 방에 있던 손님) — 미리 적어 둔다.
+    stackPartners: {},
   };
+  for (const s of entry.bookings) entry.stackPartners[s.id] = stackPartnersOf(s);
   undoHistory.push(entry);
   if (undoHistory.length > UNDO_KEEP) undoHistory.splice(0, undoHistory.length - UNDO_KEEP);
   return entry;
 }
 // b를 roomId로 되돌릴 때 그 기간에 다른 예약이 이미 있다면 그 예약을 돌려준다.
+// 겹침 판정은 overlapsBooking 한 곳(실행취소·쌓기 배정이 같은 기준을 쓴다).
+function overlapsBooking(x, b) {
+  if (!x || !b) return false;
+  const myDay = b.kind === 'dayuse', otherDay = x.kind === 'dayuse';
+  if (myDay && otherDay) return x.checkIn === b.checkIn;
+  if (myDay) return x.checkIn <= b.checkIn && b.checkIn < x.checkOut;
+  if (otherDay) return typeof x.checkIn === 'string' && b.checkIn <= x.checkIn && x.checkIn < b.checkOut;
+  return x.checkIn < b.checkOut && b.checkIn < x.checkOut;
+}
 function occupancyClash(b, roomId, ignoreIds) {
-  const myDay = b.kind === 'dayuse';
-  return bookings.find(x => !ignoreIds.has(x.id) && x.status === 'confirmed' && x.roomId === roomId && (() => {
-    const otherDay = x.kind === 'dayuse';
-    if (myDay && otherDay) return x.checkIn === b.checkIn;
-    if (myDay) return x.checkIn <= b.checkIn && b.checkIn < x.checkOut;
-    if (otherDay) return typeof x.checkIn === 'string' && b.checkIn <= x.checkIn && x.checkIn < b.checkOut;
-    return x.checkIn < b.checkOut && b.checkIn < x.checkOut;
-  })());
+  return bookings.find(x => !ignoreIds.has(x.id) && x.status === 'confirmed' && x.roomId === roomId && overlapsBooking(x, b));
+}
+// 실행취소할 때 '되돌리면 겹치는' 상대가 그때 이미 그 방에 있던 손님인지 적어 둔다.
+//   겹쳐 넣기(2단·3단)를 허용한 뒤로는, 그때 함께 있던 손님과의 겹침으로 되돌리기를 막을 이유가 없다.
+//   그 사이 새로 들어온 예약과 겹칠 때만 막는다.
+function stackPartnersOf(snap) {
+  if (!snap || !snap.roomId) return [];
+  // 스냅샷에는 호실·제목만 있고 날짜·종류가 없다 — 지금 예약에서 그 값을 빌려 온다
+  //   (되돌릴 예약은 아직 지워지지 않았고, 날짜·종류는 배정과 함께 바뀌지 않는다).
+  const cur = bookings.find(v => v.id === snap.id) || {};
+  const probe = { id: snap.id, roomId: snap.roomId, kind: cur.kind, checkIn: cur.checkIn, checkOut: cur.checkOut };
+  return bookings.filter(x => x && x.id !== snap.id && x.status === 'confirmed'
+    && x.roomId === snap.roomId && overlapsBooking(x, probe)).map(x => x.id);
 }
 // 직전 변경을 되돌린다. 반환: { ok, entry, restored, calendar } 또는 { error, code }
 function undoLastChange() {
@@ -819,6 +836,9 @@ function undoLastChange() {
     if (!snap.roomId) continue;
     const clash = occupancyClash(b, snap.roomId, ignore);
     if (clash) {
+      // 그때 함께 겹쳐 있던 손님이면(쌓기 2단·3단) 되돌리기를 막지 않는다.
+      const partners = (entry.stackPartners && entry.stackPartners[snap.id]) || [];
+      if (partners.includes(clash.id)) continue;
       const room = roomById(snap.roomId);
       return {
         error: `${room ? room.number : snap.roomId.replace(/^R/, '')}호에 ${clash.guestName} 예약이 있어 되돌릴 수 없습니다.`,
@@ -916,6 +936,26 @@ function swapBlockers(a, b) {
   const clashB = clash(b, a.roomId, a.id);
   if (clashB) return `${aRoom.number}호에 ${b.checkIn}~${b.checkOut} 기간에 다른 예약(${clashB.id})이 있어 맞바꿀 수 없습니다.`;
   return null;
+}
+// 그 방이 이 상품 타입을 받을 수 있나 — 미니(작은 방)만 막는다.
+//   미니로 결제한 손님은 디럭스 방에 들어간다(사장 확정 2026-12-11). 반대(디럭스 → 미니)만 불가.
+//   맞바꾸기(swapBlockers)와 같은 규칙을 쌓기(2단·3단 겹침) 배정에서도 쓴다.
+const ROOM_TYPE_RANK = { MINI: 1, DLX: 2 };
+function stackTypeFits(bookingTypeId, roomTypeId) {
+  if (!bookingTypeId || !roomTypeId) return true;
+  const t = ROOM_TYPE_RANK[bookingTypeId], r = ROOM_TYPE_RANK[roomTypeId];
+  if (t === undefined || r === undefined) return bookingTypeId === roomTypeId;
+  return r >= t;
+}
+// 그 방에서 이 예약과 하루라도 겹치는 다른 확정 예약 수 — 쌓기(2단·3단) 배정 응답에 쓴다.
+//   대실은 같은 날짜만 겹침으로 본다(occupiedOn과 같은 기준).
+function stackedCountOn(roomId, booking) {
+  const occupies = (x, d) => x.kind === 'dayuse'
+    ? x.checkIn === d
+    : (x.checkIn <= d && d < x.checkOut);
+  const dates = booking.kind === 'dayuse' ? [booking.checkIn] : datesInRange(booking.checkIn, booking.checkOut);
+  return bookings.filter(x => x && x.id !== booking.id && x.status === 'confirmed' && x.roomId === roomId
+    && dates.some(d => occupies(x, d))).length;
 }
 // 호실판(4x4)용 층별 객실 상태. 폰은 층당 8실을 4칸씩 2줄,
 // PC는 8칸 한 줄로 보여준다 (프론트에서 같은 데이터를 쓴다).
@@ -1429,6 +1469,11 @@ const server = http.createServer(async (req, res) => {
       const wantsAuto = !body.roomId || body.auto === true;
       let room = body.roomId ? CONFIG.rooms.find(r => r.id === body.roomId) : null;
       if (!wantsAuto && !room) return send(res, 400, { error: `없는 객실입니다: ${body.roomId}` });
+      // 미배정 → 이미 손님이 있는 방: '쌓기'(2단·3단 겹침).
+      //   {stack:true}로 오면 1박 손님 연쇄 이동·겹침 거절 대신 그 방에 그대로 겹쳐 넣는다
+      //   (태경님 2026-12-12: "미배정이든 대실이든 유숙방에 끌어다 놓으면 같이 쌓이게").
+      //   겹침은 막지 않되 객실 타입 제약은 그대로 지킨다 — 미니룸에 디럭스는 안 들어간다.
+      const wantsStack = body.stack === true || body.overlap === 'stack';
       const oldTitle = b.calendarTitle;
       const fromRoomId = b.roomId || null;
       // 되돌리기(Undo)용: 바뀌기 전의 호실·제목을 먼저 적어 둔다.
@@ -1439,7 +1484,15 @@ const server = http.createServer(async (req, res) => {
       const movedStays = [];
       const shiftWrites = [];
       const nNights = stayNights(b);
-      if (nNights >= 2 && (wantsAuto || (room && room.id !== b.roomId))) {
+      if (wantsStack && !room) return send(res, 400, { error: '겹쳐 넣을 호실을 지정해 주세요.', code: 'room_required' });
+      if (wantsStack && room && !stackTypeFits(b.typeId, room.typeId)) {
+        return send(res, 409, {
+          error: `${room.number}호는 ${room.typeId === 'MINI' ? '미니룸' : '좁은 방'}이라 ${b.guestName || '이 예약'}을 겹쳐 넣을 수 없습니다.`,
+          code: 'type_mismatch',
+          blockedRoomId: room.id,
+        });
+      }
+      if (!wantsStack && nNights >= 2 && (wantsAuto || (room && room.id !== b.roomId))) {
         const plan = planLongStayAssign(b, wantsAuto ? null : room.id);
         if (plan.error) return send(res, 409, { error: plan.error, code: plan.code, blockedRoomId: plan.blockedRoomId || null });
         for (const mv of plan.moves) {
@@ -1481,11 +1534,16 @@ const server = http.createServer(async (req, res) => {
       const delaySec = Math.round(CAL_DELAY_MS / 1000);
       // 이번 변경을 실행취소할 수 있도록 스냅샷을 쌓는다(연쇄 이동 포함).
       const fromNo = fromRoomId ? String((roomById(fromRoomId) || {}).number || fromRoomId.replace(/^R/, '')) : '미배정';
-      const undoSummary = movedStays.length
-        ? `${fromNo}→${room.number}호 배정 · 1박 손님 ${movedStays.length}명 이동`
-        : (fromRoomId && fromRoomId !== room.id
-          ? `${fromNo}→${room.number}호 방 이동(${b.guestName})`
-          : `${fromNo === '미배정' ? '' : fromNo + '→'}${room.number}호 배정(${b.guestName})`);
+      // 그 방에 이미 있던 다른 예약 수 — 쌓기(2단·3단)면 응답에 함께 알린다.
+      const stackCount = stackedCountOn(room.id, b);
+      const stacked = wantsStack && stackCount > 0;
+      const undoSummary = stacked
+        ? `${room.number}호에 겹쳐 배정(${b.guestName}) · ${stackCount + 1}단`
+        : movedStays.length
+          ? `${fromNo}→${room.number}호 배정 · 1박 손님 ${movedStays.length}명 이동`
+          : (fromRoomId && fromRoomId !== room.id
+            ? `${fromNo}→${room.number}호 방 이동(${b.guestName})`
+            : `${fromNo === '미배정' ? '' : fromNo + '→'}${room.number}호 배정(${b.guestName})`);
       pushUndoEntry('assign-room', undoSummary, undoBefore.list, [write, extWrite, ...shiftWrites].map(w => w && w.id));
       persist();
       // 캘린더는 즉시 반영한다 — 이 요청 안에서 바로 보내고, 실행취소는 되돌림 쓰기를 즉시 보낸다.
@@ -1511,9 +1569,14 @@ const server = http.createServer(async (req, res) => {
         undo: { count: undoHistory.length, summary: undoSummary },
         // 연박 배정으로 1박 손님을 옮겼으면 누가 어디로 갔는지 알려준다.
         movedStays,
-        note: movedStays.length
-          ? `연박 배정: ${movedStays.map(m => `${m.guestName} ${roomById(m.from)?.number || m.from}→${roomById(m.to)?.number || m.to}`).join(', ')}`
-          : null,
+        // 이미 손님이 있는 방에 겹쳐 넣었는가 — 2단·3단으로 쌓이고 각자 따로 뺄 수 있다.
+        stacked,
+        stackCount: stacked ? stackCount + 1 : 1,
+        note: stacked
+          ? `${room.number}호에 겹쳐 배정: ${stackCount + 1}단(기존 ${stackCount}건 + 이번 1건) — 각 카드를 따로 끌어 옮기거나 입실 취소할 수 있습니다.`
+          : (movedStays.length
+            ? `연박 배정: ${movedStays.map(m => `${m.guestName} ${roomById(m.from)?.number || m.from}→${roomById(m.to)?.number || m.to}`).join(', ')}`
+            : null),
       });
     }
     // 입실 취소 — 그 예약의 호실을 비우고 미배정으로 되돌린다(방 초기화).

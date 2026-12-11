@@ -6,7 +6,7 @@
 //    → 채널 칩 · 범례 · 호실 카드 배지 · 일정 배지 전체에 같은 색
 //  [호실 칸 배경 3종] 연장(노랑, 최우선) · 대실(연한 파랑, 기존 유지) · 연박 2박 이상(연한 연두 #DCFCE7 · 테두리 #86EFAC)
 //  [주간 달력 밀도]
-//   1) 좁은 화면(≤480px · 폴드 접힘 390px)에서 날짜 칸 54~68px → 한 화면에 5~7일
+//   1) 날짜 칸 폭 = 컨테이너의 1/7 → 390px(폴드 접힘)에서도 정확히 7일(일주일)이 한 화면에
 //   2) 펼침 상태는 구글 캘린더식 얇은 1줄 칩 최대 6개 + '··· (+N)' 요약 (전체는 [오늘 일정 보기])
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -116,17 +116,23 @@ test('칸 색은 room-card.js cellTone 한 곳에서 정하고 화면은 클래�
   assert.match(cell, /RoomCard\.cellTone\(b\)/);
 });
 
-// ---- 주간 달력 밀도 1) 좁은 화면 5~7일 --------------------------------------
-test('좁은 화면(≤480px)에서 날짜 칸 54~68px — 한 화면에 5~7일이 보인다', () => {
-  const block = mediaBlock('(max-width:480px)');
-  assert.ok(block, '480px 이하 미디어 블록이 없음');
-  const m = /\.weekstrip\{--wcal-cell:(\d+)px\}/.exec(block);
-  assert.ok(m, '좁은 화면의 --wcal-cell 값이 없음');
-  const px = Number(m[1]);
-  assert.ok(px >= 54 && px <= 68, `--wcal-cell 이 54~68px 여야 함 (현재 ${px}px)`);
-  // 390px(폴드 접힘)에서 5일 이상 보인다
-  assert.ok(Math.floor(390 / (px + 2)) >= 5, `390px 화면에 5일 이상 안 보임 (${Math.floor(390 / (px + 2))}일)`);
-  // 가운데 고정 프레임·스냅 스크롤은 그대로 (--wcal-cell 을 같이 쓴다)
+// ---- 주간 달력 밀도 1) 정확히 7일(일주일)이 한 화면 -------------------------
+// 태경님 요청(2026-12-12, 금콩 경유): 고정 64px 대신 컨테이너 폭의 1/7 — 7칸이 꼭 차게.
+test('주간 달력 칸 폭 = 컨테이너의 1/7 — 정확히 7일이 한 화면에 꽉 찬다', () => {
+  // CSS 기본값은 컨테이너의 1/7 (고정 px 아님)
+  assert.match(rule('.weekstrip'), /--wcal-cell:calc\(100% \/ 7\)/, '칸 폭 기본값은 1/7');
+  assert.doesNotMatch(mediaBlock('(max-width:480px)'), /--wcal-cell:\d+px/, '좁은 화면에도 고정 px를 두지 않는다');
+  // 화면은 gap 6개를 뺀 정확한 px로 다시 넣는다 — 7칸이 정확히 꽉 차게
+  assert.match(app, /const WCAL_DAYS = 7;/);
+  assert.match(app, /function syncWeekCellWidth\(\)/);
+  assert.match(app, /const cell = \(box - gap \* \(WCAL_DAYS - 1\)\) \/ WCAL_DAYS;/);
+  assert.match(app, /host\.style\.setProperty\('--wcal-cell', cell\.toFixed\(2\) \+ 'px'\)/);
+  assert.match(app, /getComputedStyle\(grid\)\.columnGap/, '칸 사이 gap은 CSS에서 읽는다');
+  assert.match(app, /\$\('#calendar'\)\.innerHTML = html;\n  syncWeekCellWidth\(\);/);
+  // 회전·창 크기가 바뀌면 다시 맞춘다
+  assert.match(app, /addEventListener\('resize', scheduleWeekCellWidth\)/);
+  assert.match(app, /addEventListener\('orientationchange'/);
+  // 가운데 고정 프레임·양쪽 패딩·스냅이 같은 변수를 쓴다 → 7칸과 정확히 일치
   assert.match(rule('.wcal-frame'), /width:var\(--wcal-cell\)/);
   assert.match(rule('.wcal-frame'), /left:50%/);
   assert.match(rule('.weekcal'), /scroll-snap-type:x mandatory/);
@@ -134,6 +140,60 @@ test('좁은 화면(≤480px)에서 날짜 칸 54~68px — 한 화면에 5~7일�
   assert.match(rule('.weekgrid'), /padding-inline:calc\(50% - var\(--wcal-cell,84px\) \/ 2\)/);
   // HTML 구조도 그대로 — 프레임은 날짜 스트립 위에 겹쳐 있다
   assert.match(html, /class="wcal-frame"/);
+});
+
+test('390px 폰에서 7칸이 꽉 차게 — 요일·날짜·건수·칩 글씨가 콤팩트하다', () => {
+  const block = mediaBlock('(max-width:480px)');
+  assert.ok(block, '480px 이하 미디어 블록이 없음');
+  // 390px 카드 안쪽(≈350px)에서 7칸: 칸 약 47px — 글씨를 줄여 넘치지 않게
+  const cell = (350 - 2 * 6) / 7;
+  assert.ok(cell >= 44 && cell <= 52, `390px에서 한 칸 ${cell.toFixed(1)}px`);
+  assert.match(block, /\.wday-head \.wd\{font-size:8px/);
+  assert.match(block, /\.wday-head \.dd\{font-size:11px/);
+  assert.match(block, /\.weekcal\.collapsed \.wday-head \.wc-count\{font-size:7\.5px/);
+  assert.match(block, /\.wchip\{font-size:9px/);
+  assert.match(block, /\.wmore\{font-size:8px/);
+  // 640px 이하에서도 이름을 숨기지 않는다 — 호실 번호 + 이름을 말줄임으로 균일하게('303 김…')
+  const narrow = mediaBlock('(max-width:640px)');
+  assert.match(narrow, /\.wc-nights,\.wc-tag\{display:none\}/);
+  assert.doesNotMatch(narrow, /\.wc-name[^}]*display:none/, '이름을 통째로 숨기지 않는다');
+  assert.match(block, /\.wc-room\{font-size:9px\}/);
+});
+
+// ---- 주간 달력 칸 안 얇은 색칩 텍스트 정렬 (금콩 기준, 2026-12-12) -------------
+test('얇은 색칩 글씨는 9px 한 줄 말줄임 — 어느 날이든 같은 분량으로 깔끔하게', () => {
+  // 칩·호실·이름 모두 9px + nowrap·hidden·ellipsis
+  const chip = rule('.wchip');
+  assert.match(chip, /font-size:9px/);
+  assert.match(chip, /white-space:nowrap/);
+  assert.match(chip, /overflow:hidden/);
+  assert.match(chip, /text-overflow:ellipsis/);
+  const room = rule('.wc-room');
+  assert.match(room, /font-size:9px/);
+  assert.match(room, /flex:none/, '호실 번호는 늘 보인다');
+  assert.match(room, /white-space:nowrap/);
+  const name = rule('.wc-name');
+  assert.match(name, /font-size:9px/);
+  assert.match(name, /white-space:nowrap/);
+  assert.match(name, /overflow:hidden/);
+  assert.match(name, /text-overflow:ellipsis/);
+  assert.match(name, /min-width:0/, '남는 만큼만 보여 주고 말줄임');
+  // 9~10px 범위를 벗어나는 예전 크기는 없다
+  assert.doesNotMatch(css, /\.wchip\{[^}]*font-size:9\.5px/);
+  // 캐스케이드: 좁은 폰 칸 글씨 규칙은 (max-width:640px) 블록 **뒤**에 있어야 실제로 이긴다
+  const i640 = css.indexOf('@media (max-width:640px){');
+  const iNarrowChip = css.indexOf('.wchip{font-size:9px;height:15px');
+  assert.ok(i640 > 0 && iNarrowChip > i640,
+    '좁은 폰 칩 규칙이 640px 블록보다 뒤에 있어야 한다(같은 선택자는 나중 규칙이 이긴다)');
+  assert.ok(css.lastIndexOf('@media (max-width:480px){', iNarrowChip) > i640, '480px 블록 안에 있어야 함');
+  // 한 칸(≈47px, 390px 폰)에 '303 김*'까지는 반드시 들어간다 —
+  // 9px에서 호실 3자(≈16px) + 이름 2자(18px) + 막대 2px + 여백 3px.
+  const cell = 47;
+  const fits = 3 * 5.2 + 2 + 2 * 9 + 2 + 3;
+  assert.ok(fits <= cell, `'303 김*' 이 한 칸에 들어와야 함 (${fits.toFixed(1)}px / ${cell}px)`);
+  // 이름이 3자 이상이면 마지막 글자가 '…'로 잘려 어느 날이든 같은 분량으로 보인다(구글 캘린더 월간 뷰와 같다)
+  const threeChars = 3 * 5.2 + 2 + 3 * 9 + 2 + 3;
+  assert.ok(threeChars > cell, '긴 이름은 말줄임되어 칸을 넘지 않는다');
 });
 
 // ---- 주간 달력 밀도 2) 컴팩트 요약 칩 ----------------------------------------
