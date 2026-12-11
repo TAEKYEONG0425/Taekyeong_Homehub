@@ -6,6 +6,9 @@
 //   - 빠른 설정: 「만실 설정(영업종료)」 「주차장 만차 설정」 「오늘 판매 마감(대실)」
 //   - 상세: 「숙박 판매설정」 「대실 판매설정」
 //   ⚠ 클릭 한 번에 실제 영업종료가 걸릴 수 있다. 브리지는 dryRun=false + 승인된 작업에서만 누른다.
+
+const bulkPlan = require('./bulk-plan');
+
 module.exports = {
   id: 'yeogi',
   name: '여기어때',
@@ -21,6 +24,8 @@ module.exports = {
     dayuseSettings: '대실 판매설정',
   },
   plan(action, ctx = {}) {
+    // 한 달 캘린더 일괄 적용(날짜 여럿 × 3타입) — 계획은 bulk-plan.js 한 곳에서 만든다.
+    if (action === 'bulk-apply') return bulkPlan.plan(this, ctx);
     const date = ctx.date || null;
     if (action === 'close-today') {
       return {

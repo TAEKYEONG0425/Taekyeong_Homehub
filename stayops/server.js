@@ -115,6 +115,7 @@ let memos = Array.isArray(state.memos) ? state.memos : [];
 let nextMemo = Number(state.nextMemo) || 1;
 // 작업 큐·브리지 상태는 state에 직접 둔다(큐가 배열을 교체할 수 있어 참조를 따로 잡지 않는다).
 if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
+if (!state.channelCalendar || typeof state.channelCalendar !== 'object' || Array.isArray(state.channelCalendar)) state.channelCalendar = {};
 if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
 if (!state.bridge.channels) state.bridge.channels = {};
 
@@ -241,6 +242,8 @@ if (settings.autoCloseChannels == null) settings.autoCloseChannels = false;
 // 5개 파트너 채널(아고다·여기어때·놀·꿀스테이·네이버) 실행 계획 + 작업 큐.
 const channels = require('./lib/channels');
 const queue = require('./lib/channels/queue');
+// 채널 관리 '한 달 캘린더' — 날짜별·채널별·객실 타입별 판매 설정 저장(lib/channels/calendar.js).
+const channelCalendar = require('./lib/channels/calendar');
 const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 
 // ---- Helpers ---------------------------------------------------------------
@@ -1268,6 +1271,87 @@ const server = http.createServer(async (req, res) => {
             ...st,
           };
         }),
+      });
+    }
+    // ---- 채널 관리 '한 달 캘린더' (2026-12-12 태경 님 요청) --------------------
+    // 날짜별·채널별·객실 타입별로 저장된 판매 설정을 돌려준다. 읽기만 한다
+    // (저장도 persist도 하지 않으므로 화면 새로고침만으로 rev가 오르지 않는다).
+    if (p === '/api/channels/calendar' && req.method === 'GET') {
+      const month = url.searchParams.get('month') || businessToday().slice(0, 7);
+      try {
+        const data = channelCalendar.monthFor(state, month);
+        return send(res, 200, {
+          ok: true,
+          ...data,
+          today: businessToday(),
+          types: channelCalendar.TYPES.map((id) => ({ id, name: channelCalendar.TYPE_LABEL[id] })),
+          channels: channels.LIST.map((c) => ({ id: c.id, name: c.name, kind: c.kind })),
+          maxDates: channelCalendar.MAX_DATES,
+          note: '여기 저장된 값은 StayOps의 판매 계획입니다. 실제 파트너센터 반영은 실행 작업 큐 → 브리지가 합니다.',
+        });
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
+    }
+    // 선택한 날짜들에 5개 예약처 × 객실 타입 3종 규칙을 한 번에 저장하고,
+    // 브리지가 소비할 'bulk-apply' 실행 작업을 만든다.
+    //  - 지정한 항목만 덮어쓴다(다른 항목·다른 날짜는 그대로 남는다).
+    //  - confirm:true(화면의 [일괄 적용] 버튼)면 브리지 대기, 없으면 승인 대기.
+    //  - 실제 파트너센터에 반영됐다고 꾸미지 않는다 — applied:false, evidence 없음.
+    //    (파트너 계정·브리지가 연결되지 않아도 저장과 큐 등록까지만 정직하게 한다.)
+    if (p === '/api/channels/calendar/apply' && req.method === 'POST') {
+      const body = await readJson(req);
+      let dates, rules;
+      try {
+        dates = channelCalendar.normalizeDates(body.dates);
+        rules = channelCalendar.normalizeRules(body.rules);
+      } catch (err) { return send(res, 400, { ok: false, error: err.message }); }
+      const requested = Array.isArray(body.channels) ? body.channels.map((x) => String(x).trim()).filter(Boolean) : [];
+      const unknown = requested.filter((id) => !channels.byId(id));
+      if (unknown.length) return send(res, 400, { ok: false, error: `없는 채널입니다: ${unknown.join(', ')}` });
+      const targets = channels.resolve(requested.length ? requested : channels.PARTNER_CHANNEL_IDS);
+      if (targets.length === 0) return send(res, 400, { ok: false, error: '대상 예약처가 없습니다.' });
+      const dryRun = body.dryRun === true;
+      const confirm = body.confirm === true;
+      const perDateFields = channelCalendar.changeCount(rules);
+      if (dryRun) {
+        return send(res, 200, {
+          ok: true, dryRun: true, applied: false,
+          preview: {
+            dates: dates.length, from: dates[0], to: dates[dates.length - 1],
+            channels: targets.map((c) => c.id), types: Object.keys(rules),
+            // cells = 실제로 값이 바뀌는 (날짜 × 예약처 × 타입) 칸 수, fields = 그 안의 항목 수
+            cells: dates.length * targets.length * Object.keys(rules).length,
+            fields: dates.length * targets.length * perDateFields,
+          },
+          note: '모의 실행입니다. 저장도 큐 등록도 하지 않았습니다.',
+        });
+      }
+      const saved = channelCalendar.apply(state, { dates, channels: targets.map((c) => c.id), rules });
+      channelControlLog.push({
+        at: saved.at, channel: 'all', action: 'bulk-apply', executor: 'queue',
+        dryRun: false, applied: false,
+        note: `${dates[0]}~${dates[dates.length - 1]} ${dates.length}일 × ${targets.length}곳 × ${Object.keys(rules).length}타입 (${saved.cells}칸)`,
+      });
+      const result = queue.createJobs(state, {
+        channels: targets, action: 'bulk-apply', date: dates[0], dates, rules: saved.rules,
+        dryRun: false, approved: confirm, requestedBy: body.requestedBy || 'ui',
+        note: body.note || `${dates.length}일 일괄 적용`,
+      });
+      persist(); // 저장 + SSE state-changed — 다른 화면이 바로 따라온다
+      const needsApproval = result.created.filter((j) => j.status === 'needs_approval').length;
+      const pendingBridge = result.created.filter((j) => j.status === 'pending_bridge').length;
+      const monthData = channelCalendar.monthFor(state, dates[0].slice(0, 7));
+      return send(res, 200, {
+        ok: true, dryRun: false, applied: false, confirmed: confirm,
+        saved: {
+          dates: dates.length, from: dates[0], to: dates[dates.length - 1],
+          channels: targets.map((c) => c.id), rules: saved.rules, cells: saved.cells,
+        },
+        month: monthData.month, days: monthData.days, totals: monthData.totals,
+        jobs: result.created, skipped: result.skipped,
+        needsApproval, pendingBridge,
+        note: `${dates.length}일 × ${targets.length}개 예약처 규칙을 저장했고, 실행 작업 ${result.created.length}건을 ${confirm ? '브리지 대기' : '승인 대기'}로 넣었습니다. 실제 파트너센터에는 아직 반영하지 않았습니다.`,
       });
     }
     // ---- 채널 파트너 계정(아이디·비밀번호) ----------------------------------

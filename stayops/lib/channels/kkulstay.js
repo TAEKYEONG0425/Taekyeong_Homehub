@@ -4,6 +4,9 @@
 //   - 빠른 설정 체크박스: 「오늘 숙박 만실(오늘 숙박 영업 종료)」 「오늘 대실 만실」 「오늘 주차장 만차」
 //   - 오늘 숙박 표: 디럭스 잔여 1, 미니룸 잔여 1 / 버튼 「숙박 판매」 「숙박 마감」
 //   - 오늘 대실 표: 디럭스 잔여 2, 「마감 3시간 STAY」 / 버튼 「대실 판매」 「대실 마감」
+
+const bulkPlan = require('./bulk-plan');
+
 module.exports = {
   id: 'kkulstay',
   name: '꿀스테이',
@@ -19,6 +22,8 @@ module.exports = {
     dayuseCloseButton: '대실 마감',
   },
   plan(action, ctx = {}) {
+    // 한 달 캘린더 일괄 적용(날짜 여럿 × 3타입) — 계획은 bulk-plan.js 한 곳에서 만든다.
+    if (action === 'bulk-apply') return bulkPlan.plan(this, ctx);
     const date = ctx.date || null;
     if (action === 'close-today') {
       return {

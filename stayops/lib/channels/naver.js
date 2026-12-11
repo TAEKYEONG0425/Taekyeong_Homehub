@@ -5,6 +5,9 @@
 //   - 예약 화면 미리보기 주소는 booking.naver.com/booking/3/bizes/844793 로
 //     스마트플레이스 bizes(878582)와 번호가 다르다. 예약 재고/마감은 「예약」 탭에서 다룬다.
 //   - 현재 예약 0건, 리뷰 0건(미노출 상태).
+
+const bulkPlan = require('./bulk-plan');
+
 module.exports = {
   id: 'naver',
   name: '네이버',
@@ -20,6 +23,8 @@ module.exports = {
     statusToggle: '예약 가능/불가(노출) 토글',
   },
   plan(action, ctx = {}) {
+    // 한 달 캘린더 일괄 적용(날짜 여럿 × 3타입) — 계획은 bulk-plan.js 한 곳에서 만든다.
+    if (action === 'bulk-apply') return bulkPlan.plan(this, ctx);
     const date = ctx.date || null;
     if (action === 'close-today') {
       return {

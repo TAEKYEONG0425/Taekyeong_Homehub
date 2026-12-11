@@ -73,6 +73,9 @@ function defaultState() {
     channelBlocks: [],
     // 5개 파트너 채널 실행 작업 큐와 브리지 상태(세션 보유 여부만; 쿠키는 저장하지 않음).
     channelJobs: [],
+    // 채널 관리 '한 달 캘린더' — 날짜별·채널별·객실 타입별 판매 설정(lib/channels/calendar.js).
+    // { 'YYYY-MM-DD': { yeogi: { deluxe: { open, price, allotment, updatedAt } } } }
+    channelCalendar: {},
     bridge: { bridgeId: null, lastSeenAt: null, channels: {} },
     // 방 배정·이동·맞바꾸기·연쇄이동 Undo 스냅샷 스택(최근 것부터 되돌린다).
     // 항목: { id, action, summary, at, bookings:[{id,roomId,assignment,calendarTitle}], calendarWrites:[id] }
@@ -115,6 +118,8 @@ function normalize(state) {
   if (!Array.isArray(state.channelControlLog)) state.channelControlLog = [];
   if (!Array.isArray(state.channelBlocks)) state.channelBlocks = [];
   if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
+  // 채널 관리 한 달 캘린더 규칙(2026-12-12 추가) — 없으면 빈 객체로 시작한다.
+  if (!state.channelCalendar || typeof state.channelCalendar !== 'object' || Array.isArray(state.channelCalendar)) state.channelCalendar = {};
   // 호실 변경 → 구글 캘린더 제목 쓰기 큐 (OAuth를 가진 쪽이 읽어 처리)
   if (!Array.isArray(state.calendarWrites)) state.calendarWrites = [];
   if (typeof state.nextCalendarWrite !== 'number') state.nextCalendarWrite = 1;

@@ -5,6 +5,9 @@
 //   - 「오늘 판매마감」 영역: 대실·숙박 각각 「마감」 체크박스 (현재 "판매중입니다")
 //   - 잔여 재고 표: 12.11 대실 1/2, 숙박 4/8 / 12.12 숙박 6/7 …
 //   ⚠ 체크 즉시 적용될 수 있다. 브리지는 승인된 작업에서만 체크한다.
+
+const bulkPlan = require('./bulk-plan');
+
 module.exports = {
   id: 'nol',
   name: '놀 (NOL)',
@@ -18,6 +21,8 @@ module.exports = {
     dayuseTab: '대실',
   },
   plan(action, ctx = {}) {
+    // 한 달 캘린더 일괄 적용(날짜 여럿 × 3타입) — 계획은 bulk-plan.js 한 곳에서 만든다.
+    if (action === 'bulk-apply') return bulkPlan.plan(this, ctx);
     const date = ctx.date || null;
     if (action === 'close-today') {
       return {

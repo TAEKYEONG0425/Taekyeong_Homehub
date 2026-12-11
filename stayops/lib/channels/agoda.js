@@ -12,6 +12,9 @@
 //     - 판매 개폐 라디오 Open / Closed
 //     - Remaining availability 입력, Sell inclusive rate 입력
 //     - Save 버튼(값이 바뀌어야 활성화)
+
+const bulkPlan = require('./bulk-plan');
+
 module.exports = {
   id: 'agoda',
   name: '아고다',
@@ -28,6 +31,8 @@ module.exports = {
     saveButton: 'Save',
   },
   plan(action, ctx = {}) {
+    // 한 달 캘린더 일괄 적용(날짜 여럿 × 3타입) — 계획은 bulk-plan.js 한 곳에서 만든다.
+    if (action === 'bulk-apply') return bulkPlan.plan(this, ctx);
     const date = ctx.date || null;
     if (action === 'close-today') {
       return {
