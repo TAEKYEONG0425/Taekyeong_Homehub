@@ -299,7 +299,10 @@ async function loadAll() {
   const allBookings = await api('/api/bookings');
   // roomId 없는 예약 + 백엔드가 미배정으로 표시한 예약은 미배정으로 분리
   bookings = allBookings.filter(b => b.roomId && b.assignment !== 'unassigned');
-  unassigned = allBookings.filter(b => !b.roomId || b.assignment === 'unassigned').map(normalizeUnassigned);
+  // 지운 예약(휴지통: deleted)은 어느 목록에도 다시 올리지 않는다.
+  unassigned = allBookings
+    .filter(b => (!b.roomId || b.assignment === 'unassigned') && b.status !== 'cancelled' && !b.deleted)
+    .map(normalizeUnassigned);
   await loadUnassigned(); // 백엔드 미배정 API 시도, 없으면 mock
   rules = await api('/api/pricing/rules');
   comps = await api('/api/competitors?radiusKm=' + radiusKm);
@@ -813,6 +816,7 @@ function initExtendBar() {
 }
 initExtendBar();
 initUnassignedDropTarget();
+initTrashZone();
 async function assignRoom(id, roomId, opts = {}) {
   const u = unassigned.find(x => x.id === id);
   if (!u) return;
@@ -879,30 +883,6 @@ function bookingHasMove(b) {
   const days = dateList(b.checkIn, Math.max(1, Math.round((new Date(b.checkOut + 'T00:00:00') - new Date(b.checkIn + 'T00:00:00')) / 86400000)));
   return days.some(d => bookings.some(x => x !== b && x.roomId === b.roomId && x.kind !== 'dayuse' && occupiesOn(x, d)));
 }
-// 기준일 기준 찬 방 수 (대실 포함)
-function occupiedCount(d) {
-  return rooms.filter(r => bookings.some(b => b.roomId === r.id && occupiesOn(b, d))).length;
-}
-
-// ---- 15/15 자동 마감 + 조기퇴실 +1실 열기 --------------------------------------
-let extraOpened = new Set(); // mock으로 +1실 연 날짜들 (백엔드 extraRoomOpen API 전까지 화면에서만 유지)
-function renderCloseBar() {
-  const bar = $('#closeBar'), btn = $('#extraOpenBtn'), msg = $('#closeMsg');
-  const occ = occupiedCount(baseDate);
-  if (extraOpened.has(baseDate)) {
-    bar.style.display = '';
-    btn.disabled = true;
-    msg.textContent = `${baseDate} +1실 열림 (mock — 화면에서만 반영)`;
-  } else if (occ >= 15) {
-    bar.style.display = '';
-    const free = rooms.length - occ;
-    btn.disabled = free <= 0;
-    msg.textContent = free > 0 ? `기준일 ${baseDate} ${occ}실 찼어요. 빈 방 ${free}실이 있어 열 수 있어요.` : `기준일 ${baseDate} 빈 방이 없어요. 조기퇴실이 생기면 열 수 있어요.`;
-  } else {
-    bar.style.display = 'none';
-  }
-}
-
 // ---- 5개 채널 연동 ----------------------------------------------------------
 // 쿵 백엔드 /api/channels/* 스펙 그대로. API가 아직 없으면 "미연결/확인 중"으로만
 // 표시하고, 가짜 연결/성공을 꾸미지 않는다. 실제 외부 마감/오픈 테스트 금지.
@@ -1240,7 +1220,6 @@ function renderWeekly(opts) {
     return `<span class="${cls}" title="${t.name} 잔여 (대실 포함)">${t.name} ${tRem}/${tRooms.length}실${warn}</span>`;
   }).join('');
   $('#typeRemain').innerHTML = typeChips;
-  renderCloseBar();
 }
 
 // ---- 호실 카드판 (3층·5층) --------------------------------------------------
@@ -1609,6 +1588,11 @@ function dropStateFor(el) {
     const b = bookings.find(x => x.id === dragPayload.id);
     return (b && b.roomId) ? 'unassign' : 'no';
   }
+  // 휴지통(#trashZone) — 미배정 예약 카드만 놓을 수 있다(태경님 2026-12-12).
+  if (el && el.id === 'trashZone') {
+    if (dragPayload.kind !== 'u') return 'no';
+    return unassigned.some(x => x.id === dragPayload.id) ? 'trash' : 'no';
+  }
   const roomId = el.dataset.room || null;
   if (!roomId) return 'no';
   const free = el.classList.contains('free');
@@ -1644,6 +1628,11 @@ function dropStateFor(el) {
 // 실제로 놓았을 때 — 대실은 대실만, 숙박은 숙박만 그 방으로 간다.
 function handleDropOn(el, kind, id) {
   if (!el || !id) return;
+  // 휴지통에 놓기 — 미배정 예약을 지운다(확인 창을 거친다).
+  if (el.id === 'trashZone') {
+    if (kind !== 'u') return showAssignMsg('미배정 예약만 휴지통으로 지울 수 있어요.', true);
+    return openTrashConfirm(id);
+  }
   // 미배정 칸에 놓기 — 그 예약을 방에서 빼서 미배정으로 되돌린다(입실 취소와 같은 API)
   if (el.id === 'unassignedCard') {
     if (kind !== 'b') return showAssignMsg('방에 배정된 손님 카드를 끌어다 놓으면 미배정으로 뺄 수 있어요.', true);
@@ -1686,6 +1675,11 @@ function applyDropHints(el, opts) {
     el.classList.toggle('drop-unassign', st === 'unassign');
     return st;
   }
+  // 휴지통도 '지우기' 하나만 본다.
+  if (el && el.id === 'trashZone') {
+    el.classList.toggle('drop-trash', st === 'trash');
+    return st;
+  }
   // 드래그 시작 직후 전 판을 미리 칠할 때(preview)는 '불가' 빨강을 칠하지 않는다 —
   // 방 16칸이 온통 빨개지면 정작 놓을 수 있는 방이 안 보인다.
   const preview = !!(opts && opts.preview);
@@ -1708,6 +1702,9 @@ function paintDropHints() {
   document.querySelectorAll('#roomBoard .droptarget').forEach(cell => applyDropHints(cell, { preview: true }));
   const un = $('#unassignedCard');
   if (un) applyDropHints(un); // 호실 카드를 끌면 미배정 칸도 '여기로 빼기' 후보
+  // 미배정 카드를 끌면 휴지통이 "여기로 놓을 수 있어요" 점선으로 깨어난다.
+  const trash = $('#trashZone');
+  if (trash) trash.classList.toggle('can-drop', dragPayload.kind === 'u');
 }
 // 손가락(또는 마우스)이 지금 올라간 방 하나만 더 진하게 — 후보 점선은 그대로 둔다.
 function setDropHover(el) {
@@ -1763,6 +1760,100 @@ function initUnassignedDropTarget() {
 }
 
 // 이미 배정된 예약 두 건의 호실을 맞바꾼다(301 ↔ 302).
+// ---- 미배정 휴지통 (태경님 2026-12-12) --------------------------------------
+// 미배정 칸 바로 아래 휴지통(#trashZone)에 미배정 예약 카드를 끌어다 놓으면 지운다.
+//  - 지우기 전에 확인 창을 띄운다(어떤 예약인지 · 구글 캘린더 일정도 함께 지워진다는 안내).
+//  - 서버 DELETE /api/bookings/:id — 화정·미배정 예약만 지우고, StayOps 기록은
+//    status='cancelled' · deleted=true로 남겨 캘린더 동기화가 되살리지 못하게 한다.
+//    연결된 구글 캘린더 일정도 함께 지운다(웨훅 없으면 30분 백업이 마무리).
+let pendingTrash = null; // { id, label }
+let trashDeleting = false;
+function trashLabel(u) {
+  return guestDisplay(u && u.guestName) || (u && (u.title || u.id)) || '미배정 예약';
+}
+function trashWhenText(u) {
+  const f = d => (d ? String(d).slice(5, 7) + '/' + String(d).slice(8, 10) : '');
+  if (!u || !u.checkIn) return '날짜 미정';
+  const out = u.checkOut && u.checkOut !== u.checkIn ? '–' + f(u.checkOut) : '';
+  return f(u.checkIn) + out;
+}
+function openTrashConfirm(id) {
+  const u = unassigned.find(x => x.id === id);
+  if (!u) return showAssignMsg('삭제할 미배정 예약을 찾을 수 없어요.', true);
+  pendingTrash = { id, label: trashLabel(u) };
+  const isDay = u.kind === 'dayuse' || u.stayType === '대실';
+  const typeName = isDay ? '대실' : (u.typeId ? ((types.find(t => t.id === u.typeId) || {}).name || u.typeId) : '숙박');
+  const txt = $('#trashModalText');
+  if (txt) txt.textContent = `${pendingTrash.label} · ${chName(u.channel)} · ${typeName} · ${trashWhenText(u)} — 이 미배정 예약을 지울까요? StayOps 기록과 연결된 구글 캘린더 일정이 함께 지워지고, 되돌릴 수 없어요.`;
+  const msg = $('#trashMsg'); if (msg) msg.textContent = '';
+  const modal = $('#trashModal'); if (modal) modal.style.display = 'flex';
+}
+function closeTrashConfirm() {
+  pendingTrash = null;
+  trashDeleting = false;
+  const btn = $('#trashConfirmBtn'); if (btn) btn.disabled = false;
+  const modal = $('#trashModal'); if (modal) modal.style.display = 'none';
+  const msg = $('#trashMsg'); if (msg) msg.textContent = '';
+}
+async function deleteUnassignedBooking(id) {
+  if (trashDeleting) return;
+  trashDeleting = true;
+  const btn = $('#trashConfirmBtn'); if (btn) btn.disabled = true;
+  const u = unassigned.find(x => x.id === id);
+  const label = u ? trashLabel(u) : id;
+  try {
+    const r = await api('/api/bookings/' + encodeURIComponent(id), { method: 'DELETE' });
+    closeTrashConfirm();
+    const cal = (r && r.calendarUpdate) || {};
+    const calNote = cal.status === 'sent' ? ' · 구글 캘린더 일정도 지웠어요'
+      : cal.status === 'pending' ? ' · 캘린더 일정은 30분 백업이 지웁니다'
+        : '';
+    showAssignMsg(`삭제: ${label} (미배정 예약)${calNote}`);
+    await loadAll();
+  } catch (err) {
+    trashDeleting = false;
+    if (btn) btn.disabled = false;
+    const msg = $('#trashMsg');
+    if (msg) msg.textContent = '삭제 실패: ' + err.message;
+    else showAssignMsg('삭제 실패: ' + err.message, true);
+  }
+}
+// 휴지통도 드롭 대상 — 미배정 카드를 여기로 끌어다 놓으면 확인 창을 띄운다.
+// (터치는 endTouchDrag가 같은 handleDropOn으로 보낸다.)
+function initTrashZone() {
+  const el = $('#trashZone');
+  if (el && el.dataset.dropBound !== '1') {
+    el.dataset.dropBound = '1';
+    el.ondragover = e => {
+      if (dropStateFor(el) !== 'trash') { el.classList.remove('drop-trash'); return; }
+      e.preventDefault();
+      e.stopPropagation();
+      applyDropHints(el);
+      setDropHover(el);
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    };
+    el.ondragleave = e => {
+      if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+      el.classList.remove('drop-trash', 'drop-hover');
+    };
+    el.ondrop = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.remove('drop-trash', 'drop-hover');
+      clearDropHighlight();
+      const payload = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
+      const i = payload.indexOf(':');
+      const kind = i > 0 ? payload.slice(0, i) : 'u';
+      const id = i > 0 ? payload.slice(i + 1) : payload;
+      if (id) handleDropOn(el, kind, id);
+    };
+  }
+  const modal = $('#trashModal');
+  if (modal) modal.onclick = (e) => { if (e.target.id === 'trashModal') closeTrashConfirm(); };
+  if ($('#trashCancelBtn')) $('#trashCancelBtn').onclick = closeTrashConfirm;
+  if ($('#trashConfirmBtn')) $('#trashConfirmBtn').onclick = () => { if (pendingTrash) deleteUnassignedBooking(pendingTrash.id); };
+}
+
 async function swapRooms(idA, idB) {
   const a = bookings.find(x => x.id === idA);
   const b = bookings.find(x => x.id === idB);
@@ -2098,19 +2189,6 @@ $('#addForm').onsubmit = async e => {
   } catch (err) { $('#addMsg').textContent = '실패: ' + err.message; }
 };
 
-// 15/15 마감: 조기퇴실로 방이 비었을 때만 수동 +1실 열기 (백엔드 extraRoomOpen API 전까지 mock)
-$('#extraOpenBtn').onclick = async () => {
-  try {
-    await api('/api/rooms/extra-open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate }) });
-    extraOpened.add(baseDate);
-    showAssignMsg(`${baseDate} +1실 열림`);
-  } catch (err) {
-    extraOpened.add(baseDate);
-    showAssignMsg(`${baseDate} +1실 열림 (mock — 백엔드 API가 아직 없어서 화면에서만 반영)`);
-  }
-  renderCloseBar();
-};
-
 $('#ruleForm').onsubmit = async e => {
   e.preventDefault();
   let startDate = ($('#rStart')?.value || '').trim();
@@ -2227,11 +2305,13 @@ function dragPayloadOf(el) {
   return null;
 }
 function clearDropHighlight() {
-  const CLS = ['drop-ok', 'drop-swap', 'drop-no', 'drop-chain', 'drop-ext', 'drop-vacate', 'drop-stack', 'drop-unassign', 'drop-hover'];
-  document.querySelectorAll('#roomBoard [class*="drop-"], #unassignedCard.drop-unassign')
+  const CLS = ['drop-ok', 'drop-swap', 'drop-no', 'drop-chain', 'drop-ext', 'drop-vacate', 'drop-stack', 'drop-unassign', 'drop-hover', 'drop-trash', 'can-drop'];
+  document.querySelectorAll('#roomBoard [class*="drop-"], #unassignedCard.drop-unassign, #trashZone[class*="drop-"]')
     .forEach(c => CLS.forEach(k => c.classList.remove(k)));
   const un = $('#unassignedCard');
   if (un && un.classList) un.classList.remove('drop-hover');
+  const trash = $('#trashZone');
+  if (trash) { trash.classList.remove('drop-hover', 'can-drop', 'drop-trash'); }
 }
 function touchDropTargetAt(x, y) {
   const el = document.elementFromPoint(x, y);
@@ -2239,6 +2319,9 @@ function touchDropTargetAt(x, y) {
   // 미배정 칸도 드롭 대상 — 방에 배정된 손님 카드를 여기로 놓으면 미배정으로 뺀다.
   const un = el.closest('#unassignedCard');
   if (un && dragPayload && dragPayload.kind === 'b') return un;
+  // 휴지통도 드롭 대상 — 미배정 예약 카드를 여기로 놓으면 지운다.
+  const trash = el.closest('#trashZone');
+  if (trash && dragPayload && dragPayload.kind === 'u') return trash;
   // 방 하나가 드롭 대상 — 예약 칸 · 칸 묶음 · 빈 방 카드 모두 data-room을 갖는다
   const cell = el.closest('#roomBoard .droptarget');
   return cell || null;
@@ -2273,6 +2356,7 @@ function moveTouchDrag(x, y) {
   if (cell !== touchDrag.target) {
     if (touchDrag.target) applyDropHints(touchDrag.target, { preview: true }); // 벗어난 칸은 후보 색으로
     setDropHover(cell);
+    if (cell && cell.id === 'trashZone') applyDropHints(cell); // 휴지통 위 — 진한 빨간 파선
   }
   touchDrag.target = cell;
 }

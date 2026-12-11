@@ -13,6 +13,7 @@
  *   2) 연장 일정 만들기/고치기 { secret, action:'upsertExtension', eventId?, key:<예약ID>, date:'YYYY-MM-DD', summary, colorId:'5' }
  *   3) 연장 일정 지우기        { secret, action:'deleteExtension', eventId?, key:<예약ID>, date:'YYYY-MM-DD' }
  *   4) 새 예약 일정 만들기     { secret, action:'create', summary, date:'YYYY-MM-DD', endDate:'YYYY-MM-DD', allDay:true, description? }
+ *   5) 예약 일정 지우기        { secret, action:'delete', eventId }  (= deleteExtension과 같음)
  *
  * 응답은 항상 JSON 하나 — { ok:true, ... } 또는 { ok:false, error:'...' }.
  * Apps Script는 POST에 302를 돌려주고 결과가 리다이렉트 주소에 있으므로,
@@ -60,6 +61,9 @@ function handle(body) {
     case 'upsertExtension':
       return upsertExtension(cal, body);
     case 'deleteExtension':
+      return deleteExtension(cal, body);
+    case 'delete':
+      // 예약 일정 삭제(미배정 휴지통) — eventId로 바로 지운다.
       return deleteExtension(cal, body);
     case 'create':
       return createAllDay(cal, body);

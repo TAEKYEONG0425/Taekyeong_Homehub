@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212g">
+<link rel="stylesheet" href="style.css?v=20261212h">
 </head>
 <body>
 <header class="app-header">
@@ -124,10 +124,6 @@
         <div id="typeRemain" class="type-remain"></div>
         <div id="assignMsg" class="assign-msg" style="display:none"></div>
         <div id="roomBoard"></div>
-        <div id="closeBar" style="display:none">
-          <button id="extraOpenBtn" type="button">+1실 열기</button>
-          <span id="closeMsg" class="hint"></span>
-        </div>
         <!-- 호실 연장 칩 바 — 기본은 '칩을 누르고 → 호실 카드를 누르기'(탭).
              연장 시간 칩은 마우스/터치로 카드에 끌어다 놓아도 된다.
              [입실 취소]는 탭 전용(끌기 없음) — 방 카드를 미배정 칸으로 직접 끌어 빼는 길은 그대로 둔다. -->
@@ -155,6 +151,12 @@
           </div>
           <div class="un-drop-hint" id="unDropHint" aria-hidden="true">여기에 놓으면 이 방에서 빠져 미배정으로 돌아갑니다</div>
           <div id="unassignedList" class="unassigned-list"></div>
+        </div>
+        <!-- 미배정 칸 바로 아래 휴지통 — 미배정 예약 카드를 끌어다 놓으면 지운다(확인 창 → 삭제).
+             구글 캘린더에 연결된 일정도 함께 지운다(DELETE /api/bookings/:id). -->
+        <div id="trashZone" class="trash-zone" role="group" aria-label="미배정 예약 삭제">
+          <span class="trash-icon" aria-hidden="true">🗑️</span>
+          <span class="trash-text">여기로 끌어다 놓으면 미배정 예약 삭제</span>
         </div>
         <p class="hint board-hint" id="boardHint">카드를 빈 방에 끌어다 놓으면 배정, 이미 손님이 있는 방에 놓으면 그 방에 겹쳐 쌓입니다(2단·3단 — 칸마다 따로 이동·입실 취소). 반대로 호실 카드를 위 미배정 칸에 놓으면 미배정으로 빠집니다. (마우스·터치 모두)</p>
       </section>
@@ -342,6 +344,18 @@
   </div>
 </div>
 
+<div id="trashModal" class="modal" style="display:none">
+  <div class="modal-box">
+    <h3>미배정 예약 삭제</h3>
+    <p id="trashModalText" class="hint"></p>
+    <div class="form">
+      <button type="button" id="trashConfirmBtn" class="btn-danger">[삭제]</button>
+      <button type="button" id="trashCancelBtn" class="btn-ghost">취소</button>
+      <span id="trashMsg"></span>
+    </div>
+  </div>
+</div>
+
 <!-- 예약 추가 -->
 <div id="addModal" class="modal" style="display:none">
   <div class="modal-box">
@@ -369,6 +383,6 @@
 <script src="daily-view.js?v=20261212d"></script>
 <script src="rules-view.js?v=20261212d"></script>
 <script src="touch-dnd.js?v=20261212d"></script>
-<script src="app.js?v=20261212g"></script>
+<script src="app.js?v=20261212h"></script>
 </body>
 </html>

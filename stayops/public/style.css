@@ -427,9 +427,6 @@ body.dragging-active{user-select:none}
 .drag-ghost{position:fixed;z-index:9999;pointer-events:none;opacity:.95;box-shadow:0 12px 28px rgba(16,24,40,.28);transform:translate(-50%,-50%);border-radius:12px;margin:0}
 
 .board-hint{margin-top:9px}
-#closeBar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:9px 10px;border:1px solid var(--orange-line);background:var(--orange-bg);border-radius:12px;font-size:11.5px}
-#extraOpenBtn{background:var(--orange);color:#fff;border:0;border-radius:999px;padding:6px 11px;font-size:11.5px;font-weight:800;cursor:pointer}
-#extraOpenBtn:disabled{background:#c9c5bc;cursor:not-allowed}
 
 /* ---------- 주간 달력 (날짜별 칸) ---------- */
 /* ---------- 주간 달력 (기본 접힘 → 누르면 펼침) ---------- */
@@ -597,6 +594,9 @@ body.dragging-active{user-select:none}
 /* 연장 시간 3칸은 폰 폭이 좀다고 절대 2줄로 내려가지 않는다 — 한 줄 3열 고정 (태경님 2026-12-12) */
 .extend-row-time{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-flow:row;flex-wrap:nowrap}
 .extend-row-manage{grid-template-columns:repeat(2,minmax(0,1fr))}
+/* 바로 아래 좌우 네모 버튼 — 둥근 칩이 아니라 누르기 쉬운 각진 사각형 (태경님 2026-12-12) */
+.extend-row-manage .ext-chip{border-radius:9px;min-height:38px;padding:8px 8px;font-size:13px;letter-spacing:-.03em}
+.extend-row-manage .ext-lbl{white-space:nowrap;overflow:visible;text-overflow:clip}
 .ext-chip{
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;width:100%;min-width:0;min-height:44px;
   border:1px solid #E9BE42;background:#FDF2CC;color:#4A3600;
@@ -659,6 +659,27 @@ body.dragging-active{user-select:none}
 .un-block.is-empty .un-head .hint{display:none}
 .unassigned-list.empty{display:block}
 .empty-note.one-line{font-size:11.5px;font-weight:700;color:var(--muted);padding:1px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
+/* ---------- 미배정 휴지통 (미배정 칸 바로 아래) ----------
+   태경님 2026-12-12: "미배정칸 바로 아래에는 휴지통을 놓고 미배정에 있는 예약 넣어서 삭제".
+   평소에는 은은한 붉은 파선, 미배정 카드를 끌고 있는 동안에는 점선이 진해지고(can-drop),
+   그 위에 올리면(drop-trash) 빨간 파선 + 붉은 바탕으로 놓을 곳임을 확실히 보여 준다. */
+.trash-zone{
+  display:flex;align-items:center;justify-content:center;gap:6px;min-height:46px;margin-top:9px;padding:8px 10px;
+  border:1.5px dashed #D9AFAF;background:#FDF6F6;border-radius:12px;
+  font-size:11.5px;font-weight:800;color:#8A2E2E;letter-spacing:-.03em;text-align:center;line-height:1.3;
+  -webkit-user-select:none;user-select:none;transition:background .12s,border-color .12s,transform .12s;
+}
+.trash-zone .trash-icon{font-size:16px;line-height:1;flex:0 0 auto}
+.trash-zone .trash-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 미배정 카드를 끌기 시작하면 — "여기로 놓을 수 있어요" 점선을 진하게 */
+.trash-zone.can-drop{border-color:#C0392B;background:#FCEFEF;box-shadow:0 0 0 2px rgba(192,57,43,.14)}
+.trash-zone.can-drop .trash-icon{transform:scale(1.08)}
+/* 미배정 카드를 휴지통 위에 올렸을 때 — 놓을 수 있는 곳으로 확실히 */
+.trash-zone.drop-trash{border:2px dashed #C62828;background:#FFE9E9;color:#7A1B1B;box-shadow:0 0 0 3px rgba(198,40,40,.22);transform:scale(1.01)}
+.trash-zone.drop-trash .trash-text{white-space:normal}
+.trash-zone.drop-hover{border-color:#B71C1C;border-width:2px;box-shadow:0 0 0 4px rgba(198,40,40,.28)}
+/* 미배정 0건일 땐 한 줄로 낮게 — 메모 카드가 밀리지 않게 */
+.un-block.is-empty + .trash-zone{min-height:38px;margin-top:7px;padding:6px 10px;font-size:11px}
 .un-head{display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin-bottom:7px;font-size:12px}
 .un-head b,.un-head .un-day{white-space:nowrap}
 /* ＋예약 추가는 미배정 줄 오른쪽 — 좁은 화면(390px)에서도 줄바꿈·겹칩 없이 한 줄에 */
