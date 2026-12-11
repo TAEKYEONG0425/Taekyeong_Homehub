@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js test/channels.test.js test/calsync.test.js test/bridge-worker.test.js test/room-type-inventory.test.js test/room-swap.test.js test/channel-credentials.test.js test/unassigned-filter.test.js test/pricing-rules.test.js test/chain-assign.test.js",
+    "test": "node --test test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js test/channels.test.js test/calsync.test.js test/bridge-worker.test.js test/room-type-inventory.test.js test/room-swap.test.js test/channel-credentials.test.js test/unassigned-filter.test.js test/pricing-rules.test.js test/chain-assign.test.js test/board-meta.test.js",
     "bridge": "node bridge/worker.js"
   },
   "version": "0.3.0"

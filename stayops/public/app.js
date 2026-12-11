@@ -11,6 +11,8 @@ let selectedUnassignedId = null; // 터치 배정: 선택된 미배정 예약
 let dragPayload = null; // 지금 끌고 있는 카드 {kind:'u'|'b', id} — 드롭 가능/불가 판정에 쓴다
 // 미배정 날짜 판정은 unassigned-filter.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassigned) || null;
+// 호실 카드 타입 배지·주간 달력 건수 표기는 board-meta.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || null;
 
 async function api(path, opts) { const r = await fetch(path, opts); const t = await r.json().catch(() => ({})); if (!r.ok) throw new Error(t.error || r.status); return t; }
 function chColor(id) { const c = channels.find(x => x.id === id); return c ? c.color : '#999'; }
@@ -786,8 +788,10 @@ function renderWeekly() {
   let html = `<div class="weekgrid weekgrid-days" style="grid-template-columns:repeat(${dates.length},minmax(84px,1fr))">`;
   for (const { d, list } of cols) {
     const used = new Set(list.map(b => b.roomId).filter(Boolean)).size;
-    html += `<div class="wday${d === todayStr ? ' today' : ''}${d === baseDate ? ' selected' : ''}" data-day="${d}" role="button" tabindex="0" aria-label="${d} 일간 객실판 보기">
-      <div class="wday-head"><span class="wd">${d.slice(8) === '01' ? (Number(d.slice(5, 7)) + '월') : weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span></div>
+    // 접힌 달력에서도 그날 예약 규모가 보이게 — 숙박·대실을 나눠 센다(없으면 '-')
+    const dayCount = BoardMeta ? BoardMeta.countText(BoardMeta.dayCounts(list)) : (list.length ? list.length + '건' : '-');
+    html += `<div class="wday${d === todayStr ? ' today' : ''}${d === baseDate ? ' selected' : ''}" data-day="${d}" role="button" tabindex="0" aria-label="${d} 일간 객실판 보기, 예약 ${list.length}건">
+      <div class="wday-head"><span class="wd">${d.slice(8) === '01' ? (Number(d.slice(5, 7)) + '월') : weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span><span class="wc-count${list.length ? '' : ' empty'}">${dayCount}</span></div>
       <div class="wday-body">`;
     if (!list.length) html += '<span class="wempty2">—</span>';
     for (const b of list) {
@@ -851,13 +855,19 @@ function renderBoard() {
         const isDay = b.kind === 'dayuse';
         const move = hits.length > 1 || bookingHasMove(b);
         const cls = ['room-card', 'occupied', isDay ? 'dayuse' : '', move ? 'move' : '', justMovedIds.includes(b.id) ? 'just-moved' : ''].filter(Boolean).join(' ');
-        const dayTag = isDay ? `<span class="rc-tag day">대실${b.timeRange ? ' ' + b.timeRange.startHour + '–' + b.timeRange.endHour : ''}</span>` : '';
+        // 상품 타입 배지(디럭스/미니/대실) — 미니 예약이 디럭스를 쓰면 업그레이드 색으로 구분
+        const badge = BoardMeta ? BoardMeta.typeBadge(b, r) : null;
+        const typeTag = badge ? `<span class="rc-tag type t-${badge.kind}" title="${badge.title}">${badge.label}</span>` : '';
         const moveTag = move ? '<span class="rc-tag move">이동</span>' : '';
-        const tip = `${r.number}호 · ${chName(b.channel)} · ${guestShort(b.guestName)}${isDay ? ' · 대실' : ''}${move ? ' · 방 이동 필요' : ''}`;
+        const tags = typeTag + moveTag;
+        const tip = `${r.number}호 · ${chName(b.channel)} · ${guestShort(b.guestName)}${badge ? ' · ' + badge.title : ''}${move ? ' · 방 이동 필요' : ''}`;
         // 투숙 카드도 끌어서 다른 빈 방으로 옮길 수 있게 한다(방 이동).
+        // 호실 번호·채널 칩은 첫 줄에 두고, 타입·대실·이동 배지는 손님 이름 아래 줄에 모아
+        // 좁은 칸에서 배지가 채널 칩을 밀어내거나 겹치지 않게 한다.
         html += `<div class="${cls} draggable-card" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="true" data-booking="${b.id}">
-          <div class="rc-top"><span class="rc-no">${r.number}</span>${dayTag}${moveTag}<span class="rc-chip">${chShort(b.channel)}</span></div>
+          <div class="rc-top"><span class="rc-no">${r.number}</span><span class="rc-chip">${chShort(b.channel)}</span></div>
           <span class="rc-name">${guestShort(b.guestName)}</span>
+          ${tags ? `<div class="rc-tags">${tags}</div>` : ''}
         </div>`;
       } else {
         html += `<div class="room-card free droptarget" data-room="${r.id}" data-date="${baseDate}" title="${r.number}호 빈 방 (여기로 끌어다 놓으세요)"><span class="rc-no">${r.number}</span><span class="rc-empty">빈 방</span></div>`;
@@ -1175,12 +1185,13 @@ loadAll();
 // 예전에는 180ms 롱프레스를 기다렸는데, 실폰에서 빠르게 끌면 그 전에 브라우저가
 // 스크롤을 가로채 드래그가 죽었다(콩 지적). 지금은 8px만 움직이면 바로 끈다.
 //  - 호실 카드(.draggable-card): touch-action:none — 어느 방향으로 8px 넘으면 드래그
-//  - 미배정 카드(.un-card): 카드판이 가로 스크롤이라 touch-action:pan-x —
-//    가로로 넘기는 손짓은 목록 스크롤로 넘기고, 세로·대각선(빈 방 쪽)은 바로 드래그
+//  - 미배정 카드(.un-card): 이제 세로로 쌓는 그리드라 touch-action:pan-y —
+//    보통 손짓은 페이지 스크롤로 넘기고, 180ms 누르고 있으면 드래그가 시작된다(탭 선택 배정은 그대로).
 let suppressClickUntil = 0;
 let justMovedIds = [];
 let touchDrag = null;
 const TOUCH_SLOP_PX = 8; // 이만큼 움직이면 바로 드래그 시작 (예전 180ms 대기 + 10px 포기)
+const UN_LONGPRESS_MS = 180; // 미배정 카드는 이만큼 눌러야 드래그(그 전에 움직이면 페이지 스크롤)
 
 function dragPayloadOf(el) {
   if (el.classList.contains('un-card')) return { kind: 'u', id: el.dataset.uid };
@@ -1262,13 +1273,24 @@ function initTouchDnD() {
   document.querySelectorAll('.un-card, #roomBoard .room-card.occupied').forEach(el => {
     if (el.dataset.touchBound) return;
     el.dataset.touchBound = '1';
-    let pending = false, startX = 0, startY = 0;
+    let pending = false, startX = 0, startY = 0, pressTimer = null;
+    const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
     el.addEventListener('touchstart', e => {
       if (e.touches.length !== 1) return;
       if (e.target.closest('select,button,a')) return;
       const t = e.touches[0];
       startX = t.clientX; startY = t.clientY;
       pending = true;
+      clearPress();
+      // 미배정 카드는 '누르고 있으면 드래그' — 그 전의 손짓은 페이지 스크롤에 양보한다.
+      if (el.classList.contains('un-card')) {
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          if (!pending) return;
+          pending = false;
+          touchDrag = startTouchDrag(el, startX, startY);
+        }, UN_LONGPRESS_MS);
+      }
     }, { passive: true });
     el.addEventListener('touchmove', e => {
       if (touchDrag && touchDrag.el === el) {
@@ -1280,8 +1302,9 @@ function initTouchDnD() {
       const t = e.touches[0];
       const dx = t.clientX - startX, dy = t.clientY - startY;
       if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) return;
-      // 미배정 카드판의 가로 넘김은 목록 스크롤로 양보한다(세로·대각선은 바로 드래그).
-      if (el.classList.contains('un-card') && inHorizontalScroller(el) && Math.abs(dx) > Math.abs(dy)) { pending = false; return; }
+      clearPress();
+      // 미배정 카드: 길게 누르기 전에 움직였으면 드래그 대신 페이지 스크롤
+      if (el.classList.contains('un-card')) { pending = false; return; }
       pending = false;
       e.preventDefault();
       touchDrag = startTouchDrag(el, startX, startY);
@@ -1289,10 +1312,12 @@ function initTouchDnD() {
     }, { passive: false });
     el.addEventListener('touchend', () => {
       pending = false;
+      clearPress();
       if (touchDrag && touchDrag.el === el) endTouchDrag();
     });
     el.addEventListener('touchcancel', () => {
       pending = false;
+      clearPress();
       if (touchDrag && touchDrag.el === el) cancelTouchDrag();
     });
   });

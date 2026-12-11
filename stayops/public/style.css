@@ -245,11 +245,18 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
   width:100%;font-size:10.8px;font-weight:700;color:var(--ink-2);line-height:1.22;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;
 }
-.rc-tags{display:flex;flex-wrap:wrap;gap:3px;width:100%}
+.rc-tags{display:flex;align-items:flex-start;flex-wrap:wrap;gap:3px;width:100%;margin-top:1px}
 .rc-tags:empty{display:none}
 .rc-tag{font-size:8.5px;font-weight:800;border-radius:5px;padding:1px 4px;white-space:nowrap;line-height:1.5}
 .rc-tag.day{background:var(--purple-bg);color:var(--purple)}
 .rc-tag.move{background:var(--orange-bg);color:#a5550d}
+/* 상품 타입 배지 — 디럭스(파랑) / 미니(초록) / 미니가 디럭스 방을 쓰는 업그레이드(금색+↑)
+   클래스는 t- 접두사 — 전역 .mini(작은 버튼)와 겹치면 글자·여백이 커진다. */
+.rc-tag.type.t-dlx{background:#e8eefb;color:#2b4a8b}
+.rc-tag.type.t-mini{background:#e9f8f0;color:#1d7a4d}
+.rc-tag.type.t-mini-up{background:linear-gradient(95deg,#f8d271,#e9b13a);color:#4a3305;box-shadow:0 0 0 1px rgba(170,120,20,.35)}
+.rc-tag.type.t-mini-up::after{content:"↑";font-weight:900;margin-left:1px}
+.rc-tag.type.t-day{background:var(--purple-bg);color:var(--purple)}
 #roomBoard.assigning .room-card.free{border-color:var(--gold);background:#fffaef;box-shadow:0 0 0 2px rgba(201,162,74,.25)}
 #roomBoard.assigning .room-card.free .rc-empty{color:#a9822f}
 .room-card.drop-ok{border-color:var(--gold);background:#fff6e3;box-shadow:0 0 0 3px rgba(201,162,74,.3)}
@@ -292,6 +299,10 @@ body.dragging-active{user-select:none}
 .weekcal.collapsed .wday-body{display:none}
 .weekcal.collapsed .wday-head{border-bottom:0;flex-direction:column;align-items:center;gap:0;padding:7px 3px}
 .weekcal.collapsed .wday-head .wcount{display:none}
+/* 접힌 상태에서도 그날 예약 건수(숙15·대1 / 15건 / 대2 / -)를 작게 보여 준다 */
+.wday-head .wc-count{display:none}
+.weekcal.collapsed .wday-head .wc-count{display:block;width:100%;text-align:center;font-size:8.5px;font-weight:900;color:var(--ink-2);line-height:1.35;letter-spacing:-.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.weekcal.collapsed .wday-head .wc-count.empty{color:#b9bfca;font-weight:700}
 .weekcal.collapsed .wday-head .ob-badge{top:-2px;right:-2px}
 .weekcal{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
 .weekcal::-webkit-scrollbar{height:8px}
@@ -341,8 +352,8 @@ body.dragging-active{user-select:none}
   background:linear-gradient(180deg,#fff,#fbfaf7);border:1px solid var(--line);
   border-left:3px solid var(--ch,#999);border-radius:13px;padding:9px 10px;
   cursor:grab;box-shadow:var(--shadow-sm);min-width:0;
-  /* 카드판이 가로 스크롤이라 가로 넘김은 목록에 양보하고, 세로·대각선은 드래그로 쓴다 */
-  touch-action:pan-x;
+  /* 세로로 읽는 그리드 — 손짓은 페이지 스크롤에 양보하고, 길게 누르면 드래그(app.js) */
+  touch-action:pan-y;
 }
 .un-other{margin-left:5px;font-size:10px;font-weight:700;color:var(--muted)}
 .un-day{font-size:10.5px;font-weight:700;color:var(--muted);margin-left:auto;margin-right:6px}
@@ -542,6 +553,7 @@ h4{font-size:12px;font-weight:800}
   .rc-name{font-size:10px;line-height:1.18}
   .rc-chip{width:17px;height:17px;border-radius:5px;font-size:8.5px}
   .rc-tag{font-size:8px;padding:0 3px}
+  .rc-tags{gap:2px;margin-top:0}
   .floor + .floor{margin-top:7px}
   .floor-head{margin-bottom:4px;font-size:9.5px}
   .floor-head b{font-size:11px}
@@ -562,9 +574,13 @@ h4{font-size:12px;font-weight:800}
   .fab{display:none}
   .board-hint{display:none}
   .assign-row{display:none}
-  .un-card{padding:7px 9px;align-self:flex-start}
-  .un-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
-  .un-meta2{font-size:9.5px}
+  /* 미배정: 가로 스크롤 1장 → 작고 촘촘한 2~3열 세로 그리드(한눈에 전부) */
+  .un-card{padding:6px 8px;align-self:stretch;border-radius:11px}
+  .un-name{font-size:12px}
+  .un-ch{width:16px;height:16px;border-radius:5px;font-size:8.5px}
+  .un-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;font-size:9.5px}
+  .un-meta2{font-size:9px}
+  .un-top{gap:4px}
   .un-head{margin-bottom:5px}
   .un-head .hint{display:none}
   .un-day{font-size:9.5px}
@@ -584,11 +600,9 @@ h4{font-size:12px;font-weight:800}
   .btn-gold{margin-left:0;padding:7px 11px;font-size:11.5px}
   .toolbar .btn-gold{margin-left:auto}
   .unassigned-list{
-    display:flex;overflow-x:auto;scroll-snap-type:x mandatory;
-    gap:7px;margin:0 -12px;padding:1px 12px 5px;scrollbar-width:none;
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));
+    gap:6px;margin:0;padding:0;
   }
-  .unassigned-list::-webkit-scrollbar{display:none}
-  .un-card{flex:0 0 246px;scroll-snap-align:start}
   .summary-line{font-size:10px}
   .hint.inline{display:none}
   .tablewrap{margin:0 -12px}
