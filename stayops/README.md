@@ -156,6 +156,39 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
   `getEventById(id)` → `setTitle(newSummary)` → `{ ok: true }` / `{ ok: false, error: 'event_not_found' }`.
   동작 확인은 실제 예약을 건드리지 않는 `python3 scripts/stayops/probe-webhook.py`(존재하지 않는 `test_nonexistent`).
 
+### 호실 연장 → 구글 캘린더 '노란색' 일정 (태경님 요구, 2026-12-11)
+
+호실 연장을 저장하면(`POST /api/bookings/:id/extension { minutes, payment }`) 구글 캘린더에
+**노란색 종일 일정**이 그 예약의 **체크아웃 날**에 적힌다.
+
+| 항목 | 값 |
+| --- | --- |
+| 제목 | `{호실}호 연장 {기간} {결제상태}` — `301호 연장 1시간 30분 결제필요`, `305호 연장 3시간 결제완료`, `501호 연장 5시간 결제필요` |
+| 색 | `colorId '5'` (Banana = 노란색). 실제 '해밀스테이' 캘린더의 기존 연장 일정(`306-1:30 연장`, `501연장-1시간 연장, 결제완료`, `508연장-1만 연장완료`)이 모두 5번이라 같은 색으로 맞췄다 |
+| 날짜 | 그 예약의 체크아웃 날 종일 일정(대실은 체크인 날). `{date:'YYYY-MM-DD'}`를 보내면 그 날로 적는다 |
+| 표식 | 설명(description)에 `[STAYOPS_EXT:<예약ID>]` — Apps Script·백업이 같은 일정을 찾아 고치거나 지우는 열쇠 |
+
+동작 규칙(예약 제목 쓰기와 같은 1분 지연 큐를 쓴다):
+
+- 큐 항목은 `kind: 'extension'`, `action: 'upsert' | 'delete'`, `colorId: '5'`, `date`, `summary`, `marker`를 가진다.
+- **결제필요 → 결제완료**나 기간 변경은 같은 노란 일정을 **고쳐 쓴다**(`eventId` 재사용). 처음 만들 때는 `eventId`가 없고,
+  Apps Script가 만들어서 돌려준 `eventId`를 `booking.extension.calendarEventId`에 저장한다.
+- **연장 취소**(`{ cancel: true }`)는 `deleteExtension`으로 그 노란 일정을 **지운다**.
+- **실행취소** — 아직 안 나간 연장 쓰기는 `cancelled`(구글에 요청 없음), 이미 반영된 쓰기는 되돌림 쓰기를 새로 넣는다
+  (처음 만든 일정이면 삭제, 연장 취소를 되돌리면 다시 만들기, 결제상태 변경을 되돌리면 이전 제목으로).
+- **호실 이동** — 연장이 걸린 예약의 호실을 배정·이동·맞바꾸면 연장 일정 제목도 새 호실로 다시 쓴다
+  (`301호 연장 …` → `507호 연장 …`).
+- 같은 예약의 연장을 다시 저장하면 아직 안 나간 이전 연장 쓰기는 `superseded`로 닫힌다.
+- 응답의 `calendar`에 `title`·`date`·`colorId`·`color: '노란색'`·`queued`·`scheduledAt`·`delaySec`·`note`가 들어간다.
+- Apps Script `doPost` 계약: `{ secret, action:'upsertExtension', eventId?, key:<예약ID>, date, summary, colorId:'5' }` → `{ ok:true, eventId, title, created }`,
+  `{ secret, action:'deleteExtension', eventId?, key }` → `{ ok:true, deleted:true }`. `action`이 없으면 예전처럼
+  `{ eventId, newSummary }` 제목 수정이다(예약 본체 일정은 색을 건드리지 않는다).
+- 30분 백업(`scripts/stayops/flush-calendar-writes.py`)도 같은 일을 한다:
+  `eventId`가 있으면 `gog calendar update --event-color 5 --all-day --from/--to`, 없으면 그 날짜에서 표식으로 찾아 고치고,
+  없으면 `gog calendar create --event-color 5 --description '[STAYOPS_EXT:…]'`, 삭제는 `gog calendar delete`.
+- **오인 방지** — 캘린더 → StayOps 동기화는 `^000호 연장…`(및 `508연장-…`, `306-1:30 연장`) 같은 연장 표시 일정을
+  예약으로 만들지 않는다(`lib/calendar.js` `isExtensionTitle`, `lib/calsync.js` `normalizeEvent`). 대실 `307대실-우나현(연장)15-20`은 진짜 예약이라 그대로 읽는다.
+
 ### 캘린더 변경 → StayOps 실시간 (반대 방향, Apps Script 캘린더 트리거)
 
 구글 캘린더에서 일정이 추가·수정·삭제되면 **피클을 거치지 않고** 몇 초 안에 StayOps 예약에 반영된다.

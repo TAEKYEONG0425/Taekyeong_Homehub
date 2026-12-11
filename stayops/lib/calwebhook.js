@@ -92,13 +92,41 @@ function describe(cfg) {
 // calendarWrites 항목 하나를 Apps Script로 보낸다.
 // 반환: { ok:true, status, data } 또는 { ok:false, status?, error, data? }
 // 실패해도 throw하지 않는다 — 호출 측은 pending으로 남겨 30분 백업에 맡긴다.
+//
+// 두 종류의 쓰기를 보낸다.
+//  1) 예약 제목(kind 없음/ 'title')  { secret, eventId, newSummary }
+//  2) 호실 연장 노란 일정(kind:'extension')
+//     { secret, action:'upsertExtension', eventId?, key:<bookingId>, date:'YYYY-MM-DD', summary, colorId:'5' }
+//     { secret, action:'deleteExtension', eventId?, key:<bookingId>, date }
+//     연장은 처음 만들 때는 eventId가 없다. Apps Script가 만들어서 돌려주는 eventId를
+//     StayOps가 예약의 extension.calendarEventId에 저장하고, 다음 수정·삭제부터 그 id를 쓴다.
 async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   if (!cfg || !cfg.enabled) return { ok: false, error: 'webhook_disabled' };
   if (typeof fetchImpl !== 'function') return { ok: false, error: 'fetch_unavailable' };
+  const kind = String((write && write.kind) || 'title');
   const eventId = String((write && write.eventId) || '').trim();
-  if (!eventId) return { ok: false, error: 'no_event_id' };
-  const newSummary = String((write && write.newSummary) || '');
-  if (!newSummary) return { ok: false, error: 'no_new_summary' };
+  const payload = { secret: cfg.secret };
+  if (kind === 'extension') {
+    const action = (write && write.action === 'delete') ? 'deleteExtension' : 'upsertExtension';
+    const key = String((write && write.bookingId) || '').trim();
+    if (!eventId && !key) return { ok: false, error: 'no_event_id' };
+    payload.action = action;
+    if (eventId) payload.eventId = eventId;
+    if (key) payload.key = key;
+    if (write && write.date) payload.date = String(write.date).slice(0, 10);
+    if (action === 'upsertExtension') {
+      const summary = String((write && (write.summary || write.newSummary)) || '');
+      if (!summary) return { ok: false, error: 'no_new_summary' };
+      payload.summary = summary;
+      payload.colorId = String((write && write.colorId) || '5');
+    }
+  } else {
+    if (!eventId) return { ok: false, error: 'no_event_id' };
+    const newSummary = String((write && write.newSummary) || '');
+    if (!newSummary) return { ok: false, error: 'no_new_summary' };
+    payload.eventId = eventId;
+    payload.newSummary = newSummary;
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(500, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
@@ -106,7 +134,7 @@ async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs =
     const res = await fetchImpl(cfg.url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ secret: cfg.secret, eventId, newSummary }),
+      body: JSON.stringify(payload),
       redirect: 'follow', // Apps Script는 302로 응답을 돌려준다
       signal: controller.signal,
     });

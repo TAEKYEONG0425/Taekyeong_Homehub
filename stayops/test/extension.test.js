@@ -51,7 +51,11 @@ test('연장 저장: 1시간 30분(12:30) · 결제필요', async () => {
   const b = await createBooking({ roomId: 'R301', typeId: 'DLX', channel: 'cash', guestName: '연장손님', checkIn: '2027-06-01', checkOut: '2027-06-02' });
   const r = await api(`/api/bookings/${b.id}/extension`, json({ minutes: 90, payment: 'needed' }));
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.deepEqual({ ...r.body.extension, at: undefined }, { minutes: 90, until: '12:30', payment: 'needed', at: undefined });
+  // 연장에는 캘린더 노란 일정 정보(calendarTitle/calendarDate 등)가 함께 붙는다.
+  const { at, calendarTitle, calendarDate, ...core } = r.body.extension;
+  assert.deepEqual(core, { minutes: 90, until: '12:30', payment: 'needed' });
+  assert.equal(calendarTitle, '301호 연장 1시간 30분 결제필요');
+  assert.equal(calendarDate, '2027-06-02');
   assert.equal(r.body.extensionText, '연장 1시간 30분 (12:30) · 결제필요');
   const saved = await bookingById(b.id);
   assert.equal(saved.extension.minutes, 90);

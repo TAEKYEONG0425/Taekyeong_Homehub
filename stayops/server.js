@@ -441,7 +441,109 @@ function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
   if (calendarWrites.length > CALENDAR_WRITE_KEEP) calendarWrites.splice(0, calendarWrites.length - CALENDAR_WRITE_KEEP);
   return write;
 }
-function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }function delayedCalendarWrites() { return calendarWrites.filter(w => w.status === 'delayed'); }
+function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }
+
+// ---- 호실 연장 → 구글 캘린더 '노란색' 일정 ----------------------------------
+// 태경님 요구(2026-12-11, #39102): 호실 연장을 저장하면
+//   "301호 연장 1시간 30분 결제필요" / "305호 연장 3시간 결제완료"
+// 가 구글 캘린더에 **노란색**으로 적혀야 한다.
+//  - 색: 실제 '해밀스테이' 캘린더의 기존 연장 일정(6/28 "306-1:30 연장",
+//    8/16 "501연장-1시간 연장, 결제완료", 11/1 "508연장-1만 연장완료",
+//    12/12 "306이다영(이른입실)14시 2만 결재요망")이 모두 colorId 5(Banana=노란색)라
+//    같은 색으로 맞춘다.
+//  - 날짜: 그 예약의 체크아웃 날(퇴실일) 종일 일정. {date:'YYYY-MM-DD'}로 바꿀 수 있다.
+//  - 예약과 섞이지 않게 설명에 [STAYOPS_EXT:<bookingId>] 표식을 남긴다(Apps Script가 찾는 열쇠).
+//  - 예약이 호실을 옮기면 연장 일정 제목도 새 호실로 다시 쓴다.
+//  - 실행취소: 아직 안 보낸 쓰기는 취소(cancelled), 이미 반영된 쓰기는 되돌림 쓰기를 새로 넣는다.
+const EXTENSION_COLOR_ID = '5';
+const EXTENSION_COLOR_NAME = '노란색';
+function extensionMarker(bookingId) { return `[STAYOPS_EXT:${bookingId}]`; }
+function isoDay(v) {
+  const s = String(v == null ? '' : v).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+// 연장 일정 날짜 = 체크아웃 날 (대실처럼 체크아웃이 없으면 체크인 날).
+function extensionDateFor(b, ext) {
+  const explicit = isoDay(ext && ext.date);
+  if (explicit) return explicit;
+  if (!b) return null;
+  return isoDay(b.checkOut) || isoDay(b.checkIn) || null;
+}
+function extensionPaymentText(payment) { return payment === 'paid' ? '결제완료' : '결제필요'; }
+// "301호 연장 1시간 30분 결제필요"
+function extensionCalendarTitle(b, room, ext) {
+  if (!ext || !ext.minutes) return null;
+  const number = (room && room.number) || String((b && b.roomId) || '').replace(/^R/, '');
+  if (!number) return null;
+  return `${number}호 연장 ${extensionLabel(ext.minutes)} ${extensionPaymentText(ext.payment)}`;
+}
+function enqueueExtensionWrite(b, { action = 'upsert', summary = null, date = null, oldSummary = null, prev = null, reason = 'extension', eventId = null } = {}) {
+  if (!b) return null;
+  if (action !== 'delete' && oldSummary && summary && oldSummary === summary && (!prev || !prev.date || prev.date === date)) return null;
+  const scheduledAt = new Date(Date.now() + CAL_DELAY_MS).toISOString();
+  const write = {
+    id: 'W' + String(nextCalendarWrite++).padStart(4, '0'),
+    kind: 'extension',
+    action: action === 'delete' ? 'delete' : 'upsert',
+    eventId: eventId || (b.extension && b.extension.calendarEventId) || null,
+    bookingId: b.id,
+    roomId: b.roomId || null,
+    date: date || null,
+    summary: summary || null,
+    // 기존 큐 화면(/api/calendar/writes)과 30분 백업이 같은 필드를 쓰도록 맞춘다.
+    oldSummary: oldSummary || null,
+    newSummary: summary || null,
+    colorId: EXTENSION_COLOR_ID,
+    marker: extensionMarker(b.id),
+    // 실행취소가 이미 반영된 쓰기를 되돌릴 때 필요한 이전 상태
+    prev: prev || null,
+    reason: reason || 'extension',
+    status: 'delayed',
+    scheduledAt: scheduledAt,
+    delayMs: CAL_DELAY_MS,
+    attempts: 0,
+    createdAt: new Date().toISOString(),
+    completedAt: null,
+    note: null,
+  };
+  calendarWrites.push(write);
+  if (calendarWrites.length > CALENDAR_WRITE_KEEP) calendarWrites.splice(0, calendarWrites.length - CALENDAR_WRITE_KEEP);
+  return write;
+}
+// 호실 배정·이동·맞바꾸기로 호실이 바뀐 예약의 연장 일정 제목을 새 호실로 다시 쓴다.
+// 바뀐 게 없으면 큐에 넣지 않는다(null).
+function refreshExtensionWrite(b, reason) {
+  if (!b || !b.extension || !b.extension.minutes) return null;
+  const room = roomById(b.roomId);
+  const title = extensionCalendarTitle(b, room, b.extension);
+  const date = extensionDateFor(b, b.extension);
+  const prevTitle = b.extension.calendarTitle || null;
+  const prevDate = b.extension.calendarDate || null;
+  if (title && prevTitle === title && date === prevDate) return null;
+  const prev = { summary: prevTitle, date: prevDate, eventId: b.extension.calendarEventId || null };
+  b.extension.calendarTitle = title || null;
+  b.extension.calendarDate = date || null;
+  return enqueueExtensionWrite(b, { action: 'upsert', summary: title, date, oldSummary: prevTitle, prev, reason: reason || 'assign-room' });
+}
+// Apps Script(또는 백업)가 돌려준 결과를 예약의 extension에 반영한다.
+function applyExtensionWriteResult(b, w, data, at) {
+  if (!b || !b.extension || !w) return;
+  const when = at || new Date().toISOString();
+  if (w.action === 'delete') {
+    b.extension.calendarEventId = null;
+    b.extension.calendarTitle = null;
+    b.extension.calendarDate = null;
+    b.extension.calendarDeletedAt = when;
+    return;
+  }
+  const newId = data && (data.eventId || (data.event && data.event.id));
+  if (newId) b.extension.calendarEventId = String(newId);
+  b.extension.calendarTitle = w.summary || null;
+  b.extension.calendarDate = w.date || null;
+  b.extension.calendarColorId = w.colorId || EXTENSION_COLOR_ID;
+  b.extension.calendarSyncedAt = when;
+}
+function delayedCalendarWrites() { return calendarWrites.filter(w => w.status === 'delayed'); }
 // 호실 변경이 아직 구글 캘린더에 반영 중이거나 방금 반영된 예약.
 // 인바운드(캘린더 → StayOps) 동기화가 구버전 제목을 읽어 로컬 호실을 되돌리는 것을 막는다.
 //  - delayed / pending / sending : 1분 지연 큐에서 아직 보내지 않았거나 재시도 중
@@ -474,6 +576,17 @@ async function flushDueCalendarWrites(now = Date.now()) {
   if (!due.length) return [];
   const pushable = [];
   for (const w of due) {
+    // 호실 연장 노란 일정: 처음 만들 때는 eventId가 없다. Apps Script가 만들어 준다.
+    if (w.kind === 'extension') {
+      if (!CAL_WEBHOOK.enabled) {
+        w.status = 'pending';
+        w.resultNote = '캘린더 웹훅 없음 — 30분 주기 백업이 반영합니다.';
+        continue;
+      }
+      w.status = 'sending';
+      pushable.push(w);
+      continue;
+    }
     if (!w.eventId) {
       w.status = 'done';
       w.completedAt = new Date().toISOString();
@@ -496,7 +609,7 @@ async function flushDueCalendarWrites(now = Date.now()) {
 
 async function pushCalendarWrites(writes) {
   const list = (Array.isArray(writes) ? writes : [writes])
-    .filter(w => w && (w.status === 'pending' || w.status === 'delayed' || w.status === 'sending') && w.eventId && !calWebhookInFlight.has(w.id));
+    .filter(w => w && (w.status === 'pending' || w.status === 'delayed' || w.status === 'sending') && (w.eventId || w.kind === 'extension') && !calWebhookInFlight.has(w.id));
   if (!list.length || !CAL_WEBHOOK.enabled) return [];
   for (const w of list) calWebhookInFlight.add(w.id);
   try {
@@ -510,7 +623,10 @@ async function pushCalendarWrites(writes) {
         w.completedAt = new Date().toISOString();
         w.resultNote = 'apps-script-realtime';
         const b = bookings.find(x => x.id === w.bookingId);
-        if (b) { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
+        if (r.data && r.data.eventId) w.eventId = String(r.data.eventId);
+        if (w.kind === 'extension') {
+          applyExtensionWriteResult(b, w, r.data, w.completedAt);
+        } else if (b) { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
       } else {
         w.lastError = String(r.error || 'unknown').slice(0, 300);
         if (w.status !== 'cancelled') w.status = 'pending';
@@ -601,6 +717,37 @@ function undoLastChange() {
   for (const wid of entry.calendarWrites || []) {
     const w = calendarWrites.find(x => x.id === wid);
     if (!w) continue;
+    // 호실 연장 노란 일정: 아직 안 갔으면 취소, 이미 반영됐으면 '이전 상태로 되돌리는' 쓰기를 넣는다.
+    if (w.kind === 'extension') {
+      if (w.status === 'delayed' || w.status === 'pending') {
+        w.status = 'cancelled';
+        w.cancelledAt = new Date().toISOString();
+        w.resultNote = 'undo-cancelled(구글 캘린더에 보내지 않음)';
+        cancelled.push(w.id);
+        continue;
+      }
+      if (w.status === 'done' || w.status === 'sending' || w.status === 'failed') {
+        const b = bookings.find(x => x.id === w.bookingId) || null;
+        const prev = w.prev || null;
+        let rev = null;
+        if (b) {
+          if (w.action === 'delete') {
+            // 연장 취소를 되돌림 → 연장 일정을 다시 만든다(그 사이 지워졌으면 Apps Script가 새로 만든다).
+            if (prev && prev.summary) rev = enqueueExtensionWrite(b, { action: 'upsert', summary: prev.summary, date: prev.date, eventId: prev.eventId, reason: 'undo' });
+          } else if (prev && prev.summary) {
+            // 결제필요→결제완료 같은 수정을 되돌림
+            rev = enqueueExtensionWrite(b, { action: 'upsert', summary: prev.summary, date: prev.date, eventId: prev.eventId, reason: 'undo' });
+          } else {
+            // 처음 만든 연장 일정을 되돌림 → 지운다
+            rev = enqueueExtensionWrite(b, { action: 'delete', eventId: w.eventId, date: w.date, reason: 'undo' });
+          }
+        }
+        if (rev) { rev.undoneWriteId = w.id; reverts.push(rev.id); } else settled.push(w.id);
+        continue;
+      }
+      settled.push(w.id);
+      continue;
+    }
     if (w.status === 'delayed' || w.status === 'pending') {
       // 아직 구글에 가지 않았다 → 아예 취소(실제 요청 없음)
       w.status = 'cancelled';
@@ -1158,6 +1305,9 @@ const server = http.createServer(async (req, res) => {
           x.calendarTitle = titleForRoom(x, to.number);
           const shiftWrite = enqueueCalendarWrite(x, xOld, x.calendarTitle, 'long-stay-shift');
           if (shiftWrite) shiftWrites.push(shiftWrite);
+          // 연장이 걸린 1박 손님이면 노란 연장 일정 제목의 호실도 따라 바꿔야 한다.
+          const shiftExt = refreshExtensionWrite(x, 'long-stay-shift');
+          if (shiftExt) shiftWrites.push(shiftExt);
           movedStays.push({ id: x.id, guestName: x.guestName, from, to: to.id, note: '1박 손님을 빈 방으로 옮김' });
         }
         room = roomById(plan.roomId);
@@ -1177,6 +1327,8 @@ const server = http.createServer(async (req, res) => {
       b.calendarTitle = newTitle;
       // 실제 구글 캘린더 제목 수정: 웹훅이 있으면 바로, 없으면 30분 백업이 큐를 처리한다.
       const write = enqueueCalendarWrite(b, oldTitle, newTitle, 'assign-room');
+      // 연장이 걸린 예약이면 노란 연장 일정 제목도 새 호실로 다시 쓴다.
+      const extWrite = refreshExtensionWrite(b, 'assign-room');
       const delaySec = Math.round(CAL_DELAY_MS / 1000);
       // 이번 변경을 실행취소할 수 있도록 스냅샷을 쌓는다(연쇄 이동 포함).
       const fromNo = fromRoomId ? String((roomById(fromRoomId) || {}).number || fromRoomId.replace(/^R/, '')) : '미배정';
@@ -1185,7 +1337,7 @@ const server = http.createServer(async (req, res) => {
         : (fromRoomId && fromRoomId !== room.id
           ? `${fromNo}→${room.number}호 방 이동(${b.guestName})`
           : `${fromNo === '미배정' ? '' : fromNo + '→'}${room.number}호 배정(${b.guestName})`);
-      pushUndoEntry('assign-room', undoSummary, undoBefore.list, [write, ...shiftWrites].map(w => w && w.id));
+      pushUndoEntry('assign-room', undoSummary, undoBefore.list, [write, extWrite, ...shiftWrites].map(w => w && w.id));
       persist();
       // 캘린더는 즉시 쓰지 않는다 — 1분 지연 큐에 넣고, 그 사이 실행취소하면 취소된다.
       const liveStatus = !write ? 'none' : (!write.eventId ? 'local' : 'delayed');
@@ -1250,6 +1402,9 @@ const server = http.createServer(async (req, res) => {
       const writes = [
         enqueueCalendarWrite(a, aOldTitle, a.calendarTitle, 'swap-rooms'),
         enqueueCalendarWrite(b, bOldTitle, b.calendarTitle, 'swap-rooms'),
+        // 연장이 걸린 예약의 노란 연장 일정도 바뀐 호실로 다시 쓴다.
+        refreshExtensionWrite(a, 'swap-rooms'),
+        refreshExtensionWrite(b, 'swap-rooms'),
       ].filter(Boolean);
       pushUndoEntry('swap-rooms', `${aRoom.number}호 ↔ ${bRoom.number}호 맞바꾸기`, undoBefore.list, writes.map(w => w.id));
       persist();
@@ -1268,9 +1423,11 @@ const server = http.createServer(async (req, res) => {
       });
     }
     // ---- 호실 연장 (태경님 2026-12-11) ------------------------------------
-    // POST /api/bookings/:id/extension  {minutes:90|180|300, payment:'needed'|'paid'}
+    // POST /api/bookings/:id/extension  {minutes:90|180|300, payment:'needed'|'paid', date?}
     //   → 그 예약에 연장 상태 저장(호실 바탕 머스타드, 카드에 '연장 1시간 30분 (12:30) · 결제필요')
-    // POST /api/bookings/:id/extension  {cancel:true} → 연장 해제
+    //   → 구글 캘린더에 노란색(colorId 5) 종일 일정 "301호 연장 1시간 30분 결제필요"를
+    //     체크아웃 날에 1분 지연 큐로 넣는다(그 사이 실행취소하면 보내지 않는다).
+    // POST /api/bookings/:id/extension  {cancel:true} → 연장 해제 + 그 노란 일정 삭제
     // 둘 다 state.json에 남아 가족 모든 폰에서 같이 보이고, 실행취소 스택에도 쌓인다.
     if (p.startsWith('/api/bookings/') && p.endsWith('/extension') && req.method === 'POST') {
       const id = p.split('/')[3];
@@ -1283,11 +1440,33 @@ const server = http.createServer(async (req, res) => {
       before.snap(b);
       const room = roomById(b.roomId);
       const roomLabel = room ? room.number + '호' : b.roomId;
+      const prevExt = b.extension ? { ...b.extension } : null;
+      // 이전에 큐에 넣었지만 아직 안 나간 연장 쓰기는 새 결정으로 대체한다.
+      for (const w of calendarWrites) {
+        if (w.kind === 'extension' && w.bookingId === b.id && (w.status === 'delayed' || w.status === 'pending')) {
+          w.status = 'cancelled';
+          w.cancelledAt = new Date().toISOString();
+          w.resultNote = 'superseded(같은 연장을 다시 저장함)';
+        }
+      }
       let summary;
+      let extWrite = null;
       if (body.cancel === true || body.cancel === 'true') {
         if (!b.extension) return send(res, 400, { error: '이 호실에는 걸린 연장이 없습니다.', code: 'no_extension' });
         summary = `${roomLabel} ${b.guestName} 연장 취소`;
+        const prevTitle = prevExt && prevExt.calendarTitle ? prevExt.calendarTitle : extensionCalendarTitle(b, room, prevExt);
+        const prevDate = extensionDateFor(b, prevExt);
         b.extension = null;
+        if (prevExt && (prevExt.calendarEventId || prevTitle)) {
+          extWrite = enqueueExtensionWrite(b, {
+            action: 'delete',
+            eventId: prevExt.calendarEventId || null,
+            date: prevDate,
+            oldSummary: prevTitle,
+            prev: { summary: prevTitle, date: prevDate, eventId: prevExt.calendarEventId || null },
+            reason: 'extension-cancel',
+          });
+        }
       } else {
         const minutes = Number(body.minutes);
         if (![90, 180, 300].includes(minutes)) {
@@ -1295,16 +1474,54 @@ const server = http.createServer(async (req, res) => {
         }
         const payment = body.payment === 'paid' ? 'paid' : 'needed';
         const until = extensionUntil(minutes);
-        b.extension = { minutes, until, payment, at: new Date().toISOString() };
+        const at = new Date().toISOString();
+        const date = isoDay(body.date) || extensionDateFor(b, prevExt) || null;
+        b.extension = {
+          minutes, until, payment, at,
+          // 이미 만든 노란 일정이 있으면 그 id를 이어 쓴다(제목·결제상태만 고친다).
+          ...(prevExt && prevExt.calendarEventId ? { calendarEventId: prevExt.calendarEventId } : {}),
+        };
+        const title = extensionCalendarTitle(b, room, b.extension);
+        const oldTitle = prevExt ? (prevExt.calendarTitle || extensionCalendarTitle(b, room, prevExt)) : null;
+        const oldDate = prevExt ? extensionDateFor(b, prevExt) : null;
+        b.extension.calendarTitle = title;
+        b.extension.calendarDate = date;
         summary = `${roomLabel} ${b.guestName} 연장 ${extensionLabel(minutes)} (${until}) · ${payment === 'paid' ? '결제완료' : '결제필요'}`;
+        extWrite = enqueueExtensionWrite(b, {
+          action: 'upsert',
+          summary: title,
+          date,
+          oldSummary: oldTitle,
+          prev: prevExt ? { summary: oldTitle, date: oldDate, eventId: prevExt.calendarEventId || null } : null,
+          reason: 'extension',
+        });
       }
-      const entry = pushUndoEntry('extension', summary, before.list, []);
+      const entry = pushUndoEntry('extension', summary, before.list, [extWrite && extWrite.id].filter(Boolean));
       persist();
+      const delaySec = Math.round(CAL_DELAY_MS / 1000);
       return send(res, 200, {
         ok: true,
         booking: { id: b.id, roomId: b.roomId, guestName: b.guestName, extension: b.extension || null },
         extension: b.extension || null,
         extensionText: b.extension ? extensionText(b.extension) : '',
+        // 구글 캘린더 노란색 일정 예약: 무엇을 언제 보낼지 화면에서도 확인할 수 있게 돌려준다.
+        calendar: {
+          action: extWrite ? (extWrite.action === 'delete' ? 'delete' : 'upsert') : 'none',
+          queued: Boolean(extWrite),
+          writeId: extWrite ? extWrite.id : null,
+          title: extWrite ? extWrite.summary : (b.extension ? b.extension.calendarTitle : null),
+          date: extWrite ? extWrite.date : (prevExt ? extensionDateFor(b, prevExt) : null),
+          colorId: EXTENSION_COLOR_ID,
+          color: EXTENSION_COLOR_NAME,
+          eventId: b.extension ? (b.extension.calendarEventId || null) : null,
+          scheduledAt: extWrite ? extWrite.scheduledAt : null,
+          delaySec: extWrite ? delaySec : 0,
+          note: !extWrite
+            ? (b.extension ? '이미 같은 내용이라 캘린더를 다시 쓰지 않습니다.' : '지울 캘린더 연장 일정이 없습니다.')
+            : extWrite.action === 'delete'
+              ? `${delaySec}초 뒤 구글 캘린더의 노란 연장 일정을 지웁니다. 그 전에 실행취소하면 지우지 않습니다.`
+              : `${delaySec}초 뒤 구글 캘린더에 노란색으로 "${extWrite.summary}" 일정을 적습니다. 그 전에 실행취소하면 적지 않습니다.`,
+        },
         undo: { count: undoHistory.length, summary: entry.summary },
       });
     }
@@ -1373,7 +1590,10 @@ const server = http.createServer(async (req, res) => {
       if (body.note || body.error) w.resultNote = String(body.note || body.error).slice(0, 500);
       const b = bookings.find(x => x.id === w.bookingId);
       if (b) {
-        if (status === 'done') { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
+        if (w.kind === 'extension') {
+          if (status === 'done') applyExtensionWriteResult(b, w, body, w.completedAt);
+          else b.extension && (b.extension.calendarSyncError = w.resultNote || 'write failed');
+        } else if (status === 'done') { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
         else b.calendarTitleSyncError = w.resultNote || 'write failed';
       }
       persist();
