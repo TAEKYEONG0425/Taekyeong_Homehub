@@ -2537,6 +2537,57 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
   50% { transform: translateX(-50%) scale(.93); opacity: .7; }
 }
 
+/* ---------------------------------------- 베비치치(아기 몬치치) 상황별 초상 */
+/* 대기 화면 오른쪽 — 세탁·육아·밤·낮 상황에 따라 사진이 바뀐다.
+   사진마다 비율이 달라(16:9 세탁 ~ 세로 밤) 찌그러지거나 잘리지 않도록
+   폭·높이를 auto로 두고 max 값 안에서 비율 그대로 줄인다. */
+.mascot-img[data-situation] {
+  border-radius: 24px;
+  background: #fbf5ea;
+  box-shadow: 0 18px 40px rgba(120, 86, 40, .2);
+  object-fit: contain;
+  filter: none;
+}
+
+.app[data-panel="standby"] .mascot-img[data-situation] {
+  width: auto;
+  height: auto;
+  max-width: min(88%, 640px);
+  max-height: min(64vh, 72%);
+  border-radius: 24px;
+  box-shadow: 0 20px 44px rgba(120, 86, 40, .22);
+  filter: none;
+  animation: bebi-float 9s ease-in-out infinite;
+}
+
+/* 16:9 가로 사진(세탁기)은 폭을 먼저 채워 방 가운데에 넓게 놓는다. */
+.app[data-panel="standby"] .mascot-img[data-situation="laundry"] {
+  max-width: min(94%, 760px);
+  max-height: min(52vh, 60%);
+}
+
+/* 사진이 둥근 카드로 떠 있으니 뒤의 빛무리·바닥 그림자는 감춘다. */
+.app[data-panel="standby"] .mascot-stage.is-bebi { align-items: center; padding: 0 5% 6%; }
+.app[data-panel="standby"] .mascot-stage.is-bebi::before { display: none; }
+.app[data-panel="standby"] .mascot-stage.is-bebi .mascot-shadow { display: none; }
+
+@keyframes bebi-float {
+  0%, 100% { transform: translateY(0) rotate(-.4deg); }
+  50% { transform: translateY(-7px) rotate(.4deg); }
+}
+
+@media (max-width: 720px) {
+  .app[data-panel="standby"] .mascot-img[data-situation] {
+    max-width: 92%;
+    max-height: min(30vh, 92%);
+    border-radius: 20px;
+  }
+}
+@media (max-height: 520px) and (min-width: 620px) {
+  .app[data-panel="standby"] .mascot-img[data-situation] { max-height: 76%; }
+  .app[data-panel="standby"] .mascot-img[data-situation="laundry"] { max-height: 72%; }
+}
+
 /* 대기 화면 말풍선 — 몬치치 위에 둥둥 */
 .app[data-panel="standby"] .bubble {
   position: absolute;
@@ -2602,31 +2653,6 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
 }
 .frame-btn svg { width: 16px; height: 16px; }
 .frame-btn:hover { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-line); }
-
-/* 몬치치 거실 무대(/monchhichi-homehub/)로 가는 작은 길 — 눈에 띄지 않게 한 개만 */
-.stage-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  text-decoration: none;
-  border: 1px solid var(--line-strong);
-  background: #fff;
-  color: var(--ink-2);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 700;
-  border-radius: 999px;
-  padding: 0 11px;
-  min-height: 34px;
-}
-.stage-btn svg { width: 16px; height: 16px; opacity: .8; }
-.stage-btn:hover { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-line); }
-
-/* 좁은 태블릿(1024 이하)에서는 글자를 빼고 아이콘만 — 시계·날씨가 밀리지 않게 */
-@media (max-width: 1100px) {
-  .stage-btn { padding: 0 9px; }
-  .stage-btn span { display: none; }
-}
 
 /* 대기 화면 입력 시트 */
 #standby-sheet .sheet-actions { display: flex; align-items: center; gap: 8px; }
@@ -2705,7 +2731,6 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
   .app[data-panel="standby"] .bubble { top: 12px; left: 12px; right: 12px; padding: 11px 14px; }
   .standby-open { font-size: 11.5px; padding: 9px 16px; }
   .frame-btn { display: none; }
-  .stage-btn { display: none; }
 }
 
 @media (max-width: 480px) {

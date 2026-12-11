@@ -434,24 +434,26 @@ test('몬치치 포즈 — 화면 이미지와 추천 멘트가 바뀐다', asyn
   assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'lunch');
   assert.match(byId.get('mascot-img').alt || '', /점심/);
 
-  // 잠바 포즈는 말풍선에서도 옷을 챙기라고 한다.
+  // 추운 아침에는 잠바 포즈와 "따뜻한 잠바" 멘트가 준비된다(제어판 포즈).
   HH.state.weather = { temp: 3, cond: '맑음', icon: 'clear' };
-  HH.setPanel('standby');
-  HH.renderStandby(seoulAt(7, 30));
-  assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'cold');
-  assert.match(byId.get('bubble-text').textContent, /잠바/);
+  const cold = HH.monchPoseFor(seoulAt(7, 30));
+  assert.equal(cold.id, 'cold');
+  assert.match(cold.advice, /따뜻한 잠바/);
 
-  // 세탁이 끝났으면 빨래를 먼저 알려 준다.
+  // 세탁이 끝났으면 대기 화면은 빨래 사진·빨래 안내로 바뀐다.
   HH.state.washer.status = 'done';
-  HH.setStandbyBubble();
+  HH.setPanel('standby');
+  HH.setStandbyBubble(seoulAt(7, 30));
+  assert.equal(byId.get('mascot-img').getAttribute('src'), 'assets/bebichhichi-laundry.png');
   assert.match(byId.get('bubble-text').textContent, /빨래/);
   HH.state.washer.status = 'idle';
 });
 
-test('몬치치 포즈 — 톡 치면 기본 포즈로 반응한다', async () => {
+test('몬치치 톡 — 제어판은 기본 포즈, 대기 화면은 베비치치 사진을 지킨다', async () => {
   const { sandbox, byId } = createHarness(html);
   await new Promise((resolve) => setTimeout(resolve, 20));
   const HH = sandbox.HomeHub;
+  HH.setPanel('control');
   HH.state.weather = { temp: 20, cond: '맑음', icon: 'clear' };
   HH.applyMascotPose(seoulAt(12));
   assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'lunch');
@@ -459,6 +461,16 @@ test('몬치치 포즈 — 톡 치면 기본 포즈로 반응한다', async () =
   HH.mascotBoop();
   assert.equal(byId.get('mascot-img').getAttribute('src'), 'assets/monchhichi-cutout.png');
   assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'base');
+  assert.ok(String(byId.get('bubble-text').textContent || '').length > 0);
+
+  // 대기 화면에서는 아기 몬치치 사진을 그대로 두고 말풍선만 반응한다.
+  HH.setPanel('standby');
+  HH.applyBebiSituation(seoulAt(13));
+  const before = byId.get('mascot-img').getAttribute('src');
+  assert.equal(before, 'assets/bebichhichi-day.png');
+  HH.mascotBoop();
+  assert.equal(byId.get('mascot-img').getAttribute('src'), before);
+  assert.equal(byId.get('mascot-img').getAttribute('data-situation'), 'day');
 });
 
 test('몬치치 포즈 — 9장이 assets/poses에 있고 서버가 내보낸다', async (t) => {

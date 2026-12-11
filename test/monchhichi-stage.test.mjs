@@ -48,9 +48,10 @@ test('GET /monchhichi-homehub/ — 거실 무대 화면·스크립트·캐릭터
   assert.match(html, /href="style\.css"/);
   assert.match(html, /class="back-link" href="\/"/, '무대에서 홈허브로 돌아가는 길이 없습니다.');
 
-  // 루트 홈허브 화면에서 무대로 오는 작은 단추.
+  // 무대는 주소로만 남기고, 대기 화면에서는 별도 무대 단추를 두지 않는다(대기 화면 하나만 쓴다).
   const rootHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  assert.match(rootHtml, /href="\/monchhichi-homehub\/"/, '홈허브 화면에 몬치치 무대로 가는 단추가 없습니다.');
+  assert.doesNotMatch(rootHtml, /href="\/monchhichi-homehub\/?"/, '홈허브 화면에 별도 몬치치 무대 단추가 남아 있습니다.');
+  assert.doesNotMatch(rootHtml, /id="stage-btn"/, 'stage-btn 단추가 남아 있습니다.');
 
   const js = await fetch(`${s.base}/monchhichi-homehub/app.js`);
   assert.equal(js.status, 200);
