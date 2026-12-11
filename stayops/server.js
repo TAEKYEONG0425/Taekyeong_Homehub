@@ -61,6 +61,10 @@ let settings = state.settings;
 let roomControlLog = state.roomControlLog;
 let channelControlLog = state.channelControlLog || [];
 let channelBlocks = state.channelBlocks || [];
+// 작업 큐·브리지 상태는 state에 직접 둔다(큐가 배열을 교체할 수 있어 참조를 따로 잡지 않는다).
+if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
+if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
+if (!state.bridge.channels) state.bridge.channels = {};
 function persist() {
   state.bookings = bookings; state.pricingRules = pricingRules;
   state.competitors = competitors; state.nextBooking = nextBooking;
@@ -81,6 +85,13 @@ function publicSettings() {
   return { ...settings, partnerAccounts: masked };
 }
 const adapters = createAdapters();
+// 자동 마감 토글 기본값: 꺼짐. 켜야 15실 도달 시 실제 마감 작업이 큐에 바로 들어간다.
+if (settings.autoCloseChannels == null) settings.autoCloseChannels = false;
+
+// 5개 파트너 채널(아고다·여기어때·놀·꿀스테이·네이버) 실행 계획 + 작업 큐.
+const channels = require('./lib/channels');
+const queue = require('./lib/channels/queue');
+const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 
 // ---- Helpers ---------------------------------------------------------------
 // 날짜 계산은 lib/dates.js로 통일한다(로컬 성분 기반, KST 안전).
@@ -126,11 +137,29 @@ function refreshAutoBlocks(dates) {
       const block = { date: dateStr, channels: [...PARTNER_CHANNELS], reason: `예약 ${count}개 (16실 중 ${count}실 사용) — 남은 채널 자동 차단`, at: new Date().toISOString(), auto: true, active: true };
       channelBlocks.push(block);
       channelControlLog.push({ at: block.at, channel: 'all', action: 'auto-close', executor: 'rule-5', dryRun: false, applied: true, note: block.reason });
+      // 15실 도달: 파트너 5개 채널 마감 작업을 만든다.
+      // autoCloseChannels가 켜져 있으면 바로 pending_bridge(브리지가 실행),
+      // 꺼져 있으면 needs_approval(사장 승인 대기)로만 남긴다.
+      try {
+        queue.createJobs(state, {
+          channels: channels.LIST, action: 'close-today', date: dateStr,
+          dryRun: false, approved: Boolean(settings.autoCloseChannels),
+          requestedBy: 'rule-5', note: block.reason,
+        });
+      } catch (err) { console.warn('[stayops] 15실 자동 마감 작업 생성 실패:', err.message); }
       changes.push({ date: dateStr, action: 'auto-close', bookingsCount: count, channels: block.channels });
     } else if (count < 15 && active) {
       active.active = false;
       active.reopenedAt = new Date().toISOString();
       channelControlLog.push({ at: active.reopenedAt, channel: 'all', action: 'auto-reopen', executor: 'rule-5', dryRun: false, applied: true, note: `예약 ${count}개로 줄어서 닫혔던 채널 다시 열기` });
+      // 조기 퇴실·취소로 15실 미만이 되면 "1실 열기" 작업을 승인 대기로만 만든다(자동 실행 금지).
+      try {
+        queue.createJobs(state, {
+          channels: channels.LIST, action: 'open-today', date: dateStr,
+          dryRun: false, approved: false, requestedBy: 'rule-5',
+          note: `예약 ${count}개로 줄어 1실 열기 제안`,
+        });
+      } catch (err) { console.warn('[stayops] 1실 열기 제안 생성 실패:', err.message); }
       changes.push({ date: dateStr, action: 'auto-reopen', bookingsCount: count, channels: active.channels });
     }
   }
@@ -303,6 +332,131 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, roomGrid(date));
     }
     if (p === '/api/channels') return send(res, 200, CONFIG.channels);
+
+    // ---- 5개 파트너 채널 연동 (실행 계획 + 작업 큐 + 브리지) -----------------
+    // 서버는 작업만 만들고, 실제 사이트 조작은 세션을 가진 금콩 브라우저 브리지가 한다.
+    // 쿠키·비밀번호는 서버 파일에 저장하지 않는다(브리지는 "세션 보유 여부"만 보고).
+    const bridgeAuthed = () => BRIDGE_TOKEN !== '' && req.headers['x-stayops-bridge'] === BRIDGE_TOKEN;
+    const needBridge = () => send(res, 401, {
+      ok: false, error: '브리지 인증이 필요합니다.', code: 'bridge_auth_required',
+      hint: '환경변수 STAYOPS_BRIDGE_TOKEN과 x-stayops-bridge 헤더를 확인하세요.',
+    });
+    if (p === '/api/channels/status' && req.method === 'GET') {
+      const today = url.searchParams.get('date') || fmt(new Date());
+      return send(res, 200, {
+        ok: true,
+        today,
+        autoCloseChannels: Boolean(settings.autoCloseChannels),
+        bridge: {
+          bridgeId: state.bridge.bridgeId,
+          lastSeenAt: state.bridge.lastSeenAt,
+          connected: Boolean(state.bridge.lastSeenAt && (Date.now() - Date.parse(state.bridge.lastSeenAt)) < 10 * 60 * 1000),
+        },
+        channels: channels.LIST.map((c) => {
+          const st = queue.channelStatus(state, c.id, { today });
+          return {
+            id: c.id, name: c.name, kind: c.kind, partnerUrl: c.partnerUrl, sessionHint: c.sessionHint,
+            configured: Boolean((settings.partnerAccounts || {})[c.id] && (settings.partnerAccounts || {})[c.id].loginId),
+            ...st,
+          };
+        }),
+      });
+    }
+    if (p === '/api/channels/queue' && req.method === 'GET') {
+      if (!bridgeAuthed()) return needBridge();
+      queue.expireLeases(state); persist();
+      const limit = Number(url.searchParams.get('limit') || 20);
+      return send(res, 200, { ok: true, jobs: queue.listJobs(state, { status: url.searchParams.get('status'), channel: url.searchParams.get('channel'), limit }) });
+    }
+    if (p === '/api/channels/jobs' && req.method === 'GET') {
+      queue.expireLeases(state); persist();
+      const limit = Number(url.searchParams.get('limit') || 20);
+      return send(res, 200, { ok: true, jobs: queue.listJobs(state, { status: url.searchParams.get('status'), channel: url.searchParams.get('channel'), limit }) });
+    }
+    // 원클릭 3버튼의 공통 진입점. dryRun이면 모의 실행으로 기록만 하고 브리지로 넘기지 않는다.
+    // 실제 실행은 confirm:true(사람이 버튼으로 승인) 또는 autoCloseChannels 토글이 켜진 경우에만 큐에 넣는다.
+    if ((p === '/api/channels/close-today' || p === '/api/channels/open-today' || p === '/api/channels/sync') && req.method === 'POST') {
+      const body = await readJson(req);
+      const action = p.endsWith('close-today') ? 'close-today' : (p.endsWith('open-today') ? 'open-today' : 'sync');
+      const date = action === 'sync' ? (body.date || fmt(new Date())) : (body.date || fmt(new Date()));
+      const dryRun = body.dryRun === true;
+      const confirm = body.confirm === true;
+      const targets = channels.resolve(body.channels);
+      if (targets.length === 0) return send(res, 400, { ok: false, error: '대상 채널이 없습니다.' });
+      const approved = confirm || (action === 'close-today' && Boolean(settings.autoCloseChannels));
+      const result = queue.createJobs(state, {
+        channels: targets, action, date, dryRun, approved,
+        requestedBy: body.requestedBy || 'ui',
+        note: body.note || null,
+      });
+      persist();
+      if (dryRun) {
+        channelControlLog.push({ at: new Date().toISOString(), channel: 'all', action: `dry-${action}`, executor: 'queue', dryRun: true, applied: false, note: `${result.created.length}건 모의 실행` });
+        persist();
+      }
+      return send(res, 200, {
+        ok: true, dryRun, approved, action, date,
+        jobs: result.created,
+        skipped: result.skipped,
+        needsApproval: result.created.filter((j) => j.status === 'needs_approval').length,
+        pendingBridge: result.created.filter((j) => j.status === 'pending_bridge').length,
+        note: dryRun ? '모의 실행입니다. 실제 파트너센터에는 아무것도 적용하지 않았습니다.'
+          : (approved ? '작업을 큐에 넣었습니다. 브리지가 가져가면 실제로 적용합니다.' : '승인이 필요합니다(confirm:true 또는 autoCloseChannels).'),
+      });
+    }
+    // 채널별 동기화 단축 경로: POST /api/channels/:id/sync
+    // (열기/닫기는 아래 기존 /api/channels/:id/open|close 가 파트너 계정 확인까지 담당한다.)
+    if (p.startsWith('/api/channels/') && p.split('/')[4] === 'sync' && req.method === 'POST') {
+      const parts = p.split('/');
+      const adapter = channels.byId(parts[3]);
+      if (!adapter) return send(res, 404, { ok: false, error: `없는 채널입니다: ${parts[3]}` });
+      const body = await readJson(req);
+      const action = 'sync';
+      const date = body.date || fmt(new Date());
+      const dryRun = body.dryRun === true;
+      const approved = body.confirm === true || (action === 'close-today' && Boolean(settings.autoCloseChannels));
+      const result = queue.createJobs(state, { channels: [adapter], action, date, dryRun, approved, requestedBy: body.requestedBy || 'ui' });
+      persist();
+      return send(res, 200, { ok: true, action, date, dryRun, approved, jobs: result.created, skipped: result.skipped });
+    }
+    // 브리지: 작업 가져가기 → heartbeat → complete
+    if (p.startsWith('/api/channels/jobs/') && p.endsWith('/claim') && req.method === 'POST') {
+      if (!bridgeAuthed()) return needBridge();
+      const id = p.split('/')[4];
+      const body = await readJson(req);
+      try {
+        const lease = queue.claimJob(state, id, { bridgeId: body.bridgeId || null, leaseMs: body.leaseMs });
+        persist();
+        return send(res, 200, { ok: true, ...lease });
+      } catch (err) {
+        return send(res, err.code === 'no_job' ? 404 : 409, { ok: false, error: err.message, code: err.code || 'claim_failed' });
+      }
+    }
+    if (p.startsWith('/api/channels/jobs/') && p.endsWith('/heartbeat') && req.method === 'POST') {
+      if (!bridgeAuthed()) return needBridge();
+      const id = p.split('/')[4];
+      const body = await readJson(req);
+      try { const r = queue.heartbeatJob(state, id, { leaseToken: body.leaseToken, leaseMs: body.leaseMs }); persist(); return send(res, 200, r); }
+      catch (err) { return send(res, err.code === 'no_job' ? 404 : 409, { ok: false, error: err.message, code: err.code || 'heartbeat_failed' }); }
+    }
+    if (p.startsWith('/api/channels/jobs/') && p.endsWith('/complete') && req.method === 'POST') {
+      if (!bridgeAuthed()) return needBridge();
+      const id = p.split('/')[4];
+      const body = await readJson(req);
+      try {
+        const r = queue.completeJob(state, id, { leaseToken: body.leaseToken, ok: body.ok === true, applied: body.applied === true, evidence: body.evidence || null, error: body.error || null });
+        persist();
+        return send(res, 200, { ok: true, job: r.job });
+      } catch (err) { return send(res, err.code === 'no_job' ? 404 : 409, { ok: false, error: err.message, code: err.code || 'complete_failed' }); }
+    }
+    // 브리지 생존 보고(세션 보유 여부·마지막 동기화).
+    if ((p === '/api/channels/bridge/heartbeat' || p === '/api/channels/bridge/presence') && req.method === 'POST') {
+      if (!bridgeAuthed()) return needBridge();
+      const body = await readJson(req);
+      const r = queue.bridgeSeen(state, { bridgeId: body.bridgeId || null, channel: body.channel || null, hasSession: body.hasSession, lastSyncAt: body.lastSyncAt || null });
+      persist();
+      return send(res, 200, r);
+    }
     // 날짜별 자동 차단 기록 (15개 이상 예약 시 자동 닫기, 취소·조기 퇴실 시 재오픈).
     if (p === '/api/channels/blocks' && req.method === 'GET') {
       const date = url.searchParams.get('date');

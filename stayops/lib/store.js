@@ -60,6 +60,8 @@ function defaultState() {
       competitorRadiusKm: 3,
       partnerAccounts: {},
       browserExecutor: { location: 'oracle', host: '' },
+      // 15실 도달 시 채널 자동 마감 여부(기본 꺼짐). 켜면 브리지 작업이 바로 큐에 들어간다.
+      autoCloseChannels: false,
     },
     roomControlLog: [], // { at, roomId, action: checkin|checkout|clean|available, note }
     channelControlLog: [], // { at, channel, action: open|close, executor, dryRun, applied, note }
@@ -68,6 +70,9 @@ function defaultState() {
     // 해당 날짜 확정 숙박 예약이 15개 이상이면 자동 생성되고, 15개 미만으로
     // 줄면(취소·조기 퇴실) active=false로 다시 열린다.
     channelBlocks: [],
+    // 5개 파트너 채널 실행 작업 큐와 브리지 상태(세션 보유 여부만; 쿠키는 저장하지 않음).
+    channelJobs: [],
+    bridge: { bridgeId: null, lastSeenAt: null, channels: {} },
   };
 }
 
@@ -83,6 +88,10 @@ function normalize(state) {
   if (!Array.isArray(state.roomControlLog)) state.roomControlLog = [];
   if (!Array.isArray(state.channelControlLog)) state.channelControlLog = [];
   if (!Array.isArray(state.channelBlocks)) state.channelBlocks = [];
+  if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
+  if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
+  if (!state.bridge.channels) state.bridge.channels = {};
+  if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;
   if (typeof state.version !== 'number' || state.version < 4) state.version = 4;
   for (const b of state.bookings) {
     if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];

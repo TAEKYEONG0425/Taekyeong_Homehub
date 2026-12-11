@@ -15,9 +15,14 @@ function chName(id) { const c = channels.find(x => x.id === id); return c ? c.na
 // 채널 한 글자 배지 (야·때·아·꿀·네)
 const CH_SHORT = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', google: '구', manual: '직' };
 function chShort(id) { return CH_SHORT[id] || chName(id); }
-function addDays(s, n) { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+// 날짜는 로컬 성분으로만 계산한다. (예전 toISOString() 방식은 KST에서 하루 밀려
+// addDays가 같은 날짜를 돌려주고, 아래 반복문이 무한루프로 화면이 멈췄다.)
+function parseYmd(s) { const [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); }
+function ymdStr(dt) { return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`; }
+function addDays(s, n) { const d = parseYmd(s); d.setDate(d.getDate() + n); return ymdStr(d); }
 function dateList(base, n) { return Array.from({ length: n }, (_, i) => addDays(base, i)); }
-function weekdayOf(d) { return ['일', '월', '화', '수', '목', '금', '토'][new Date(d + 'T00:00:00').getDay()]; }
+function weekdayOf(d) { return ['일', '월', '화', '수', '목', '금', '토'][parseYmd(d).getDay()]; }
+function todayLocal() { return ymdStr(new Date()); }
 
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));

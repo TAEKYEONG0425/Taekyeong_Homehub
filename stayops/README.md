@@ -108,6 +108,52 @@ node server.js
   `oracle`(비권장) / `motel-pc`(모텔 PC) / `haemil-server`(haemil 전용 서버) / `custom`(직접 입력 호스트).
   자세한 채널별 필요 값은 `DESIGN.md` §5.3과 `GET /api/sync/spec`의 `openClose` 참조.
 
+## 5개 채널 실행 큐 + 브리지 (실연동 파이프라인)
+
+서버는 **작업(Job)만** 만들고, 실제 파트너센터 조작은 세션을 가진 **금콩 브라우저 브리지**가 한다.
+(오라클·haemil 1GB 서버에서 Chromium을 돌리지 않는다. 쿠키·비밀번호는 서버에 저장하지 않고,
+브리지는 "세션 보유 여부"만 보고한다.)
+
+- 어댑터: `lib/channels/{agoda,yeogi,nol,kkulstay,naver}.js` — 채널별 실제 화면 주소·단계(plan)만 정의.
+  실행 함수는 없다. `lib/channels/index.js`가 레지스트리, `lib/channels/queue.js`가 작업 큐다.
+- 작업 상태: `needs_approval`(사장 승인 대기) → `pending_bridge`(브리지가 가져갈 수 있음)
+  → `claimed`(lease) → `running` → `done` / `failed`. lease가 만료되면 다시 `pending_bridge`로 돌아간다.
+
+### API
+
+| 메서드·경로 | 인증 | 설명 |
+|---|---|---|
+| `GET /api/channels/status?date=` | 없음 | 5개 채널 배지용: `hasSession`·`lastSyncAt`·`todayClosed`·`pendingJobs`·`needsApproval`·`lastError`, `autoCloseChannels`, `bridge.connected` |
+| `POST /api/channels/close-today` | 없음 | `{ date?, channels?, dryRun?, confirm? }` — 5개(또는 지정) 마감 작업 생성 |
+| `POST /api/channels/open-today` | 없음 | `{ date?, channels?, confirm? }` — 1실 열기 작업 생성 |
+| `POST /api/channels/sync` | 없음 | `{ date?, channels? }` — 파트너센터 현황 읽기 작업 생성 |
+| `POST /api/channels/:id/sync` | 없음 | 채널 하나 동기화 |
+| `GET /api/channels/jobs?status=&limit=` | 없음 | 최근 작업 목록(화면 표시용) |
+| `GET /api/channels/queue?status=&limit=` | 브리지 | 브리지가 가져갈 작업 목록 |
+| `POST /api/channels/jobs/:id/claim` | 브리지 | `{ bridgeId?, leaseMs? }` → `{ leaseToken, leaseUntil, plan }` |
+| `POST /api/channels/jobs/:id/heartbeat` | 브리지 | `{ leaseToken }` — 실행 중 lease 연장 |
+| `POST /api/channels/jobs/:id/complete` | 브리지 | `{ leaseToken, ok, applied, evidence:{url,title,text,screenshotPath}, error }` |
+| `POST /api/channels/bridge/heartbeat` (=`/presence`) | 브리지 | `{ bridgeId, channel, hasSession, lastSyncAt }` |
+
+브리지 인증은 헤더 `x-stayops-bridge: <STAYOPS_BRIDGE_TOKEN>`이다. 환경변수가 비어 있으면
+claim·complete·heartbeat·queue 는 모두 **401**로 거절한다(실수로 열리지 않게).
+
+### 안전장치
+
+- 실제 실행 작업은 `confirm: true`(사람이 버튼으로 승인) 또는 설정 `autoCloseChannels: true`일 때만 `pending_bridge`로 들어간다.
+  그 전에는 `needs_approval`로만 남는다.
+- `dryRun: true`는 브리지로 넘기지 않고 `done`(applied:false, 모의 실행)으로만 기록한다.
+- 15실 도달 시: `autoCloseChannels`가 켜져 있으면 5개 채널 마감이 `pending_bridge`, 꺼져 있으면 `needs_approval`.
+  조기 퇴실로 15실 미만이 되면 `open-today`를 **승인 대기**로만 만든다(자동 실행 금지).
+- 브리지는 dry-run 작업을 받지 않는다. 실제 클릭은 `approved` 작업만.
+
+### 브리지 실행 순서(금콩)
+
+1. `POST /api/channels/bridge/heartbeat`로 채널별 `hasSession` 보고
+2. `GET /api/channels/queue?status=pending_bridge`로 작업 확인
+3. `POST /api/channels/jobs/:id/claim` → `plan.steps`대로 브라우저 조작(사람처럼 클릭)
+4. 화면 캡처 저장 후 `POST /api/channels/jobs/:id/complete`에 `evidence`와 함께 결과 보고
+
 ## 실연동 연결 방법 (키/자격증명 절대 코드에 넣지 말 것)
 
 연동은 **환경변수**로만 주입합니다. 키가 없으면 어댑터는 `configured: false`를 보고하고 동기화를 건너뜁니다.
@@ -141,7 +187,7 @@ node server.js
 ## 검증 (테스트)
 
 ```bash
-npm test            # node --test test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·조기 퇴실 재오픈·16개 초과 오버부킹 (32개)
+npm test            # test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js test/channels.test.js — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·조기 퇴실 재오픈·16개 초과 오버부킹 (32개)
 node --check server.js
 node --check public/app.js
 node server.js & curl http://localhost:3000/ | head
