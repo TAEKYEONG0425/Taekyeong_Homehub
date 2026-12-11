@@ -341,10 +341,12 @@ test('서버: SSE 헤더·keepalive·rev 브로드캐스트가 persist() 한 곳
   assert.match(server, /function sseCloseAll\(\)/);
 });
 
-test('index.html: app.js 캐시 버스트(?v=)를 올렸다', () => {
+test('index.html: app.js 캐시 버스트(?v=)가 이 기능 이전 버전보다 새것', () => {
   const m = /src="app\.js\?v=(\d{8}[a-z])"/.exec(html);
   assert.ok(m, 'app.js?v=... 태그가 없습니다');
-  assert.equal(m[1], '20261212j', 'app.js 캐시 버스트 버전이 올라가지 않았습니다');
+  // 정확한 값을 고정하지 않는다 — 앞으로 캐시 버스트를 또 올려도 이 테스트가 깨지지 않게.
+  // (20261212i = 실시간 동기화 이전 마지막 버전)
+  assert.ok(m[1] >= '20261212j', `app.js 캐시 버스트가 올라가지 않았습니다: ${m[1]}`);
 });
 
 // ---- 4. 정리(서버 종료) ------------------------------------------------------
