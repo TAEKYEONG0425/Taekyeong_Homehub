@@ -12,9 +12,11 @@ const path = require('path');
 // 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 4,
+    version: 5,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
+    nextCalendarWrite: 1,
+    calendarWrites: [],
     bookings: [
       { id: 'B0001', roomId: 'R302', typeId: 'DLX', channel: 'naver', guestName: '홍*동', checkIn: '2026-12-11', checkOut: '2026-12-13', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
       { id: 'B0002', roomId: 'R303', typeId: 'DLX', channel: 'yeogi', guestName: '김*수', checkIn: '2026-12-11', checkOut: '2026-12-12', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
@@ -89,6 +91,9 @@ function normalize(state) {
   if (!Array.isArray(state.channelControlLog)) state.channelControlLog = [];
   if (!Array.isArray(state.channelBlocks)) state.channelBlocks = [];
   if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
+  // 호실 변경 → 구글 캘린더 제목 쓰기 큐 (OAuth를 가진 쪽이 읽어 처리)
+  if (!Array.isArray(state.calendarWrites)) state.calendarWrites = [];
+  if (typeof state.nextCalendarWrite !== 'number') state.nextCalendarWrite = 1;
   if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
   if (!state.bridge.channels) state.bridge.channels = {};
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;

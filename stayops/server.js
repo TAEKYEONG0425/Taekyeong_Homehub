@@ -19,6 +19,26 @@ const PUBLIC = path.join(__dirname, 'public');
 const STATE_FILE = process.env.STATE_FILE
   ? path.resolve(process.env.STATE_FILE)
   : path.join(__dirname, 'data', 'state.json');
+// 채널 파트너 계정 비밀번호는 state.json이 아니라 별도 로컬 파일에만 둔다.
+// data/ 폴더는 배포 압축에서 제외되므로 재배포해도 덮어써지지 않고,
+// 이 파일은 GitHub에도 절대 올라가지 않는다(.gitignore data/).
+const SECRETS_FILE = process.env.CHANNEL_SECRETS_FILE
+  ? path.resolve(process.env.CHANNEL_SECRETS_FILE)
+  : path.join(path.dirname(STATE_FILE), 'channel-secrets.json');
+function loadChannelSecrets() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch (_) { return {}; }
+}
+function saveChannelSecrets(obj) {
+  fs.mkdirSync(path.dirname(SECRETS_FILE), { recursive: true });
+  const tmp = SECRETS_FILE + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, SECRETS_FILE);
+  try { fs.chmodSync(SECRETS_FILE, 0o600); } catch (_) { /* ignore */ }
+}
+let channelSecrets = loadChannelSecrets();
 
 // ---- Config (editable: motel name, rooms, base prices) --------------------
 // 해밀스테이 실제 호실: 3층 301,302,303,305,306,307,308,309 /
@@ -75,6 +95,8 @@ let settings = state.settings;
 let roomControlLog = state.roomControlLog;
 let channelControlLog = state.channelControlLog || [];
 let channelBlocks = state.channelBlocks || [];
+let calendarWrites = Array.isArray(state.calendarWrites) ? state.calendarWrites : [];
+let nextCalendarWrite = Number(state.nextCalendarWrite) || 1;
 // 작업 큐·브리지 상태는 state에 직접 둔다(큐가 배열을 교체할 수 있어 참조를 따로 잡지 않는다).
 if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
 if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
@@ -85,6 +107,8 @@ function persist() {
   state.settings = settings; state.roomControlLog = roomControlLog;
   state.channelControlLog = channelControlLog;
   state.channelBlocks = channelBlocks;
+  state.calendarWrites = calendarWrites;
+  state.nextCalendarWrite = nextCalendarWrite;
   saveState(STATE_FILE, state);
 }
 // 파트너 계정은 응답·로그에 절대 평문으로 나가지 않는다.
@@ -266,6 +290,66 @@ function withOverbooked(list) {
   const over = overbookedIds();
   return list.map(b => ({ ...b, overbooked: over.has(b.id) }));
 }
+
+// ---- 호실 변경 → 구글 캘린더 제목 쓰기 큐 ----------------------------------
+// haemil 서버에는 구글 OAuth가 없다. 여기서는 "어떤 일정(eventId)의 제목을
+// 무엇으로 바꿀지"만 큐에 쌓고, OAuth를 가진 쪽(워크스페이스의
+// scripts/stayops/flush-calendar-writes.py → `gog calendar update`)이
+// pending을 읽어 실제 캘린더 제목을 고친 뒤 complete로 닫는다.
+const CALENDAR_WRITE_KEEP = 300;
+function roomById(id) { return CONFIG.rooms.find(r => r.id === id) || null; }
+function bookingTitleFor(b, room) {
+  return buildCalendarTitle({
+    roomNumber: room ? room.number : null,
+    typeId: b.typeId, kind: b.kind, guestName: b.guestName,
+    channel: b.channel, transport: b.transport, timeRange: b.timeRange,
+  });
+}
+function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
+  if (!b) return null;
+  if (oldSummary && newSummary && oldSummary === newSummary) return null; // 바뀐 게 없음
+  const write = {
+    id: 'W' + String(nextCalendarWrite++).padStart(4, '0'),
+    eventId: b.calendarEventId || null,
+    bookingId: b.id,
+    roomId: b.roomId || null,
+    date: b.checkIn || null,
+    oldSummary: oldSummary || null,
+    newSummary: newSummary || null,
+    reason: reason || 'assign-room',
+    status: 'pending',
+    attempts: 0,
+    createdAt: new Date().toISOString(),
+    completedAt: null,
+    note: b.calendarEventId ? null : '캘린더 이벤트 연결 없음(수기 예약) — 제목만 로컬에 반영',
+  };
+  calendarWrites.push(write);
+  if (calendarWrites.length > CALENDAR_WRITE_KEEP) calendarWrites.splice(0, calendarWrites.length - CALENDAR_WRITE_KEEP);
+  return write;
+}
+function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }
+// 두 예약을 room만 바꿔치기할 수 있는지 검사: 상품 타입(미니→디럭스는 가능,
+// 디럭스→미니는 불가)과 바뀐 뒤 같은 방에 다른 예약이 겹치는지.
+function swapBlockers(a, b) {
+  const aRoom = roomById(a.roomId), bRoom = roomById(b.roomId);
+  if (!aRoom || !bRoom) return '두 예약 모두 호실이 배정되어 있어야 맞바꿀 수 있습니다.';
+  const rank = { MINI: 1, DLX: 2 };
+  const fits = (typeId, roomTypeId) => {
+    if (!typeId || !roomTypeId) return true;
+    const t = rank[typeId], r = rank[roomTypeId];
+    if (t === undefined || r === undefined) return typeId === roomTypeId;
+    return r >= t;
+  };
+  if (!fits(a.typeId, bRoom.typeId)) return `${bRoom.number}호는 ${aRoom.number}호보다 좁은 미니룸이라 ${a.guestName} 예약을 옮길 수 없습니다.`;
+  if (!fits(b.typeId, aRoom.typeId)) return `${aRoom.number}호는 ${bRoom.number}호보다 좁은 미니룸이라 ${b.guestName} 예약을 옮길 수 없습니다.`;
+  const clash = (self, targetRoomId, otherId) => bookings.find(x => x.id !== self.id && x.id !== otherId &&
+    x.status === 'confirmed' && x.roomId === targetRoomId && x.checkIn < self.checkOut && self.checkIn < x.checkOut);
+  const clashA = clash(a, b.roomId, b.id);
+  if (clashA) return `${bRoom.number}호에 ${a.checkIn}~${a.checkOut} 기간에 다른 예약(${clashA.id})이 있어 맞바꿀 수 없습니다.`;
+  const clashB = clash(b, a.roomId, a.id);
+  if (clashB) return `${aRoom.number}호에 ${b.checkIn}~${b.checkOut} 기간에 다른 예약(${clashB.id})이 있어 맞바꿀 수 없습니다.`;
+  return null;
+}
 // 호실판(4x4)용 층별 객실 상태. 폰은 층당 8실을 4칸씩 2줄,
 // PC는 8칸 한 줄로 보여준다 (프론트에서 같은 데이터를 쓴다).
 // 상태: free(공실) / occupied(숙박) / dayuse(대실) / overbooked(숙박 겹침).
@@ -388,7 +472,7 @@ const server = http.createServer(async (req, res) => {
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks });
+      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
@@ -428,6 +512,69 @@ const server = http.createServer(async (req, res) => {
           };
         }),
       });
+    }
+    // ---- 채널 파트너 계정(아이디·비밀번호) ----------------------------------
+    // 비밀번호는 GitHub에 올리지 않고 haemil 서버의 data/channel-secrets.json
+    // (권한 600)에만 저장한다. 목록은 마스킹만, 값은 명시적 reveal 요청에만 돌려준다.
+    if (p === '/api/channels/credentials' && req.method === 'GET') {
+      return send(res, 200, {
+        ok: true,
+        storage: 'data/channel-secrets.json (서버 로컬, GitHub 미포함)',
+        channels: channels.LIST.map((c) => {
+          const s = channelSecrets[c.id] || {};
+          const acct = (settings.partnerAccounts || {})[c.id] || {};
+          return {
+            id: c.id, name: c.name,
+            loginId: s.loginId || acct.loginId || null,
+            passwordSet: Boolean(s.password || acct.password),
+            updatedAt: s.updatedAt || acct.updatedAt || null,
+          };
+        }),
+      });
+    }
+    if (p.startsWith('/api/channels/') && p.endsWith('/credentials')) {
+      const channelId = p.split('/')[3];
+      if (!channels.byId(channelId)) return send(res, 404, { ok: false, error: `없는 채널입니다: ${channelId}` });
+      if (req.method === 'GET') {
+        const s = channelSecrets[channelId] || {};
+        const acct = (settings.partnerAccounts || {})[channelId] || {};
+        const reveal = url.searchParams.get('reveal') === '1';
+        return send(res, 200, {
+          ok: true, id: channelId,
+          loginId: s.loginId || acct.loginId || null,
+          password: reveal ? (s.password || acct.password || '') : undefined,
+          passwordSet: Boolean(s.password || acct.password),
+          updatedAt: s.updatedAt || acct.updatedAt || null,
+        });
+      }
+      if (req.method === 'POST') {
+        const body = await readJson(req);
+        const prev = channelSecrets[channelId] || {};
+        const next = { ...prev };
+        if (typeof body.loginId === 'string') next.loginId = body.loginId.trim();
+        if (typeof body.password === 'string' && body.password !== '') next.password = body.password;
+        if (body.clearPassword === true) delete next.password;
+        next.updatedAt = new Date().toISOString();
+        channelSecrets[channelId] = next;
+        saveChannelSecrets(channelSecrets);
+        // 아이디만 설정에 동기화(비밀번호는 state.json에 넣지 않는다).
+        if (next.loginId) {
+          settings.partnerAccounts = settings.partnerAccounts || {};
+          settings.partnerAccounts[channelId] = {
+            ...(settings.partnerAccounts[channelId] || {}),
+            loginId: next.loginId,
+            updatedAt: next.updatedAt,
+          };
+          persist();
+        }
+        return send(res, 200, {
+          ok: true, id: channelId,
+          loginId: next.loginId || null,
+          passwordSet: Boolean(next.password),
+          updatedAt: next.updatedAt,
+          note: '서버 로컬 data/channel-secrets.json 에만 저장했습니다(GitHub 미포함).',
+        });
+      }
     }
     if (p === '/api/channels/queue' && req.method === 'GET') {
       if (!bridgeAuthed()) return needBridge();
@@ -666,25 +813,114 @@ const server = http.createServer(async (req, res) => {
         guestName: b.guestName, channel: b.channel, transport: b.transport, timeRange: b.timeRange,
       });
       b.calendarTitle = newTitle;
+      // 실제 구글 캘린더 제목 수정은 OAuth를 가진 쪽이 큐를 읽어 처리한다.
+      const write = enqueueCalendarWrite(b, oldTitle, newTitle, 'assign-room');
       persist();
-      // 실제 구글 캘린더 제목 업데이트는 API 경로(스텁) — 토큰 없으면 not-configured.
-      let calendarUpdate;
-      if (!b.calendarEventId) {
-        calendarUpdate = { status: 'skipped', reason: '캘린더 이벤트 연결 없음 (수기/샘플 예약)' };
-      } else {
-        try {
-          const r = await adapters.google.updateEventTitle(b.calendarEventId, newTitle);
-          calendarUpdate = { status: r.dryRun ? 'stub-dry-run' : 'ok', applied: r.applied, eventId: b.calendarEventId, oldTitle, newTitle, note: r.note };
-        } catch (err) {
-          calendarUpdate = { status: 'not-configured', eventId: b.calendarEventId, oldTitle, newTitle, reason: err.message };
-        }
-      }
+      const calendarUpdate = {
+        status: 'queued', writeId: write ? write.id : null, eventId: b.calendarEventId || null,
+        oldTitle, newTitle,
+        note: b.calendarEventId
+          ? '제목 쓰기 큐에 넣었습니다. OAuth를 가진 쪽(flush-calendar-writes)이 실제 캘린더에 반영합니다.'
+          : '캘린더 이벤트 연결 없음(수기 예약) — 제목은 로컬에만 반영',
+      };
       return send(res, 200, {
         booking: { ...b, overbooked: overbookedIds().has(b.id) },
         // 배정된 호실의 타입(재고 차감 기준)과 상품 타입(요금 기준)을 함께 돌려준다.
         roomTypeId: room.typeId || null, productTypeId: b.typeId || null,
         calendarTitle: newTitle, calendarUpdate,
       });
+    }
+    // 두 예약의 호실을 맞바꾸기(방 이동 대신 서로 교환).
+    // body: { bookingIdA, bookingIdB } 또는 { bookingId, targetRoomId, date }
+    if (p === '/api/bookings/swap-rooms' && req.method === 'POST') {
+      const body = await readJson(req);
+      const a = bookings.find(x => x.id === (body.bookingIdA || body.bookingId));
+      if (!a) return send(res, 404, { error: '바꿀 예약을 찾을 수 없습니다.', code: 'booking_not_found' });
+      let b = null;
+      if (body.bookingIdB) {
+        b = bookings.find(x => x.id === body.bookingIdB) || null;
+      } else if (body.targetRoomId) {
+        const date = body.date || a.checkIn;
+        b = bookings.find(x => x.id !== a.id && x.status === 'confirmed' && x.roomId === body.targetRoomId &&
+          (x.kind === 'dayuse' ? x.checkIn === date : (x.checkIn <= date && date < x.checkOut))) || null;
+      }
+      if (!b) return send(res, 404, { error: '상대 예약을 찾을 수 없습니다.', code: 'counterpart_not_found' });
+      if (a.id === b.id) return send(res, 400, { error: '같은 예약끼리는 바꿀 수 없습니다.' });
+      if (a.status !== 'confirmed' || b.status !== 'confirmed') {
+        return send(res, 400, { error: '확정된 예약끼리만 맞바꿀 수 있습니다.' });
+      }
+      if (!a.roomId || !b.roomId) return send(res, 400, { error: '두 예약 모두 호실이 배정되어 있어야 맞바꿀 수 있습니다.' });
+      if (a.roomId === b.roomId) return send(res, 400, { error: '같은 호실끼리는 바꿀 수 없습니다.' });
+      const blocker = swapBlockers(a, b);
+      if (blocker) return send(res, 409, { error: blocker, code: 'swap_blocked' });
+      const aRoom = roomById(a.roomId), bRoom = roomById(b.roomId);
+      const aOldTitle = a.calendarTitle, bOldTitle = b.calendarTitle;
+      // 호실만 교환한다. 상품·요금 타입(typeId)은 그대로 둔다.
+      a.roomId = bRoom.id; b.roomId = aRoom.id;
+      a.assignment = 'assigned'; b.assignment = 'assigned';
+      a.calendarTitle = bookingTitleFor(a, bRoom);
+      b.calendarTitle = bookingTitleFor(b, aRoom);
+      const writes = [
+        enqueueCalendarWrite(a, aOldTitle, a.calendarTitle, 'swap-rooms'),
+        enqueueCalendarWrite(b, bOldTitle, b.calendarTitle, 'swap-rooms'),
+      ].filter(Boolean);
+      persist();
+      const over = overbookedIds();
+      return send(res, 200, {
+        ok: true,
+        swapped: [
+          { id: a.id, guestName: a.guestName, fromRoomId: bRoom.id, roomId: a.roomId, calendarTitle: a.calendarTitle },
+          { id: b.id, guestName: b.guestName, fromRoomId: aRoom.id, roomId: b.roomId, calendarTitle: b.calendarTitle },
+        ],
+        calendarWrites: writes.map(w => ({ id: w.id, bookingId: w.bookingId, eventId: w.eventId, oldSummary: w.oldSummary, newSummary: w.newSummary })),
+        overbooked: [a.id, b.id].filter(id => over.has(id)),
+      });
+    }
+    // ---- 구글 캘린더 제목 쓰기 큐 (OAuth를 가진 쪽이 읽어간다) ----------------
+    if (p === '/api/calendar/writes/pending' && req.method === 'GET') {
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 100, CALENDAR_WRITE_KEEP);
+      const pending = pendingCalendarWrites();
+      return send(res, 200, {
+        ok: true,
+        count: pending.length,
+        writes: pending.slice(0, limit).map(w => ({
+          ...w,
+          guestName: (bookings.find(b => b.id === w.bookingId) || {}).guestName || null,
+          checkIn: (bookings.find(b => b.id === w.bookingId) || {}).checkIn || null,
+          calendarLinked: Boolean(w.eventId),
+        })),
+      });
+    }
+    if (p === '/api/calendar/writes' && req.method === 'GET') {
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 50, CALENDAR_WRITE_KEEP);
+      return send(res, 200, { ok: true, total: calendarWrites.length, writes: calendarWrites.slice(-limit).reverse() });
+    }
+    if (p.startsWith('/api/calendar/writes/') && p.endsWith('/complete') && req.method === 'POST') {
+      const id = p.split('/')[4];
+      const body = await readJson(req);
+      const w = calendarWrites.find(x => x.id === id);
+      if (!w) return send(res, 404, { error: '쓰기 작업이 없습니다.', code: 'write_not_found' });
+      const status = body.status === 'failed' ? 'failed' : 'done';
+      w.status = status;
+      w.completedAt = new Date().toISOString();
+      w.attempts = Number(w.attempts || 0) + 1;
+      if (body.eventId) w.eventId = body.eventId;
+      if (body.note || body.error) w.resultNote = String(body.note || body.error).slice(0, 500);
+      const b = bookings.find(x => x.id === w.bookingId);
+      if (b) {
+        if (status === 'done') { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
+        else b.calendarTitleSyncError = w.resultNote || 'write failed';
+      }
+      persist();
+      return send(res, 200, { ok: true, write: w });
+    }
+    if (p.startsWith('/api/calendar/writes/') && p.endsWith('/retry') && req.method === 'POST') {
+      const id = p.split('/')[4];
+      const w = calendarWrites.find(x => x.id === id);
+      if (!w) return send(res, 404, { error: '쓰기 작업이 없습니다.', code: 'write_not_found' });
+      w.status = 'pending'; w.completedAt = null; w.resultNote = null;
+      persist();
+      return send(res, 200, { ok: true, write: w });
     }
     if (p.startsWith('/api/bookings/') && req.method === 'PATCH') {
       const id = p.split('/')[3];

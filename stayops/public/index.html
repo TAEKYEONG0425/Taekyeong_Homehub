@@ -96,11 +96,11 @@
         <div class="un-block" id="unassignedCard">
           <div class="un-head">
             <b>미배정 <span id="unassignedCount" class="badge">0건</span></b>
-            <span class="hint">카드를 선택 → 빈 방을 누르세요</span>
+            <span class="hint">카드를 빈 방으로 끌어다 놓으세요</span>
           </div>
           <div id="unassignedList" class="unassigned-list"></div>
         </div>
-        <p class="hint board-hint">빈 방 카드를 누르면 선택해 둔 미배정 손님이 바로 배정됩니다.</p>
+        <p class="hint board-hint">카드를 빈 방에 끌어다 놓으면 배정·방 이동, 이미 손님이 있는 방에 놓으면 두 방이 맞바뀝니다. (마우스·터치 모두) 빈 방을 눌러 배정하는 예전 방식도 그대로 됩니다.</p>
       </section>
 
       <!-- ② 7일 달력 -->
@@ -114,7 +114,19 @@
       </section>
     </div>
 
-    <!-- 채널 실행 작업: 기본 접힘 -->
+    <!-- 예약 목록: 기본 접힘 (실행 작업보다 위) -->
+    <section class="card bookings-card">
+      <button id="bookingsToggle" class="jobs-toggle" type="button" aria-expanded="false">
+        <span class="chev" aria-hidden="true">▶</span>
+        <span id="bookingsToggleText">예약 목록 보기</span>
+        <span class="hint inline" id="bookingCount"></span>
+      </button>
+      <div id="bookingsBody" class="jobs-body" hidden>
+        <div class="tablewrap"><table id="bookingTable"><thead><tr><th>예약</th><th>객실</th><th>채널</th><th>손님</th><th>기간</th><th>요금</th><th>상태</th><th></th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 채널 실행 작업: 기본 접힘 (예약 목록 아래) -->
     <section class="card jobs-card">
       <button id="jobsToggle" class="jobs-toggle" type="button" aria-expanded="false">
         <span class="chev" aria-hidden="true">▶</span>
@@ -126,15 +138,6 @@
         <div id="jobList" class="job-list"><div class="summary">작업 목록 확인 중…</div></div>
         <button id="jobRefreshBtn" type="button" class="btn-ghost">작업 목록 새로고침</button>
       </div>
-    </section>
-
-    <!-- 예약 목록 -->
-    <section class="card">
-      <div class="card-head">
-        <h2>예약 목록</h2>
-        <span class="hint inline" id="bookingCount"></span>
-      </div>
-      <div class="tablewrap"><table id="bookingTable"><thead><tr><th>예약</th><th>객실</th><th>채널</th><th>손님</th><th>기간</th><th>요금</th><th>상태</th><th></th></tr></thead><tbody></tbody></table></div>
     </section>
 
     <!-- Google Calendar (.ics) -->
@@ -226,12 +229,8 @@
         <label class="check"><input type="checkbox" id="setAutoClose"> 15실 차면 채널 자동 마감 (autoCloseChannels) — 기본 꺼짐</label>
         <div id="bridgeStatus" class="summary">브리지 연결 상태: 확인 중…</div>
         <h3>채널 파트너 계정</h3>
-        <p class="hint">파트너 사이트 계정 아이디만 저장합니다. 비밀번호는 여기에 입력하지 않습니다. 비워두면 현행 유지됩니다.</p>
-        <label>아고다 파트너 계정 <input id="setAcct-agoda" placeholder="현행 유지"></label>
-        <label>여기어때 파트너 계정 <input id="setAcct-yeogi" placeholder="현행 유지"></label>
-        <label>놀 파트너 계정 <input id="setAcct-nol" placeholder="현행 유지"></label>
-        <label>꿀스테이 파트너 계정 <input id="setAcct-kkulstay" placeholder="현행 유지"></label>
-        <label>네이버 파트너 계정 <input id="setAcct-naver" placeholder="현행 유지"></label>
+        <p class="hint">아이디만 표시합니다. 비밀번호는 화면·서버·GitHub에 남기지 않고, 로그인 세션은 금콩 브라우저 브리지가 금고에서 직접 사용합니다.</p>
+        <div id="partnerAccounts" class="partner-list"><div class="summary">채널 상태 확인 중…</div></div>
         <button type="submit">설정 저장</button>
         <span id="settingsMsg"></span>
       </form>
