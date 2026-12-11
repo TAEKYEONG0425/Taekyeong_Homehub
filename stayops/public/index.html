@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212j">
+<link rel="stylesheet" href="style.css?v=20261212k">
 </head>
 <body>
 <header class="app-header">
@@ -32,6 +32,8 @@
     <span class="kpi" id="kpiStay">숙박 <b>—</b></span>
     <span class="kpi" id="kpiDayuse">대실 <b>—</b></span>
     <button class="kpi kpi-link" id="kpiUnassigned" type="button" title="미배정 예약 보기">미배정 <b>0</b></button>
+    <!-- 상단 요약 줄 오른쪽 끝 새로고침 — 누르면 최신 데이터·화면을 바로 다시 받는다(2026-12-12 금콩 요청) -->
+    <button id="topRefreshBtn" class="top-refresh" type="button" aria-label="새로고침" title="최신 데이터로 새로고침">↻</button>
   </div>
 
   <!-- 상단 채널 상태 칩 줄·마감/열기/동기화 빠른 버튼은 헤더에서 뺐다(서브 탭과 겹침).
@@ -177,7 +179,8 @@
     </section>
   </section>
 
-  <!-- ④ 예약 · 작업 탭: 예약 목록 · 채널 관리 · 채널 실행 작업 · Google Calendar(.ics) 가져오기 -->
+  <!-- ④ 예약 · 작업 탭: 채널 관리 · 예약 목록(기본 접힘).
+       [실행 작업 보기]·[Google Calendar 가져오기]는 2026-12-12 태경 님 요청으로 설정 화면(tab-settings) 맨 밑으로 옮겼다. -->
   <section id="tab-work" class="tabpage">
 
     <!-- 채널 관리: 헤더에서 내려온 채널 상태 칩과 마감·열기·동기화 버튼 -->
@@ -196,41 +199,16 @@
       </div>
     </section>
 
-    <!-- 예약 목록: 이 탭에서는 기본 펼침 -->
+    <!-- 예약 목록: 기본 접힘 — 탭을 열면 제목 줄만 보이고, 누르면 펼쳐진다(2026-12-12 태경 님 요청) -->
     <section class="card bookings-card">
-      <button id="bookingsToggle" class="jobs-toggle" type="button" aria-expanded="true">
+      <button id="bookingsToggle" class="jobs-toggle" type="button" aria-expanded="false" aria-controls="bookingsBody">
         <span class="chev" aria-hidden="true">▶</span>
-        <span id="bookingsToggleText">예약 목록 접기</span>
+        <span id="bookingsToggleText">예약 목록 보기</span>
         <span class="hint inline" id="bookingCount"></span>
       </button>
-      <div id="bookingsBody" class="jobs-body">
+      <div id="bookingsBody" class="jobs-body" hidden>
         <div class="tablewrap"><table id="bookingTable"><thead><tr><th>예약</th><th>객실</th><th>채널</th><th>손님</th><th>기간</th><th>요금</th><th>상태</th><th></th></tr></thead><tbody></tbody></table></div>
       </div>
-    </section>
-
-    <!-- 채널 실행 작업: 기본 펼침 -->
-    <section class="card jobs-card">
-      <button id="jobsToggle" class="jobs-toggle" type="button" aria-expanded="true">
-        <span class="chev" aria-hidden="true">▶</span>
-        <span id="jobsToggleText">채널 실행 작업 접기</span>
-        <span id="jobCount" class="badge">확인 중</span>
-      </button>
-      <div id="jobsBody" class="jobs-body">
-        <p class="hint">최근 실행 작업입니다. 실제 파트너센터 조작은 세션을 가진 브리지가 수행하고, 여기에는 요청·모의 실행·결과만 남습니다.</p>
-        <div id="jobList" class="job-list"><div class="summary">작업 목록 확인 중…</div></div>
-        <button id="jobRefreshBtn" type="button" class="btn-ghost">작업 목록 새로고침</button>
-      </div>
-    </section>
-
-    <!-- Google Calendar (.ics) -->
-    <section class="card ics-card">
-      <details open>
-        <summary>Google Calendar 가져오기 (.ics)</summary>
-        <p class="hint"><a href="/api/calendar/sample.ics" download>샘플 .ics 다운로드</a> — Google Calendar에서 내보낸 .ics를 아래에 붙여넣으면 파싱 결과(후보)를 보여줍니다. 실제 예약으로 확정하지 않습니다.</p>
-        <textarea id="icsText" rows="4" placeholder="BEGIN:VCALENDAR …"></textarea>
-        <button id="icsBtn" type="button" class="btn-ghost">.ics 파싱 (dry-run)</button>
-        <div id="icsOut"></div>
-      </details>
     </section>
 
     <p class="page-note" id="dataNote">이 화면의 예약·가격·경쟁가 숫자는 모두 샘플/데모 데이터입니다. 실제 예약이 아닙니다.</p>
@@ -308,6 +286,34 @@
         <span id="settingsMsg"></span>
       </form>
     </section>
+
+    <!-- ↓ 예약 · 작업 탭에서 설정 맨 밑으로 옮긴 두 섹션(2026-12-12 태경 님 요청).
+         평소엔 깔끔하게 접혀 있고 필요할 때만 눌러 펼친다. 화면 배선은 그대로 살아 있다. -->
+
+    <!-- 채널 실행 작업: 기본 접힘 -->
+    <section class="card jobs-card" id="channelJobsCard">
+      <button id="jobsToggle" class="jobs-toggle" type="button" aria-expanded="false" aria-controls="jobsBody">
+        <span class="chev" aria-hidden="true">▶</span>
+        <span id="jobsToggleText">실행 작업 보기</span>
+        <span id="jobCount" class="badge">확인 중</span>
+      </button>
+      <div id="jobsBody" class="jobs-body" hidden>
+        <p class="hint">최근 실행 작업입니다. 실제 파트너센터 조작은 세션을 가진 브리지가 수행하고, 여기에는 요청·모의 실행·결과만 남습니다.</p>
+        <div id="jobList" class="job-list"><div class="summary">작업 목록 확인 중…</div></div>
+        <button id="jobRefreshBtn" type="button" class="btn-ghost">작업 목록 새로고침</button>
+      </div>
+    </section>
+
+    <!-- Google Calendar (.ics): 기본 접힘 -->
+    <section class="card ics-card" id="icsImportCard">
+      <details>
+        <summary>구글 캘린더 가져오기 (.ics)</summary>
+        <p class="hint"><a href="/api/calendar/sample.ics" download>샘플 .ics 다운로드</a> — Google Calendar에서 내보낸 .ics를 아래에 붙여넣으면 파싱 결과(후보)를 보여줍니다. 실제 예약으로 확정하지 않습니다.</p>
+        <textarea id="icsText" rows="4" placeholder="BEGIN:VCALENDAR …"></textarea>
+        <button id="icsBtn" type="button" class="btn-ghost">.ics 파싱 (dry-run)</button>
+        <div id="icsOut"></div>
+      </details>
+    </section>
   </section>
   </div>
 </main>
@@ -383,6 +389,6 @@
 <script src="daily-view.js?v=20261212d"></script>
 <script src="rules-view.js?v=20261212d"></script>
 <script src="touch-dnd.js?v=20261212d"></script>
-<script src="app.js?v=20261212j"></script>
+<script src="app.js?v=20261212k"></script>
 </body>
 </html>

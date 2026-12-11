@@ -4,7 +4,9 @@
 //  [채널 색 6종] 여기어때 #E53935 · 야놀자(놀) #1E88E5 · 꿀스테이 #EAB308 · 네이버 #03C75A
 //                · 아고다 #7E57C2 · 현금/카드 #6B7280
 //    → 채널 칩 · 범례 · 호실 카드 배지 · 일정 배지 전체에 같은 색
-//  [호실 칸 배경 3종] 연장(노랑, 최우선) · 대실(연한 파랑, 기존 유지) · 연박 2박 이상(안쪽 배경만 연한 연두 #DCFCE7, 테두리는 채널 색 유지)
+//  [호실 칸 배경 3종] 연장(노랑, 최우선) · 대실(연한 파랑 #eff6ff→#dbeafe) · 연박 2박 이상(안쪽 배경만 연한 연두 #DCFCE7, 테두리는 채널 색 유지)
+//    → 대실 바탕은 2026-12-12 금콩 요청으로 흐린 보랏빛(#fafaff→#eff0ff)에서 연한 파랑(#eff6ff→#dbeafe)으로 바꿨다
+//      (연박 연두 #DCFCE7와 대비가 선명하게). 테두리는 채널 색 그대로.
 //  [주간 달력 밀도]
 //   1) 날짜 칸 폭 = 컨테이너의 1/7 → 390px(폴드 접힘)에서도 정확히 7일(일주일)이 한 화면에
 //   2) 펼침 상태는 구글 캘린더식 얇은 1줄 칩 최대 6개 + '··· (+N)' 요약 (전체는 [오늘 일정 보기])
@@ -87,13 +89,18 @@ test('주간 달력 칩도 같은 색을 쓴다 (칩 배경 = 채널 색 막대)
 });
 
 // ---- 호실 칸 배경 3종 --------------------------------------------------------
-test('호실 칸 배경: 연장 노랑(최우선) · 대실 연한 파랑(기존) · 연박은 안쪽만 연두(#DCFCE7)', () => {
+test('호실 칸 배경: 연장 노랑(최우선) · 대실 연한 파랑(#dbeafe) · 연박은 안쪽만 연두(#DCFCE7)', () => {
   // 연장 — 기존 머스타드/연한 노랑 유지
   const ext = rule('#roomBoard .room-card.extended');
   assert.ok(ext, '연장 칸 규칙이 없음');
   assert.match(ext, /background:linear-gradient\(180deg,#F8DF86,#F4D56D/);
-  // 대실 — 기존 연한 보라·파랑 유지
-  assert.match(rule('.room-card.occupied.dayuse'), /background:linear-gradient\(180deg,#fafaff,#eff0ff\)/);
+  // 대실 — 연한 파랑(#eff6ff→#dbeafe). 흐린 보랏빛(#fafaff/#eff0ff)은 2026-12-12 폐기
+  const day = rule('.room-card.occupied.dayuse');
+  assert.ok(day, '대실 칸 규칙이 없음');
+  assert.match(day, /background:linear-gradient\(180deg,#eff6ff 0%,#dbeafe 100%\)/);
+  assert.doesNotMatch(day, /#fafaff|#eff0ff/, '옛 보랏빛 바탕이 남아 있음');
+  // 대실도 테두리는 건드리지 않는다(채널 색 유지)
+  assert.doesNotMatch(day, /border/, '대실 칸이 테두리를 덮으면 채널 색이 사라진다');
   // 연박 — 안쪽 배경만 연한 연두
   const long = rule('#roomBoard .room-card.occupied.tone-long');
   assert.ok(long, '연박 칸(.tone-long) 규칙이 없음');
