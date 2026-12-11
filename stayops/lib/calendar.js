@@ -33,6 +33,15 @@ const VALID_ROOM_NUMBERS = new Set([
 const ROOM_NUMBER_RE = /^(30[12356789]|50[12356789])$/;
 function isOurRoomNumber(n) { return VALID_ROOM_NUMBERS.has(String(n || '')); }
 
+// ---- 호실 연장 표시 일정 (예약이 아니다) --------------------------------------
+// StayOps가 연장을 저장하면 구글 캘린더에 노란색 종일 일정을 따로 적는다:
+//   "301호 연장 1시간 30분 결제필요" / "305호 연장 3시간 결제완료"
+// 실제 캘린더에는 손으로 적은 "508연장-1만 연장완료", "306-1:30 연장" 같은 제목도 있다.
+// 이런 일정을 예약으로 다시 읽어 들이면 없는 손님이 생기므로 반드시 걸러 낸다.
+// (대실 "307대실-우나현(연장)15-20"은 진짜 예약이므로 앞자리가 '연장'이 아니다.)
+const EXTENSION_TITLE_RE = /^\s*\d{3}\s*(?:호)?(?!\s*(?:디럭스|미니룸|미니|대실))[^\n]{0,20}?연\s*장/;
+function isExtensionTitle(title) { return EXTENSION_TITLE_RE.test(String(title == null ? '' : title)); }
+
 // "306디럭스-황선민(때)도" 같은 제목을 파싱한다.
 // 예약 제목이 아니면 null을 반환한다 (노르·해밀·개인 일정 등).
 // 호실 범위를 벗어난 제목(예: "201디럭스-...")은 파싱은 되지만
@@ -107,4 +116,5 @@ module.exports = {
   CHANNEL_BY_CODE, CODE_BY_CHANNEL, TRANSPORT_BY_CHAR, CHAR_BY_TRANSPORT,
   isOurRoomNumber, parseCalendarTitle, buildCalendarTitle, VALID_ROOM_NUMBERS,
   replaceRoomNumber, titleForRoom, LEADING_ROOM_RE,
+  EXTENSION_TITLE_RE, isExtensionTitle,
 };

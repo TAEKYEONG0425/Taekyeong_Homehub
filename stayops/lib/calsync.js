@@ -19,7 +19,7 @@
 //
 // 이벤트 ID는 Calendar API id와 CalendarApp id가 '@google.com' 접미사만 다를 수
 // 있어 접미사를 떼고 비교한다(같은 일정을 다른 id로 두 번 만들지 않게).
-const { parseCalendarTitle } = require('./calendar');
+const { parseCalendarTitle, isExtensionTitle } = require('./calendar');
 const D = require('./dates');
 
 // gog Calendar API 결과는 start/end 가 {date} 또는 {dateTime} 객체다.
@@ -42,6 +42,9 @@ function normEventId(id) {
 
 function normalizeEvent(ev, roomTypes, rooms) {
   const title = titleOf(ev);
+  // StayOps가 쓴 연장 표시 일정("301호 연장 1시간 30분 결제필요")은 예약이 아니다.
+  // 캘린더→StayOps 동기화가 이걸 새 예약으로 만들면 없는 손님이 생긴다.
+  if (isExtensionTitle(title)) return { skip: true, reason: '연장 표시 일정(예약 아님)', ev };
   const parsed = parseCalendarTitle(title);
   if (!parsed) return { skip: true, reason: '예약 제목 형식이 아님 (객실 예약이 아닌 일정)', ev };
   if (parsed.roomNumber && !parsed.validRoom) {
