@@ -165,3 +165,20 @@ test('취소된 예약은 칸도 만들지 않는다', () => {
   assert.deepEqual(card.cells.map(c => c.bookingId), ['B1']);
   assert.equal(card.cellCount, 1);
 });
+
+// ---- 칸 배경 색 (태경님 2026-12-12 최종 색상 규칙) ------------------------------
+//   연장(노랑) 최우선 > 대실(연한 파랑) > 연박 2박 이상(연한 연두) > 일반 1박(기본)
+test('칸 색상: 연장이 가장 먼저, 그다음 대실, 그다음 연박(2박 이상), 나머지는 1박', () => {
+  // 연장이 걸린 숙박 — 연박이어도 연장(노랑)이 최우선
+  assert.equal(R.cellTone(stay({ extension: { minutes: 90, payment: 'needed' }, checkIn: '2026-12-12', checkOut: '2026-12-15' })), 'ext');
+  // 대실
+  assert.equal(R.cellTone(dayuse()), 'dayuse');
+  // 2박·3박 연박 — 연한 연두
+  assert.equal(R.cellTone(stay({ checkIn: '2026-12-12', checkOut: '2026-12-14' })), 'long');
+  assert.equal(R.cellTone(stay({ checkIn: '2026-12-12', checkOut: '2026-12-15' })), 'long');
+  // 1박은 기본
+  assert.equal(R.cellTone(stay({ checkIn: '2026-12-12', checkOut: '2026-12-13' })), 'single');
+  // 연장이 취소된 예약은 연박 규칙으로 돌아간다
+  assert.equal(R.cellTone(stay({ extension: null, checkIn: '2026-12-12', checkOut: '2026-12-15' })), 'long');
+  assert.equal(R.cellTone(null), 'single');
+});

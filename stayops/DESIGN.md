@@ -61,7 +61,7 @@ stayops/
 ```json
 {
   "id": "B0001", "roomId": "R301", "typeId": "DLX",
-  "channel": "naver",            // naver | yeogi | nol | kkulstay | agoda | google | manual
+  "channel": "naver",            // naver | yeogi | nol | kkulstay | agoda | google | cash | card
   "guestName": "홍*동",          // 샘플은 마스킹
   "checkIn": "2026-12-11", "checkOut": "2026-12-13",
   "nights": 2, "pricePerNight": 85000, "totalPrice": 170000,
@@ -93,12 +93,16 @@ stayops/
 | id | 이름 | 색상 | 비고 |
 |---|---|---|---|
 | naver | 네이버 | #03C75A | |
-| yeogi | 여기어때 | #FF5A5F | |
-| nol | 놀 (NOL/야놀자) | #7B61FF | |
-| kkulstay | 꿀스테이 | #FFB300 | |
-| agoda | 아고다 | #FF6B35 | |
-| google | Google Calendar | #4285F4 | 직접/캘린더 동기화 |
-| manual | 직접/전화 | #607D8B | 수기 입력 |
+| yeogi | 여기어때 | #E53935 | |
+| nol | 놀 (NOL/야놀자) | #1E88E5 | |
+| kkulstay | 꿀스테이 | #EAB308 | |
+| agoda | 아고다 | #7E57C2 | |
+| google | Google Calendar | #4285F4 | 캘린더 동기화 원본(예약 채널 아님) |
+| cash | 현금 | #6B7280 | 현장 결제 — 채널 표기 없는 예약 중 '카드'가 없으면 현금 |
+| card | 카드 | #6B7280 | 현장 결제 — 제목/이름에 '카드'가 있으면 카드 |
+
+옛 `manual`(직접/전화) 채널은 폐지됐다(2026-12-12). 이미 저장된 manual/direct 예약은
+로드할 때 제목·이름을 보고 `card` 또는 `cash`로 바로잡는다(`lib/store.js` normalize).
 
 ### 3.4 pricingRules (가격 규칙)
 

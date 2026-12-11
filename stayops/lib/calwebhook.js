@@ -100,6 +100,11 @@ function describe(cfg) {
 //     { secret, action:'deleteExtension', eventId?, key:<bookingId>, date }
 //     연장은 처음 만들 때는 eventId가 없다. Apps Script가 만들어서 돌려주는 eventId를
 //     StayOps가 예약의 extension.calendarEventId에 저장하고, 다음 수정·삭제부터 그 id를 쓴다.
+//  3) 새 예약 일정(kind:'create') — '+ 예약 추가'로 넣은 수기 예약을 해밀스테이 캘린더에
+//     종일 일정으로 만든다 (태경님 2026-12-12).
+//     { secret, action:'create', summary, date:'YYYY-MM-DD', endDate:'YYYY-MM-DD', allDay:true, description? }
+//     → { ok:true, eventId, title, created:true }. 돌려받은 eventId를 예약의 calendarEventId에
+//       바로 저장해 이후 방 이동·연장·입실취소도 같은 일정을 고친다.
 async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   if (!cfg || !cfg.enabled) return { ok: false, error: 'webhook_disabled' };
   if (typeof fetchImpl !== 'function') return { ok: false, error: 'fetch_unavailable' };
@@ -120,6 +125,16 @@ async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs =
       payload.summary = summary;
       payload.colorId = String((write && write.colorId) || '5');
     }
+  } else if (kind === 'create') {
+    // 새 예약 일정 — eventId 없이 만들고, 만든 eventId를 돌려받는다.
+    const summary = String((write && (write.summary || write.newSummary)) || '');
+    if (!summary) return { ok: false, error: 'no_new_summary' };
+    payload.action = 'create';
+    payload.summary = summary;
+    if (write && write.date) payload.date = String(write.date).slice(0, 10);
+    if (write && write.endDate) payload.endDate = String(write.endDate).slice(0, 10);
+    payload.allDay = true;
+    if (write && write.description) payload.description = String(write.description);
   } else {
     if (!eventId) return { ok: false, error: 'no_event_id' };
     const newSummary = String((write && write.newSummary) || '');

@@ -301,10 +301,12 @@ test('assign-room: eventId 없는 수기 예약은 웹훅을 부르지 않고 �
     roomId: 'R303', typeId: 'DLX', channel: 'manual', guestName: '수기손님',
     checkIn: '2026-12-27', checkOut: '2026-12-28', calendarTitle: '카드 10',
   });
+  // 예약 추가는 캘린더에 새 일정을 만드는 요청(kind:'create')을 보낸다 — 이 테스트는 제목 쓰기만 본다.
+  const titlePushes = () => received.filter(x => x.body && x.body.action !== 'create');
   const { status, body } = await api(`/api/bookings/${b.id}/assign-room`, json({ roomId: 'R306' }));
   assert.equal(status, 200, JSON.stringify(body));
   assert.equal(body.calendarUpdate.status, 'local');
-  assert.equal(received.length, 0, 'eventId 없으면 웹훅 호출 없음');
+  assert.equal(titlePushes().length, 0, 'eventId 없으면 제목 수정 웹훅은 부르지 않는다');
   // 지연이 지나면 로컬 완료로 닫힌다(구글에 보낼 것이 없음)
   const w = await waitFor(async () => {
     const x = await writeById(body.calendarUpdate.writeId);

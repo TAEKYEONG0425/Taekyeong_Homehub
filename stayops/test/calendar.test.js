@@ -74,7 +74,10 @@ test('파서: 실 캘린더 변형 (분 단위 시간, 현장(현), 채널 없�
   const c = parseCalendarTitle('303디럭스-카드5만');
   assert.equal(c.roomNumber, '303');
   assert.equal(c.guestName, '카드5만');
-  assert.equal(c.channel, 'manual');
+  // 채널 표기가 없어도 제목에 '카드'가 있으면 카드 — '직접/전화'(manual)는 폐지 (2026-12-12)
+  assert.equal(c.channel, 'card');
+  // 채널 표기도 '카드'도 없으면 현금
+  assert.equal(parseCalendarTitle('303디럭스-김현장도').channel, 'cash');
   // 괄호 메모·결제 안내가 붙은 비정형 제목은 예약으로 읽지 않는다
   assert.equal(parseCalendarTitle('306이다영(이른입실)14시 2만 결재요망'), null);
   // 제목 생성도 분 단위 시간과 현장 채널을 되살린다
@@ -225,15 +228,16 @@ test('assign-room: 미배정 예약에 호실 지정하면 제목 앞에 호실�
   assert.equal(body.booking.roomId, 'R309');
   assert.equal(body.booking.assignment, 'assigned');
   assert.equal(body.calendarTitle, '309미니-윤승주(때)차');
-  // 제목 쓰기는 1분 지연 큐에 들어간다(OAuth를 가진 쪽이 1분 뒤 반영 / 그 전 실행취소면 취소)
-  assert.equal(body.calendarUpdate.status, 'delayed');
+  // 캘린더 반영은 즉시(1분 대기 없음). 이 테스트는 웹훅 없이 돌기 때문에
+  // 바로 보내지 못하고 pending(30분 백업 대기)으로 남는다.
+  assert.equal(body.calendarUpdate.status, 'pending');
   assert.match(body.calendarUpdate.writeId, /^W\d{4}$/);
   assert.equal(body.calendarUpdate.newTitle, '309미니-윤승주(때)차');
-  assert.ok(body.calendarUpdate.scheduledAt);
+  assert.match(body.calendarUpdate.note, /30분 백업/);
   const queued = await api('/api/calendar/writes?limit=50');
   const w = queued.body.writes.find(x => x.id === body.calendarUpdate.writeId);
-  assert.ok(w, '쓰기 큐에 지연(delayed)으로 들어가야 함');
-  assert.equal(w.status, 'delayed');
+  assert.ok(w, '쓰기 큐에 남아 있어야 함');
+  assert.equal(w.status, 'pending');
   assert.equal(w.reason, 'assign-room');
   // 실캘린더 이벤트가 연결된 예약이므로 eventId가 함께 담긴다
   assert.ok(w.eventId, 'eventId가 큐에 담겨야 함');

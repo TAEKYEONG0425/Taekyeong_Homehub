@@ -297,6 +297,12 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .rc-empty::before{content:"＋";font-weight:900;opacity:.7}
 .room-card.occupied{border-left:3px solid var(--ch,#607d8b);padding-left:7px}
 .room-card.occupied.dayuse{background:linear-gradient(180deg,#fafaff,#eff0ff);border-color:var(--purple-line);border-left-color:var(--ch,#5b5bd6)}
+/* 칸 배경 색 최종 규칙 (태경님 2026-12-12) — 연장(노랑) 최우선 > 대실(연한 파랑) > 연박 2박 이상(연한 연두) > 1박(기본 흰·크림)
+   연장은 #roomBoard .room-card.extended(머스타드)가, 대실은 위 .dayuse가 맡고,
+   여기는 그 둘이 아닌 연박 칸만 칠한다. 색은 room-card.js cellTone 이 정한다. */
+#roomBoard .room-card.occupied.tone-long{background:linear-gradient(180deg,#F6FDF9,#DCFCE7);border-color:#86EFAC}
+#roomBoard .room-card.occupied.tone-long .rc-type.t-dlx{background:rgba(255,255,255,.85)}
+#roomBoard .room-card.occupied.tone-long .rc-amt{background:rgba(255,255,255,.75)}
 .room-card.occupied.move{background:linear-gradient(180deg,#fffaf3,#fff2e2);border-color:var(--orange-line);border-left-color:var(--orange)}
 .rc-top{display:flex;align-items:flex-start;gap:2px;width:100%;min-width:0}
 /* 첫 줄 왼쪽: 호실 번호 + 상품 타입(디럭스 / 디럭스-연박(2박) / 미니↑ …) */
@@ -307,12 +313,11 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
   padding:0 4px;border-radius:5px;color:#fff;white-space:nowrap;letter-spacing:-.02em;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.28);
 }
-.rc-ch.ch-nol{background:#FF3478}
-.rc-ch.ch-yeogi{background:#FF3B5C}
-.rc-ch.ch-agoda{background:#6C2FF2}
-.rc-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
+.rc-ch.ch-nol{background:#1E88E5}
+.rc-ch.ch-yeogi{background:#E53935}
+.rc-ch.ch-agoda{background:#7E57C2}
+.rc-ch.ch-kkulstay{background:#EAB308;color:#3A2A00}
 .rc-ch.ch-naver{background:#03C75A}
-.rc-ch.ch-direct{background:#607D8B}
 .rc-ch.ch-cash{background:#6B7280}
 /* 현금·카드 배지는 둘 다 회색(#6B7280)으로 통일 — 글자('현금'·'카드')로 구분한다 (태경님 2026-12-12) */
 .rc-ch.ch-card{background:#6B7280}
@@ -444,20 +449,36 @@ body.dragging-active{user-select:none}
 .wday.today .wday-body{background:#fffdf7}
 .wday-body{display:flex;flex-direction:column;gap:2px;padding:3px}
 .wempty2{text-align:center;color:#c3c8d1;font-size:10px;padding:10px 0}
-.wchip{display:flex;align-items:center;gap:2px;min-height:19px;padding:2px 3px;border-radius:6px;color:#fff;font-size:9.5px;font-weight:800;white-space:nowrap;overflow:hidden;box-shadow:0 1px 1px rgba(16,24,40,.12)}
-.wc-ch{display:inline-flex;align-items:center;justify-content:center;flex:none;width:13px;height:13px;border-radius:4px;background:rgba(255,255,255,.25);font-size:8px;font-weight:900}
-.wc-room{font-weight:900}
-.wc-name{font-size:9px;font-weight:700;opacity:.95;overflow:hidden;text-overflow:ellipsis}
-.wc-nights{font-size:8px;font-weight:800;background:rgba(255,255,255,.22);border-radius:4px;padding:0 3px}
-.wc-tag{font-size:8px;font-weight:900;background:rgba(255,255,255,.9);color:#4b46c9;border-radius:4px;padding:0 3px}
-.wchip.day{background:linear-gradient(95deg,#5b5bd6,#7d6bf2)}
-.wchip.move{box-shadow:0 0 0 1.5px #f0a04b}
+/* 펼친 주간 달력의 얇은 1줄 칩 (태경님 2026-12-12 · 구글 캘린더식 컴팩트 요약)
+   왼쪽 색막대가 채널 색(--ch)이다. 한 칸에 최대 6개(WEEK_CHIP_MAX), 넘으면 .wmore '··· (+N)'. */
+.wchip{display:flex;align-items:center;gap:3px;height:16px;min-height:16px;padding:0 4px 0 0;border-radius:4px;
+  background:#f3f4f6;color:var(--ink);font-size:9.5px;font-weight:800;white-space:nowrap;overflow:hidden;box-shadow:none}
+.wc-bar{flex:none;width:3px;align-self:stretch;border-radius:4px 0 0 4px;background:var(--ch,#6B7280);margin-right:1px}
+.wc-room{font-weight:900;flex:none}
+.wc-name{font-size:9px;font-weight:700;color:var(--ink-2);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.wc-nights{flex:none;font-size:8px;font-weight:800;background:#e7e9ee;border-radius:4px;padding:0 3px;color:var(--ink-2)}
+.wc-tag{font-size:8px;font-weight:900;background:#e9e6ff;color:#4b46c9;border-radius:4px;padding:0 3px;flex:none}
+.wchip.day{background:#f3f1ff}
+.wchip.day .wc-bar{background:#7d6bf2}
+.wchip.move{box-shadow:inset 0 0 0 1.5px #f0a04b}
+/* 6개를 넘는 예약 — 한 줄로 접어 보여 주고, 누르면 그 날 전체 일정을 [오늘 일정 보기]에 편다 */
+.wmore{display:flex;align-items:center;height:16px;min-height:16px;border:0;background:transparent;color:#8b8b94;
+  font-size:9px;font-weight:900;padding:0 2px;cursor:pointer;white-space:nowrap;letter-spacing:-.02em;border-radius:4px}
+.wmore:hover{background:#eceef2;color:var(--ink-2)}
 .ob-badge{position:absolute;top:-5px;right:-4px;background:#b71c1c;color:#fff;border-radius:999px;min-width:14px;height:14px;font-size:9px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;padding:0 3px;box-shadow:0 1px 3px rgba(0,0,0,.3)}
 .summary-line{margin-top:10px;font-size:10.5px;color:var(--muted);line-height:1.55}
 .summary-line b{color:var(--ink-2)}
 .legend{display:flex;flex-wrap:wrap;gap:4px 9px;justify-content:flex-end}
 .legend .lg{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;color:var(--muted);white-space:nowrap}
 .legend .lg i{width:8px;height:8px;border-radius:3px;display:inline-block}
+/* 좁은 폰(≤480px · 폴드 접힘 390px) — 날짜 칸을 64px로 줄여 한 화면에 5~7일이 나란히 보인다.
+   가운데 고정 선택 프레임(--wcal-cell)과 날짜별 스크롤 스냅은 그대로 둔다 (태경님 2026-12-12). */
+@media (max-width:480px){
+  .weekstrip{--wcal-cell:64px}
+  .wday-body{gap:2px;padding:2px}
+  .wchip{font-size:9px;height:15px;min-height:15px;padding-right:3px}
+  .wmore{height:15px;min-height:15px}
+}
 
 /* ---------- 일간 일정 (오늘 일정) — 제목을 자르지 않고 전체 보기 --------------
    통합 달력 화면 **맨 아래**(메모 아래) 접이식 카드. 기본은 접힌 바 한 줄이고,
@@ -501,12 +522,11 @@ body.dragging-active{user-select:none}
 .dv-type.k-day{background:var(--purple-bg);color:#4b46c9}
 .dv-kind{flex:none;font-size:9.5px;font-weight:900;border-radius:5px;padding:0 4px;line-height:1.5;background:#fff1d6;color:#a5550d;white-space:nowrap}
 .dv-ch{flex:none;font-size:9.5px;font-weight:900;line-height:1.5;padding:0 5px;border-radius:5px;color:#fff;letter-spacing:-.02em;box-shadow:inset 0 1px 0 rgba(255,255,255,.28);white-space:nowrap}
-.dv-ch.ch-nol{background:#FF3478}
-.dv-ch.ch-yeogi{background:#FF3B5C}
-.dv-ch.ch-agoda{background:#6C2FF2}
-.dv-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
+.dv-ch.ch-nol{background:#1E88E5}
+.dv-ch.ch-yeogi{background:#E53935}
+.dv-ch.ch-agoda{background:#7E57C2}
+.dv-ch.ch-kkulstay{background:#EAB308;color:#3A2A00}
 .dv-ch.ch-naver{background:#03C75A}
-.dv-ch.ch-direct{background:#607D8B}
 .dv-ch.ch-cash{background:#6B7280}
 .dv-ch.ch-card{background:#6B7280}
 .dv-ch.ch-google{background:#4285F4}
@@ -603,12 +623,11 @@ body.dragging-active{user-select:none}
 /* 채널 풀네임 배지 — 호실 카드(.rc-ch)와 같은 로고색 */
 .un-ch{flex:none;font-size:8.5px;font-weight:900;line-height:1.45;padding:0 4px;border-radius:5px;color:#fff;
   white-space:nowrap;letter-spacing:-.02em;box-shadow:inset 0 1px 0 rgba(255,255,255,.28)}
-.un-ch.ch-nol{background:#FF3478}
-.un-ch.ch-yeogi{background:#FF3B5C}
-.un-ch.ch-agoda{background:#6C2FF2}
-.un-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
+.un-ch.ch-nol{background:#1E88E5}
+.un-ch.ch-yeogi{background:#E53935}
+.un-ch.ch-agoda{background:#7E57C2}
+.un-ch.ch-kkulstay{background:#EAB308;color:#3A2A00}
 .un-ch.ch-naver{background:#03C75A}
-.un-ch.ch-direct{background:#607D8B}
 .un-ch.ch-cash{background:#6B7280}
 .un-ch.ch-card{background:#6B7280}
 .un-ch.ch-google{background:#4285F4}

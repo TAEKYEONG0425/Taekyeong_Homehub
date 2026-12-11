@@ -11,7 +11,7 @@ const path = require('path');
 const { loadState, saveState } = require('./lib/store');
 const { parseIcs, SAMPLE_ICS } = require('./lib/ics');
 const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
-const { parseCalendarTitle, buildCalendarTitle, titleForRoom, isOurRoomNumber, removeRoomNumber } = require('./lib/calendar');
+const { parseCalendarTitle, buildCalendarTitle, titleForRoom, isOurRoomNumber, removeRoomNumber, channelFromText } = require('./lib/calendar');
 const boardMeta = require('./public/board-meta');
 const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boardMeta;
 const calsync = require('./lib/calsync');
@@ -80,18 +80,18 @@ const CONFIG = {
   ],
   rooms: VALID_ROOM_NUMBERS.map((n) => ({ id: `R${n}`, number: n, floor: Number(n[0]), typeId: KNOWN_ROOM_TYPES[n] || null })),
   channels: [
+    // 최종 채널 색상 6종 (태경님 2026-12-12 확정) — 채널 칩·범례·호실 카드 배지·일정 배지 모두 이 색.
     { id: 'naver', name: '네이버', color: '#03C75A' },
-    { id: 'yeogi', name: '여기어때', color: '#FF3B5C' },
-    { id: 'nol', name: '놀 (NOL)', color: '#7B61FF' },
-    { id: 'kkulstay', name: '꿀스테이', color: '#FFB300' },
-    { id: 'agoda', name: '아고다', color: '#6C2FF2' },
+    { id: 'yeogi', name: '여기어때', color: '#E53935' },
+    { id: 'nol', name: '놀 (NOL)', color: '#1E88E5' },
+    { id: 'kkulstay', name: '꿀스테이', color: '#EAB308' },
+    { id: 'agoda', name: '아고다', color: '#7E57C2' },
     { id: 'google', name: 'Google Calendar', color: '#4285F4' },
-    // 현장 결제는 현금·카드를 따로 고른다(태경님 2026-12-11). 기존 데이터의 'manual'(직접/전화)은
-    // legacy 표시로 남겨 읽기만 되게 하고, 새 예약 선택지에서는 뺀다.
-    // 현금·카드는 둘 다 회색(#6B7280)으로 통일한다(태경님 2026-12-12) — 배지 글자로 구분된다.
+    // 현장 결제는 현금·카드 둘로 나눠 받는다. 둘 다 회색(#6B7280)으로 통일하고
+    // 배지 글자('현금'·'카드')로 구분한다. '직접/전화'(manual) 채널은 폐지했다
+    // (태경님 2026-12-12) — 기존 manual 예약은 로드할 때 card/cash로 정규화된다(lib/store.js).
     { id: 'cash', name: '현금', color: '#6B7280', offline: true },
     { id: 'card', name: '카드', color: '#6B7280', offline: true },
-    { id: 'manual', name: '직접/전화', color: '#607D8B', offline: true, legacy: true },
   ],
 };
 
@@ -323,29 +323,28 @@ function withOverbooked(list) {
 // haemil 서버에는 구글 OAuth가 없다. 여기서는 "어떤 일정(eventId)의 제목을
 // 무엇으로 바꿀지"만 큐에 쌓는다. 실제 제목 쓰기는 두 갈래로 처리된다.
 //
-//  태경님 요청(2026-12-11): 방 배정·이동·맞바꾸기 직후에 바로 쏘지 않고
-//  **1분(60초) 뒤**에 반영한다. 그 사이에 `실행취소`(POST /api/bookings/undo)를
-//  누르면 대기 중이던 쓰기는 cancelled로 닫혀 구글 캘린더에는 아예 가지 않는다.
-//  1) 1분 지연 큐(기본 60초, STAYOPS_CAL_DELAY_MS): status 'delayed' + scheduledAt.
-//     서버가 1초마다 훑어 due가 된 쓰기를 Apps Script 웹앱(lib/calwebhook.js)에 보내고
-//     {ok:true}면 done, 실패는 pending으로 남긴다.
-//  2) 백업(30분 주기): scripts/stayops/flush-calendar-writes.py → `gog calendar update`가
-//     남은 pending을 읽어 고친다.
-// 웹훅 설정(STAYOPS_CAL_WEBHOOK_URL/SECRET 또는 data/.cal-webhook.json)이 없으면 1)은
-// 큐에서 pending으로 넘겨 2)가 처리하게 한다.
+// 태경님 확정(2026-12-12): 예약 추가·방 배정·방 이동·맞바꾸기·입실 취소·연장·실행취소
+// **모두 1분을 기다리지 않고 즉시** 구글 캘린더에 반영한다. 예전의 1분 지연 큐는 없어졌다.
+//  - 요청을 처리하는 자리에서 바로 Apps Script 웹앱(lib/calwebhook.js)으로 보내고,
+//    응답에 실제 결과(sent / local / pending)를 담아 돌려준다.
+//  - 이미 반영된 변경을 실행취소하면 되돌림 쓰기를 새로 넣어 즉시 다시 보낸다.
+//  - 웹훅이 없거나 실패한 쓰기는 pending으로 남겨 30분 백업(scripts/stayops)이 마무리한다.
+//  - STAYOPS_CAL_DELAY_MS는 테스트 전용 스위치다(운영 기본 0 = 즉시, 값을 주면 그만큼 미룬다).
 const CALENDAR_WRITE_KEEP = 300;
 const CAL_WEBHOOK = calwebhook.loadConfig({ stateFile: STATE_FILE });
 const CAL_WEBHOOK_TIMEOUT_MS = Number(process.env.STAYOPS_CAL_WEBHOOK_TIMEOUT_MS) || calwebhook.DEFAULT_TIMEOUT_MS;
 const CAL_WEBHOOK_BUDGET_MS = process.env.STAYOPS_CAL_WEBHOOK_BUDGET_MS === '0'
   ? 0 : (Number(process.env.STAYOPS_CAL_WEBHOOK_BUDGET_MS) || 1200);
-// 구글 캘린더 반영 지연 — 기본 1분. 테스트는 STAYOPS_CAL_DELAY_MS로 짧게 줄인다.
+// 구글 캘린더 반영 — 기본 0ms(즉시). 테스트만 STAYOPS_CAL_DELAY_MS로 지연을 흉내 낸다.
 const CAL_DELAY_MS = (() => {
   const raw = process.env.STAYOPS_CAL_DELAY_MS;
-  if (raw === '0') return 0;
+  if (raw == null || raw === '') return 0;
   const n = Number(raw);
   if (Number.isFinite(n) && n >= 0) return n;
-  return 60000;
+  return 0;
 })();
+// 즉시 모드 — 큐에 쌓지 않고 요청 안에서 바로 보낸다.
+const CAL_IMMEDIATE = CAL_DELAY_MS === 0;
 // 지연 큐를 훑는 주기 — 짧은 지연(테스트)에서는 그에 맞춰 더 자주 본다.
 const CAL_FLUSH_TICK_MS = Math.max(25, Math.min(1000, Number(process.env.STAYOPS_CAL_FLUSH_TICK_MS) || (CAL_DELAY_MS > 0 ? Math.min(1000, Math.max(50, Math.floor(CAL_DELAY_MS / 4))) : 1000)));
 const calWebhookInFlight = new Set();
@@ -364,6 +363,14 @@ function parseWonInput(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v) : 0;
   const n = Number(String(v).replace(/[,\s원₩]/g, ''));
   return Number.isFinite(n) ? Math.round(n) : 0;
+}
+// 채널 정리 — '직접/전화'(manual)는 폐지(태경님 2026-12-12).
+//  - manual·direct·빈 값 → 제목/이름에 '카드'가 있으면 card, 아니면 cash
+//  - 그 외(야놀자·여기어때·아고다·꿀스테이·네이버 등)는 그대로 둔다.
+function normalizeBookingChannel(channel, ...texts) {
+  const c = String(channel == null ? '' : channel).trim();
+  if (!c || c === 'manual' || c === 'direct') return channelFromText(texts.filter(Boolean).join(' '));
+  return c;
 }
 // 방이 이 상품 타입을 받을 수 있나 (미니 손님은 디럭스 방에도 들어간다)
 function roomAcceptsType(room, typeId) {
@@ -431,8 +438,7 @@ function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
     oldSummary: oldSummary || null,
     newSummary: newSummary || null,
     reason: reason || 'assign-room',
-    // 1분 지연 큐: scheduledAt이 지나면 서버 타이머가 실제로 보낸다.
-    // 그 전에 실행취소하면 cancelled로 닫혀 구글 캘린더에는 가지 않는다.
+    // 즉시 반영이 기본 — scheduledAt은 기록용(테스트에서 지연을 흉내 낼 때만 미래가 된다).
     status: 'delayed',
     scheduledAt: scheduledAt,
     delayMs: CAL_DELAY_MS,
@@ -443,9 +449,112 @@ function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
   };
   calendarWrites.push(write);
   if (calendarWrites.length > CALENDAR_WRITE_KEEP) calendarWrites.splice(0, calendarWrites.length - CALENDAR_WRITE_KEEP);
+  // 아직 캘린더 일정이 없는 예약(수기 추가)이면, 대기 중인 '일정 만들기' 쓰기의 제목도
+  // 지금 제목으로 맞춰 둔다 — 30분 백업이 옛 제목(옛 호실)으로 일정을 만들지 않게.
+  if (!b.calendarEventId) {
+    for (const cw of calendarWrites) {
+      if (cw.kind !== 'create' || cw.bookingId !== b.id) continue;
+      if (cw.status !== 'pending' && cw.status !== 'delayed') continue;
+      cw.summary = newSummary;
+      cw.newSummary = newSummary;
+      cw.roomId = b.roomId || null;
+      cw.titleUpdatedAt = new Date().toISOString();
+    }
+  }
   return write;
 }
 function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }
+
+// ---- '+ 예약 추가' 수기 예약 → 구글 캘린더에 새 일정 만들기 (태경님 2026-12-12) ----
+// 예약을 저장하는 자리에서 Apps Script `create` 요청을 보내 해밀스테이 캘린더에
+// 종일 일정을 만들고, 돌려받은 eventId를 예약의 calendarEventId에 바로 저장한다.
+//  - 제목은 해밀스테이 제목 포맷 그대로(lib/calendar.js buildCalendarTitle) —
+//    "306디럭스-황선민(현)도" / 호실이 없으면 "디럭스-김손님(카)".
+//  - 날짜는 체크인~체크아웃(대실은 체크인 하루).
+//  - 웹훅이 없거나 실패하면 pending으로 남아 30분 백업이 마무리한다.
+function calendarWriteNeedsRemote(w) {
+  if (!w) return false;
+  return Boolean(w.eventId) || w.kind === 'extension' || w.kind === 'create';
+}
+// 큐 항목 하나의 실제 결과 — 응답의 status로 쓴다.
+//   sent(보냄) / local(보낼 일정 없이 로컬만) / pending(백업 대기) / delayed(테스트 지연) / none
+function calendarWriteStatus(w) {
+  if (!w || w.status === 'cancelled') return 'none';
+  const remote = calendarWriteNeedsRemote(w);
+  if (w.status === 'done' || w.status === 'sending') {
+    if (!remote) return 'local';
+    return CAL_IMMEDIATE ? 'sent' : 'done';
+  }
+  if (w.status === 'pending' || w.status === 'failed') return 'pending';
+  return remote ? 'delayed' : 'local';
+}
+// 즉시 모드에서 큐에 새로 넣은 쓰기를 지금 바로 내보낸다.
+// 지연 모드(테스트)에서는 아무 일도 하지 않는다 — 서버 타이머가 due가 되면 보낸다.
+async function flushWritesNow(writes) {
+  if (!CAL_IMMEDIATE) return false;
+  const ids = new Set((Array.isArray(writes) ? writes : [writes]).filter(Boolean).map(w => w && w.id).filter(Boolean));
+  if (!ids.size) return false;
+  const due = calendarWrites.filter(w => ids.has(w.id) && w.status === 'delayed');
+  if (!due.length) return false;
+  await flushDueCalendarWrites();
+  return true;
+}
+// 응답에 붙이는 사람 말 문장.
+function calendarNoteFor(w, what) {
+  const st = calendarWriteStatus(w);
+  if (st === 'none') return what ? `${what} 캘린더에 바뀐 것이 없습니다.` : '캘린더에 바뀐 것이 없습니다.';
+  if (st === 'sent') return what
+    ? `구글 캘린더에 즉시 반영했습니다(${what}). 실행취소하면 바로 되돌립니다.`
+    : '구글 캘린더에 즉시 반영했습니다. 실행취소하면 바로 되돌립니다.';
+  if (st === 'local') return what
+    ? `${what} 캘린더 일정 연결이 없어 로컬 제목만 바꿨습니다.`
+    : '캘린더 일정 연결이 없어 로컬 제목만 바꿨습니다.';
+  if (st === 'pending') return '구글 캘린더 반영을 기다리는 중입니다 — 30분 백업이 마무리합니다.';
+  return `${Math.round(CAL_DELAY_MS / 1000)}초 뒤 구글 캘린더에 반영합니다.`;
+}
+function enqueueCalendarCreate(b, summary) {
+  if (!b || !summary) return null;
+  const date = isoDay(b.checkIn);
+  if (!date) return null;
+  const endDate = b.kind === 'dayuse' ? addDaysStr(date, 1) : (isoDay(b.checkOut) || addDaysStr(date, 1));
+  const write = {
+    id: 'W' + String(nextCalendarWrite++).padStart(4, '0'),
+    kind: 'create',
+    action: 'create',
+    eventId: null,
+    bookingId: b.id,
+    roomId: b.roomId || null,
+    date,
+    endDate,
+    summary,
+    // 기존 화면·백업이 쓰는 필드도 맞춰 둔다.
+    oldSummary: null,
+    newSummary: summary,
+    marker: `[STAYOPS_BOOKING:${b.id}]`,
+    description: `[STAYOPS_BOOKING:${b.id}]`,
+    reason: 'booking-create',
+    status: 'delayed',
+    scheduledAt: new Date(Date.now() + CAL_DELAY_MS).toISOString(),
+    delayMs: CAL_DELAY_MS,
+    attempts: 0,
+    createdAt: new Date().toISOString(),
+    completedAt: null,
+    note: null,
+  };
+  calendarWrites.push(write);
+  if (calendarWrites.length > CALENDAR_WRITE_KEEP) calendarWrites.splice(0, calendarWrites.length - CALENDAR_WRITE_KEEP);
+  return write;
+}
+// Apps Script(또는 백업)가 만든 일정의 eventId를 예약에 붙인다.
+function applyCreateWriteResult(b, w, data, at) {
+  if (!b || !w) return;
+  const when = at || new Date().toISOString();
+  const id = data && (data.eventId || (data.event && data.event.id));
+  if (id) b.calendarEventId = String(id);
+  b.calendarTitle = w.summary || b.calendarTitle || null;
+  b.calendarCreatedAt = when;
+  b.calendarCreatedBy = 'stayops';
+}
 
 // ---- 호실 연장 → 구글 캘린더 '노란색' 일정 ----------------------------------
 // 태경님 요구(2026-12-11, #39102): 호실 연장을 저장하면
@@ -580,8 +689,8 @@ async function flushDueCalendarWrites(now = Date.now()) {
   if (!due.length) return [];
   const pushable = [];
   for (const w of due) {
-    // 호실 연장 노란 일정: 처음 만들 때는 eventId가 없다. Apps Script가 만들어 준다.
-    if (w.kind === 'extension') {
+    // 새 예약 일정 만들기·호실 연장 노란 일정: 처음 만들 때는 eventId가 없다. Apps Script가 만들어 준다.
+    if (w.kind === 'extension' || w.kind === 'create') {
       if (!CAL_WEBHOOK.enabled) {
         w.status = 'pending';
         w.resultNote = '캘린더 웹훅 없음 — 30분 주기 백업이 반영합니다.';
@@ -613,7 +722,7 @@ async function flushDueCalendarWrites(now = Date.now()) {
 
 async function pushCalendarWrites(writes) {
   const list = (Array.isArray(writes) ? writes : [writes])
-    .filter(w => w && (w.status === 'pending' || w.status === 'delayed' || w.status === 'sending') && (w.eventId || w.kind === 'extension') && !calWebhookInFlight.has(w.id));
+    .filter(w => w && (w.status === 'pending' || w.status === 'delayed' || w.status === 'sending') && (w.eventId || w.kind === 'extension' || w.kind === 'create') && !calWebhookInFlight.has(w.id));
   if (!list.length || !CAL_WEBHOOK.enabled) return [];
   for (const w of list) calWebhookInFlight.add(w.id);
   try {
@@ -630,6 +739,8 @@ async function pushCalendarWrites(writes) {
         if (r.data && r.data.eventId) w.eventId = String(r.data.eventId);
         if (w.kind === 'extension') {
           applyExtensionWriteResult(b, w, r.data, w.completedAt);
+        } else if (w.kind === 'create') {
+          applyCreateWriteResult(b, w, r.data, w.completedAt);
         } else if (b) { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
       } else {
         w.lastError = String(r.error || 'unknown').slice(0, 300);
@@ -955,7 +1066,7 @@ const server = http.createServer(async (req, res) => {
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, memoCount: memos.length });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, memoCount: memos.length });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
@@ -1268,12 +1379,37 @@ const server = http.createServer(async (req, res) => {
         || CONFIG.roomTypes[0];
       const n = kind === 'dayuse' ? 0 : nights(body.checkIn, body.checkOut);
       const price = parseWonInput(body.pricePerNight) || type.basePrice;
-      const nb = { id: 'B' + String(nextBooking++).padStart(4, '0'), roomId, typeId: type.id, channel: body.channel || 'manual', guestName: body.guestName || '손님', checkIn: body.checkIn, checkOut: body.checkOut, pricePerNight: price, totalPrice: price * n, status: 'confirmed', source: body.source || 'manual', kind, assignment: roomId ? 'assigned' : 'unassigned', roomChanged, originalRoomId, transport: body.transport || null, timeRange: body.timeRange || null, calendarEventId: body.calendarEventId || null, calendarTitle: body.calendarTitle || null };
+      // 채널: '직접/전화'(manual)는 폐지 — 제목/이름에 '카드'가 있으면 카드, 아니면 현금.
+      const channel = normalizeBookingChannel(body.channel, body.calendarTitle, body.guestName);
+      const nb = { id: 'B' + String(nextBooking++).padStart(4, '0'), roomId, typeId: type.id, channel, guestName: body.guestName || '손님', checkIn: body.checkIn, checkOut: body.checkOut, pricePerNight: price, totalPrice: price * n, status: 'confirmed', source: body.source || 'manual', kind, assignment: roomId ? 'assigned' : 'unassigned', roomChanged, originalRoomId, transport: body.transport || null, timeRange: body.timeRange || null, calendarEventId: body.calendarEventId || null, calendarTitle: body.calendarTitle || null };
       bookings.push(nb);
+      // + 예약 추가로 넣은 수기 예약은 구글 캘린더에도 종일 일정을 바로 만든다(태경님 2026-12-12).
+      // 이미 캘린더 일정(eventId)을 가진 예약이면 만들지 않는다(중복 방지).
+      let createWrite = null;
+      if (!nb.calendarEventId) {
+        nb.calendarTitle = nb.calendarTitle || buildCalendarTitle({
+          roomNumber: roomId ? (roomById(roomId) || {}).number || null : null,
+          typeId: nb.typeId, kind: nb.kind, guestName: nb.guestName,
+          channel: nb.channel, transport: nb.transport, timeRange: nb.timeRange,
+        });
+        createWrite = enqueueCalendarCreate(nb, nb.calendarTitle);
+      }
       const blockChanges = refreshAutoBlocks(kind === 'dayuse' ? [body.checkIn] : datesInRange(body.checkIn, body.checkOut));
       persist();
+      // 즉시 반영: 웹훅이 있으면 이 요청안에서 바로 만들어 eventId를 받아 둔다.
+      if (createWrite) { await flushWritesNow([createWrite]); persist(); }
       const over = overbookedIds();
-      return send(res, 201, { ...nb, overbooked: over.has(nb.id), autoAssigned, note, autoBlockChanges: blockChanges });
+      const calendarCreate = createWrite ? {
+        status: calendarWriteStatus(createWrite),
+        writeId: createWrite.id,
+        eventId: nb.calendarEventId || null,
+        title: nb.calendarTitle || null,
+        date: createWrite.date || null,
+        endDate: createWrite.endDate || null,
+        allDay: true,
+        note: calendarNoteFor(createWrite, '새 예약 일정'),
+      } : { status: 'none', writeId: null, eventId: nb.calendarEventId || null, title: nb.calendarTitle || null, note: '이미 캘린더 일정과 연결된 예약이라 새 일정을 만들지 않았습니다.' };
+      return send(res, 201, { ...nb, overbooked: over.has(nb.id), autoAssigned, note, autoBlockChanges: blockChanges, calendarCreate });
     }
     if (p.startsWith('/api/bookings/') && p.endsWith('/assign-room') && req.method === 'POST') {
       const id = p.split('/')[3];
@@ -1343,19 +1479,19 @@ const server = http.createServer(async (req, res) => {
           : `${fromNo === '미배정' ? '' : fromNo + '→'}${room.number}호 배정(${b.guestName})`);
       pushUndoEntry('assign-room', undoSummary, undoBefore.list, [write, extWrite, ...shiftWrites].map(w => w && w.id));
       persist();
-      // 캘린더는 즉시 쓰지 않는다 — 1분 지연 큐에 넣고, 그 사이 실행취소하면 취소된다.
-      const liveStatus = !write ? 'none' : (!write.eventId ? 'local' : 'delayed');
+      // 캘린더는 즉시 반영한다 — 이 요청 안에서 바로 보내고, 실행취소는 되돌림 쓰기를 즉시 보낸다.
+      await flushWritesNow([write, extWrite, ...shiftWrites]);
+      persist();
       const calendarUpdate = {
-        status: liveStatus,
+        status: calendarWriteStatus(write),
         writeId: write ? write.id : null, eventId: b.calendarEventId || null,
         oldTitle, newTitle,
         scheduledAt: write ? write.scheduledAt : null,
+        sentAt: write && write.status === 'done' ? write.completedAt : null,
         delaySec: write ? delaySec : 0,
         note: !write
           ? '호실이 그대로라 캘린더 제목도 바뀌지 않았습니다.'
-          : !write.eventId
-            ? `${delaySec}초 뒤 로컬 제목만 마무리합니다(캘린더 이벤트 연결 없음).`
-            : `${delaySec}초 뒤 구글 캘린더에 반영합니다. 그 전에 실행취소를 누르면 반영하지 않습니다.`,
+          : calendarNoteFor(write, '호실 제목'),
       };
       return send(res, 200, {
         booking: { ...b, overbooked: overbookedIds().has(b.id) },
@@ -1433,6 +1569,9 @@ const server = http.createServer(async (req, res) => {
       const summary = `${roomLabel} ${b.guestName} 입실 취소 → 미배정${prevExt ? ' (연장 정리)' : ''}`;
       pushUndoEntry('unassign-room', summary, before.list, [write, extWrite].map(w => w && w.id));
       persist();
+      // 캘린더 반영도 즉시 — 호실 번호 때기·연장 일정 지우기를 바로 보낸다.
+      await flushWritesNow([write, extWrite]);
+      persist();
       const delaySec = Math.round(CAL_DELAY_MS / 1000);
       return send(res, 200, {
         ok: true,
@@ -1441,20 +1580,19 @@ const server = http.createServer(async (req, res) => {
         calendarTitle: newTitle,
         extensionRemoved: Boolean(prevExt),
         extensionCalendar: extWrite
-          ? { action: 'delete', writeId: extWrite.id, title: prevExtTitle, date: prevExtDate, scheduledAt: extWrite.scheduledAt, delaySec }
+          ? { action: 'delete', writeId: extWrite.id, status: calendarWriteStatus(extWrite), title: prevExtTitle, date: prevExtDate, scheduledAt: extWrite.scheduledAt, delaySec }
           : null,
         calendarUpdate: {
-          status: !write ? 'none' : (!write.eventId ? 'local' : 'delayed'),
+          status: calendarWriteStatus(write),
           writeId: write ? write.id : null,
           eventId: b.calendarEventId || null,
           oldTitle, newTitle,
           scheduledAt: write ? write.scheduledAt : null,
+          sentAt: write && write.status === 'done' ? write.completedAt : null,
           delaySec: write ? delaySec : 0,
           note: !write
             ? '캘린더 제목이 그대로라 바뀌지 않았습니다.'
-            : !write.eventId
-              ? `${delaySec}초 뒤 로컬 제목만 마무리합니다(캘린더 이벤트 연결 없음).`
-              : `${delaySec}초 뒤 구글 캘린더에서 호실 번호를 뗍니다. 그 전에 실행취소를 누르면 반영하지 않습니다.`,
+            : calendarNoteFor(write, '미배정 제목'),
         },
         undo: { count: undoHistory.length, summary },
       });
@@ -1500,6 +1638,9 @@ const server = http.createServer(async (req, res) => {
       ].filter(Boolean);
       pushUndoEntry('swap-rooms', `${aRoom.number}호 ↔ ${bRoom.number}호 맞바꾸기`, undoBefore.list, writes.map(w => w.id));
       persist();
+      // 맞바꾸기도 즉시 — 두 일정의 새 제목을 이 요청안에서 바로 보낸다.
+      await flushWritesNow(writes);
+      persist();
       const over = overbookedIds();
       return send(res, 200, {
         ok: true,
@@ -1507,8 +1648,8 @@ const server = http.createServer(async (req, res) => {
           { id: a.id, guestName: a.guestName, fromRoomId: bRoom.id, roomId: a.roomId, calendarTitle: a.calendarTitle },
           { id: b.id, guestName: b.guestName, fromRoomId: aRoom.id, roomId: b.roomId, calendarTitle: b.calendarTitle },
         ],
-        // 캘린더는 1분 지연 큐에 들어간다. 그 전에 실행취소하면 전송 취소.
-        calendarWrites: writes.map(w => ({ id: w.id, bookingId: w.bookingId, eventId: w.eventId, oldSummary: w.oldSummary, newSummary: w.newSummary, status: w.status, scheduledAt: w.scheduledAt })),
+        // 캘린더 반영 결과 — sent(바로 반영) / local / pending(백업 대기) / delayed(테스트 지연)
+        calendarWrites: writes.map(w => ({ id: w.id, bookingId: w.bookingId, eventId: w.eventId, oldSummary: w.oldSummary, newSummary: w.newSummary, status: w.status, calendarStatus: calendarWriteStatus(w), scheduledAt: w.scheduledAt })),
         calendarDelaySec: Math.round(CAL_DELAY_MS / 1000),
         undo: { count: undoHistory.length, summary: `${aRoom.number}호 ↔ ${bRoom.number}호 맞바꾸기` },
         overbooked: [a.id, b.id].filter(id => over.has(id)),
@@ -1590,16 +1731,20 @@ const server = http.createServer(async (req, res) => {
       }
       const entry = pushUndoEntry('extension', summary, before.list, [extWrite && extWrite.id].filter(Boolean));
       persist();
+      // 연장 노란 일정도 즉시 반영한다.
+      await flushWritesNow([extWrite]);
+      persist();
       const delaySec = Math.round(CAL_DELAY_MS / 1000);
       return send(res, 200, {
         ok: true,
         booking: { id: b.id, roomId: b.roomId, guestName: b.guestName, extension: b.extension || null },
         extension: b.extension || null,
         extensionText: b.extension ? extensionText(b.extension) : '',
-        // 구글 캘린더 노란색 일정 예약: 무엇을 언제 보낼지 화면에서도 확인할 수 있게 돌려준다.
+        // 구글 캘린더 노란색 일정 — 무엇을 언제 보냈는지 화면에서도 확인할 수 있게 돌려준다.
         calendar: {
           action: extWrite ? (extWrite.action === 'delete' ? 'delete' : 'upsert') : 'none',
           queued: Boolean(extWrite),
+          status: calendarWriteStatus(extWrite),
           writeId: extWrite ? extWrite.id : null,
           title: extWrite ? extWrite.summary : (b.extension ? b.extension.calendarTitle : null),
           date: extWrite ? extWrite.date : (prevExt ? extensionDateFor(b, prevExt) : null),
@@ -1611,8 +1756,8 @@ const server = http.createServer(async (req, res) => {
           note: !extWrite
             ? (b.extension ? '이미 같은 내용이라 캘린더를 다시 쓰지 않습니다.' : '지울 캘린더 연장 일정이 없습니다.')
             : extWrite.action === 'delete'
-              ? `${delaySec}초 뒤 구글 캘린더의 노란 연장 일정을 지웁니다. 그 전에 실행취소하면 지우지 않습니다.`
-              : `${delaySec}초 뒤 구글 캘린더에 노란색으로 "${extWrite.summary}" 일정을 적습니다. 그 전에 실행취소하면 적지 않습니다.`,
+              ? calendarNoteFor(extWrite, '연장 일정 삭제')
+              : calendarNoteFor(extWrite, '연장 일정'),
         },
         undo: { count: undoHistory.length, summary: entry.summary },
       });
@@ -1633,6 +1778,11 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/bookings/undo' && req.method === 'POST') {
       const r = undoLastChange();
       if (r.error) return send(res, 409, { error: r.error, code: r.code, ...(r.roomId ? { roomId: r.roomId } : {}), ...(r.bookingIds ? { bookingIds: r.bookingIds } : {}) });
+      // 이미 반영된 변경의 되돌림 쓰기도 즉시 보낸다(지연하지 않는다).
+      const revertWrites = (r.calendar.reverts || []).map(id => calendarWrites.find(w => w.id === id)).filter(Boolean);
+      if (revertWrites.length) { await flushWritesNow(revertWrites); persist(); }
+      const sentIds = revertWrites.filter(w => calendarWriteStatus(w) === 'sent').map(w => w.id);
+      const pendingReverts = revertWrites.filter(w => calendarWriteStatus(w) === 'pending').length;
       return send(res, 200, {
         ok: true,
         undo: { id: r.entry.id, action: r.entry.action, summary: r.entry.summary, at: r.entry.at },
@@ -1640,11 +1790,15 @@ const server = http.createServer(async (req, res) => {
         restored: r.restored,
         calendar: {
           ...r.calendar,
+          sent: sentIds,
           note: r.calendar.cancelled.length
-            ? `캘린더 반영 대기 ${r.calendar.cancelled.length}건을 취소해 구글 캘린더에는 보내지 않습니다.`
+            ? `캘린더 반영 대기 ${r.calendar.cancelled.length}건을 취소해 구글 캘린더에는 보내지 않았습니다.`
             : r.calendar.reverts.length
-              ? `이미 반영된 ${r.calendar.reverts.length}건은 ${Math.round(CAL_DELAY_MS / 1000)}초 뒤 원래대로 되돌립니다.`
+              ? (CAL_IMMEDIATE
+                ? `이미 반영된 ${r.calendar.reverts.length}건을 즉시 원래대로 되돌렸습니다${pendingReverts ? ` (${pendingReverts}건은 30분 백업이 마무리합니다)` : ''}.`
+                : `이미 반영된 ${r.calendar.reverts.length}건은 ${Math.round(CAL_DELAY_MS / 1000)}초 뒤 원래대로 되돌립니다.`)
               : '되돌릴 캘린더 쓰기는 없었습니다.',
+          sentReverts: sentIds.length,
         },
         remaining: undoHistory.length,
         undoCount: undoHistory.length,
@@ -1685,6 +1839,9 @@ const server = http.createServer(async (req, res) => {
         if (w.kind === 'extension') {
           if (status === 'done') applyExtensionWriteResult(b, w, body, w.completedAt);
           else b.extension && (b.extension.calendarSyncError = w.resultNote || 'write failed');
+        } else if (w.kind === 'create') {
+          if (status === 'done') applyCreateWriteResult(b, w, body, w.completedAt);
+          else b.calendarCreateError = w.resultNote || 'create failed';
         } else if (status === 'done') { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
         else b.calendarTitleSyncError = w.resultNote || 'write failed';
       }
