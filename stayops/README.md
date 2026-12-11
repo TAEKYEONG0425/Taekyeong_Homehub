@@ -45,6 +45,23 @@ node server.js
 - 경쟁 모텔: 화면에서 추가하거나 `server.js`의 `competitors`에서 변경.
 - 반경 기본값: `CONFIG.radiusKmDefault` (기본 3km).
 
+## 타입 단위 예약·재배정·자동 차단
+
+- **타입 단위 예약**: `POST /api/bookings`에 `roomId` 없이 `typeId`(디럭스/미니) 또는
+  `kind: 'dayuse'`(대실)로 예약하면 빈 호실을 자동 배정합니다 (확정 타입 객실 우선).
+  빈 호실이 없으면 거부하지 않고 미배정(`roomId: null`, `assignment: 'unassigned'`)으로 저장합니다.
+- **겹침 시 재배정**: 객실을 지정한 예약이 겹치면 다른 빈 호실로 재배정합니다
+  (`roomChanged: true`, `originalRoomId` 기록). 빈 호실이 하나도 없을 때만 오버부킹으로 저장합니다.
+- **자동 차단/재오픈** (규칙 rule-5): 해당 날짜 확정 숙박 예약이 **15개 이상**이면 남은 파트너
+  채널 5곳이 자동으로 닫히고 `GET /api/channels/blocks`에 기록됩니다. 취소하거나 일찍 퇴실하면
+  15개 미만이 돼서 닫혔던 채널이 다시 열립니다. 시뮬레이션(`POST /api/pricing/simulate`) 결과의
+  `autoBlock` 필드(dry-run)에서도 확인할 수 있습니다.
+- **16개 초과 오버부킹**: 어떤 날짜의 확정 숙박 예약이 16개를 넘어가면 초과분 예약에
+  오버부킹 표시가 뜹니다.
+- **4x4 땡겨 넣기**: `GET /api/rooms/grid?date=YYYY-MM-DD`는 층당 8실 호실판 + 해당 날짜의
+  미배정 목록을 줍니다. 미배정 예약은 `POST /api/bookings/:id/assign-room { roomId }`로 빈 호실에
+  배정합니다 (명시적 배정은 유지되고, 겹치면 오버부킹으로 표시됩니다).
+
 ## Google Calendar (.ics) 및 동기화
 
 - `GET /api/calendar/sample.ics` — 샘플 .ics 다운로드.
@@ -124,7 +141,7 @@ node server.js
 ## 검증 (테스트)
 
 ```bash
-npm test            # node --test test/api.test.js test/calendar.test.js test/settings.test.js — API·중복예약(409)·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판
+npm test            # node --test test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·조기 퇴실 재오픈·16개 초과 오버부킹 (32개)
 node --check server.js
 node --check public/app.js
 node server.js & curl http://localhost:3000/ | head

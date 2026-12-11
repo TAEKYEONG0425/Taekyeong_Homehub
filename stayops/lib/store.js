@@ -12,7 +12,7 @@ const path = require('path');
 // 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 3,
+    version: 4,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
     bookings: [
@@ -34,6 +34,11 @@ function defaultState() {
       { id: 'rule-2', enabled: true, name: '금·토, 잔여 3실 이하: +10% 인상', threshold: 3, compare: '<=', scope: 'type', closeChannels: [], raisePct: 10, raiseKrw: 0, lowerPct: 0, weekendOnly: true },
       { id: 'rule-3', enabled: true, name: '평일, 잔여 5실 이상: -10% 할인, 전 채널 열기', threshold: 5, compare: '>=', scope: 'all', closeChannels: [], raisePct: 0, raiseKrw: 0, lowerPct: 10, weekdayOnly: true },
       { id: 'rule-4', enabled: false, name: '당일, 잔여 4실 이상: -15% 당일 특가', threshold: 4, compare: '>=', scope: 'all', closeChannels: [], raisePct: 0, raiseKrw: 0, lowerPct: 15, sameDayOnly: true },
+      // rule-5: 자동 차단 — 해당 날짜 예약이 15개 이상(잔여 1실 이하)이면
+      // 남은 채널 5곳을 전부 닫는다. 시뮬레이션에서는 예약 건수 기준으로
+      // 직접 판정한다 (미배정 예약도 수요로 세기 때문). autoBlock: true라
+      // 일반 규칙 루프에서는 건너뛰고 simulate()의 전용 처리에서 적용한다.
+      { id: 'rule-5', enabled: true, name: '예약 15개 이상(잔여 1실 이하): 남은 채널 자동 닫기', threshold: 1, compare: '<=', scope: 'all', closeChannels: ['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'], raisePct: 0, raiseKrw: 0, lowerPct: 0, autoBlock: true },
     ],
     competitors: [
       { id: 'C1', name: '하늘모텔 (샘플)', distanceKm: 0.8, prices: { weekday: 45000, weekend: 60000, sameDay: 50000 } },
@@ -58,6 +63,11 @@ function defaultState() {
     },
     roomControlLog: [], // { at, roomId, action: checkin|checkout|clean|available, note }
     channelControlLog: [], // { at, channel, action: open|close, executor, dryRun, applied, note }
+    // channelBlocks: 날짜별 자동 차단 기록.
+    // { date, channels: [파트너 채널 5곳], reason, at, auto: true, active: bool }
+    // 해당 날짜 확정 숙박 예약이 15개 이상이면 자동 생성되고, 15개 미만으로
+    // 줄면(취소·조기 퇴실) active=false로 다시 열린다.
+    channelBlocks: [],
   };
 }
 
@@ -72,7 +82,8 @@ function normalize(state) {
   if (!state.settings.browserExecutor) state.settings.browserExecutor = defaultState().settings.browserExecutor;
   if (!Array.isArray(state.roomControlLog)) state.roomControlLog = [];
   if (!Array.isArray(state.channelControlLog)) state.channelControlLog = [];
-  if (typeof state.version !== 'number' || state.version < 3) state.version = 3;
+  if (!Array.isArray(state.channelBlocks)) state.channelBlocks = [];
+  if (typeof state.version !== 'number' || state.version < 4) state.version = 4;
   for (const b of state.bookings) {
     if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];
     if (!b.kind) b.kind = 'stay';

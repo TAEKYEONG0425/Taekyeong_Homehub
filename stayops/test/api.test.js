@@ -63,13 +63,22 @@ test('rooms: 실제 호실 16실 (304·504 없음), 확인된 타입만 지정',
   assert.equal(body.roomTypes.find(t => t.id === 'MINI').basePrice, 45000);
 });
 
-test('중복 예약은 409로 거부', async () => {
+test('겹치는 예약은 다른 빈 호실로 재배정 (409 거부 안 함)', async () => {
+  // B0001이 R302호 2026-12-11~13을 쓰고 있다. 같은 방·같은 날짜로
+  // 예약하면 빈 호실로 재배정되고 roomChanged로 기록된다.
   const { status, body } = await api('/api/bookings', json({
-    roomId: 'R302', channel: 'naver', guestName: '테스트', checkIn: '2026-12-11', checkOut: '2026-12-13',
+    roomId: 'R302', channel: 'naver', guestName: '재배정테스트', checkIn: '2026-12-11', checkOut: '2026-12-13',
   }));
-  assert.equal(status, 409);
-  assert.match(body.error, /중복 예약/);
-  assert.equal(body.conflict.id, 'B0001');
+  assert.equal(status, 201);
+  assert.equal(body.roomChanged, true);
+  assert.equal(body.originalRoomId, 'R302');
+  assert.notEqual(body.roomId, 'R302');
+  assert.equal(body.overbooked, false);
+  // 재배정된 방에 실제로 들어갔는지 확인
+  const list = await api('/api/bookings?from=2026-12-11&to=2026-12-13');
+  const mine = list.body.find(b => b.id === body.id);
+  assert.equal(mine.roomId, body.roomId);
+  assert.equal(mine.overbooked, false);
 });
 
 test('없는 객실은 400', async () => {
