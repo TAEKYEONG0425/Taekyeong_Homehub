@@ -2537,11 +2537,10 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
   50% { transform: translateX(-50%) scale(.93); opacity: .7; }
 }
 
-/* ---------------------------------------- 베비치치(아기 몬치치) 상황별 초상 */
-/* 대기 화면 오른쪽 — 세탁·육아·밤·낮 상황에 따라 사진이 바뀐다.
-   사진마다 비율이 달라(16:9 세탁 ~ 세로 밤) 찌그러지거나 잘리지 않도록
-   폭·높이를 auto로 두고 max 값 안에서 비율 그대로 줄인다. */
-.mascot-img[data-situation] {
+/* -------------------------------- 대기 화면 초상 — 기본은 몬치치 컷아웃, 육아 때만 베비치치 카드 */
+/* 육아 타이머가 돌 때(베비치치 사진)만 둥근 카드로 띄우고, 그 밖의 낮·밤·세탁 안내는
+   원래 몬치치 컷아웃이라 위의 빛무리·그림자·숨쉬기 스타일을 그대로 쓴다. */
+.mascot-stage.is-bebi .mascot-img[data-situation] {
   border-radius: 24px;
   background: #fbf5ea;
   box-shadow: 0 18px 40px rgba(120, 86, 40, .2);
@@ -2549,7 +2548,7 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
   filter: none;
 }
 
-.app[data-panel="standby"] .mascot-img[data-situation] {
+.app[data-panel="standby"] .mascot-stage.is-bebi .mascot-img[data-situation] {
   width: auto;
   height: auto;
   max-width: min(88%, 640px);
@@ -2558,12 +2557,6 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
   box-shadow: 0 20px 44px rgba(120, 86, 40, .22);
   filter: none;
   animation: bebi-float 9s ease-in-out infinite;
-}
-
-/* 16:9 가로 사진(세탁기)은 폭을 먼저 채워 방 가운데에 넓게 놓는다. */
-.app[data-panel="standby"] .mascot-img[data-situation="laundry"] {
-  max-width: min(94%, 760px);
-  max-height: min(52vh, 60%);
 }
 
 /* 사진이 둥근 카드로 떠 있으니 뒤의 빛무리·바닥 그림자는 감춘다. */
@@ -2577,15 +2570,14 @@ body.night .frame-settings select { background-color: #1a232a; border-color: var
 }
 
 @media (max-width: 720px) {
-  .app[data-panel="standby"] .mascot-img[data-situation] {
+  .app[data-panel="standby"] .mascot-stage.is-bebi .mascot-img[data-situation] {
     max-width: 92%;
     max-height: min(30vh, 92%);
     border-radius: 20px;
   }
 }
 @media (max-height: 520px) and (min-width: 620px) {
-  .app[data-panel="standby"] .mascot-img[data-situation] { max-height: 76%; }
-  .app[data-panel="standby"] .mascot-img[data-situation="laundry"] { max-height: 72%; }
+  .app[data-panel="standby"] .mascot-stage.is-bebi .mascot-img[data-situation] { max-height: 76%; }
 }
 
 /* 대기 화면 말풍선 — 몬치치 위에 둥둥 */

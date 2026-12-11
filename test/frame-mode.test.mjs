@@ -440,16 +440,16 @@ test('몬치치 포즈 — 화면 이미지와 추천 멘트가 바뀐다', asyn
   assert.equal(cold.id, 'cold');
   assert.match(cold.advice, /따뜻한 잠바/);
 
-  // 세탁이 끝났으면 대기 화면은 빨래 사진·빨래 안내로 바뀐다.
+  // 세탁이 끝났으면 대기 화면에는 원래 몬치치가 그대로 있고 빨래 안내를 말한다.
   HH.state.washer.status = 'done';
   HH.setPanel('standby');
   HH.setStandbyBubble(seoulAt(7, 30));
-  assert.equal(byId.get('mascot-img').getAttribute('src'), 'assets/bebichhichi-laundry.png');
+  assert.equal(byId.get('mascot-img').getAttribute('src'), 'assets/monchhichi-cutout.png');
   assert.match(byId.get('bubble-text').textContent, /빨래/);
   HH.state.washer.status = 'idle';
 });
 
-test('몬치치 톡 — 제어판은 기본 포즈, 대기 화면은 베비치치 사진을 지킨다', async () => {
+test('몬치치 톡 — 제어판은 기본 포즈, 대기 화면은 지금 초상을 지킨다', async () => {
   const { sandbox, byId } = createHarness(html);
   await new Promise((resolve) => setTimeout(resolve, 20));
   const HH = sandbox.HomeHub;
@@ -463,11 +463,11 @@ test('몬치치 톡 — 제어판은 기본 포즈, 대기 화면은 베비치�
   assert.equal(byId.get('mascot-img').getAttribute('data-pose'), 'base');
   assert.ok(String(byId.get('bubble-text').textContent || '').length > 0);
 
-  // 대기 화면에서는 아기 몬치치 사진을 그대로 두고 말풍선만 반응한다.
+  // 대기 화면에서는 지금 초상(낮이면 원래 몬치치)을 그대로 두고 말풍선만 반응한다.
   HH.setPanel('standby');
-  HH.applyBebiSituation(seoulAt(13));
+  HH.applyStandbySituation(seoulAt(13));
   const before = byId.get('mascot-img').getAttribute('src');
-  assert.equal(before, 'assets/bebichhichi-day.png');
+  assert.equal(before, 'assets/monchhichi-cutout.png');
   HH.mascotBoop();
   assert.equal(byId.get('mascot-img').getAttribute('src'), before);
   assert.equal(byId.get('mascot-img').getAttribute('data-situation'), 'day');

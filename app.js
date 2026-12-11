@@ -247,7 +247,7 @@ const state = {
   frameIndex: 0,
   /** 지금 보여 주는 몬치치 포즈 id(base·water·read·…). */
   mascotPose: 'base',
-  /** 대기 화면 베비치치(아기 몬치치) 상황 id — laundry·baby·night·day. */
+  /** 대기 화면 초상 상황 id — baby(육아 타이머)·laundry·night·day. */
   mascotSituation: 'day',
   standbyLoadedAt: 0,
   agents: {
@@ -1800,7 +1800,7 @@ function tickTimers() {
   applyNightMode();
   syncAlertState(localAlerts());
   if (state.panel === 'standby') {
-    // 타이머·야간 모드가 바뀌면 베비치치 사진도 따라 바뀐다.
+    // 타이머·야간 모드가 바뀌면 대기 화면 초상도 따라 바뀐다.
     const before = state.mascotSituation;
     applyMascotLook();
     if (state.mascotSituation !== before) setStandbyBubble();
@@ -2729,7 +2729,7 @@ function renderStandbyWeather() {
     extra.textContent = parts.join(' · ') || '날씨를 불러오는 중';
   }
   if (icon) icon.innerHTML = weatherIconFor(w.cond, w.icon);
-  // 날씨가 바뀌면 몬치치도 우산·잠바로, 대기 화면이면 베비치치 사진으로 갈아입는다.
+  // 날씨가 바뀌면 제어판 몬치치 포즈·대기 화면 말풍선도 따라 바뀐다.
   applyMascotLook();
 }
 
@@ -3407,10 +3407,10 @@ function setPanel(mode) {
   return undefined;
 }
 
-/** 대기 화면 말풍선 — 베비치치 상황 문구, 단 육아 알림이 있으면 알림이 먼저다. */
+/** 대기 화면 말풍선 — 지금 초상에 맞춘 문구, 단 육아 알림이 있으면 알림이 먼저다. */
 function setStandbyBubble(now = Date.now()) {
   if (state.panel !== 'standby') return;
-  const sit = applyBebiSituation(now);
+  const sit = applyStandbySituation(now);
   const alerts = Array.isArray(state.timerAlerts) ? state.timerAlerts : [];
   if (alerts.length) {
     setBubble('alert', alerts[0].mascot || alerts[0].message || '');
@@ -3921,7 +3921,7 @@ async function loadThinq({ refresh = false, quiet = true } = {}) {
     state.thinq.busy = false;
   }
   renderThinq();
-  // 세탁·건조 상태가 바뀌면 대기 화면 베비치치 사진도 따라 바꾼다.
+  // 세탁·건조 상태가 바뀌면 대기 화면 말풍선도 따라 바꾼다.
   if (state.panel === 'standby') {
     applyMascotLook();
     setStandbyBubble();
@@ -4355,7 +4355,7 @@ function handleThinqEvents(events, options = {}) {
       setBubble('done', event.message || '가전 운전이 끝났어요!', 12000);
       THINQ_SOUND.chime();
       TTS.speak(event.speech || event.message || '가전 운전이 끝났어요.');
-      // 세탁기·건조기가 방금 끝났으면 대기 화면 베비치치가 빨래 사진으로 바뀐다.
+      // 세탁기·건조기가 방금 끝났으면 대기 화면 몬치치가 빨래 완료를 알린다.
       if (LAUNDRY_KINDS.has(String(event.kind || ''))) {
         state.thinq = {
           ...state.thinq,
@@ -7295,7 +7295,7 @@ function initMascot() {
   const fallback = $('#mascot-fallback');
   if (!img || !fallback) return;
   const showFallback = () => {
-    // 포즈·베비치치 그림을 못 받으면 기본 컷아웃으로, 그것도 안 되면 그림(SVG)으로 내려간다.
+    // 포즈·베비치치 사진을 못 받으면 기본 컷아웃으로, 그것도 안 되면 그림(SVG)으로 내려간다.
     const base = MONCH_POSES.base.src;
     if (img.getAttribute('src') && img.getAttribute('src') !== base) {
       img.setAttribute('src', base);
@@ -7426,17 +7426,14 @@ function applyMascotPose(now = Date.now()) {
   return pose;
 }
 
-/* ------------------------------- 베비치치(아기 몬치치) 상황별 대기 화면 */
+/* -------------------- 대기 화면 초상 — 기본은 원래 몬치치, 육아 때만 베비치치 */
 
 /**
- * 대기 화면 오른쪽 슬롯의 아기 몬치치 4장.
- * 우선순위: 세탁기·건조기 → 육아 타이머 → 밤(22:00~06:30·야간 모드) → 낮.
+ * 대기 화면 오른쪽 슬롯의 아기 몬치치(베비치치) — 육아 타이머가 돌 때만 쓰는 한 장.
+ * 평소 낮·밤·세탁기 안내는 모두 원래 몬치치(assets/monchhichi-cutout.png)가 나온다.
  */
 const BEBICHICHI = {
-  laundry: { src: 'assets/bebichhichi-laundry.png', label: '빨래 곁의 베비치치' },
   baby: { src: 'assets/bebichhichi-baby.png', label: '아기 곁의 베비치치' },
-  night: { src: 'assets/bebichhichi-night.png', label: '잠든 베비치치' },
-  day: { src: 'assets/bebichhichi-day.png', label: '낮의 베비치치' },
 };
 
 /** 세탁기·건조기가 방금 끝났다는 소식은 이만큼 대기 화면에 들고 있는다. */
@@ -7524,27 +7521,24 @@ function babyCareLine(now = Date.now()) {
   return `${short} 시간 재고 있어요 ${timer.icon} · ${fmtSpan(timerElapsedMs(timer, now), 'floor')}째 함께하는 중`;
 }
 
-/** 밤(22:00~06:30)·야간 모드인지 — 야간 모드를 직접 끄면 밤 그림도 쉰다. */
-function bebiNightNow(now = Date.now()) {
+/** 밤(22:00~06:30)·야간 모드인지 — 야간 모드를 직접 끄면 밤 인사도 쉰다. */
+function standbyNightNow(now = Date.now()) {
   if (state.nightOverride === true) return true;
   if (state.nightOverride === false) return false;
-  const sleep = state.timers && state.timers.sleep;
-  if (sleep && sleep.running) return true;
   const minutes = minutesOfDaySeoul(now);
   return minutes >= 22 * 60 || minutes < 6 * 60 + 30;
 }
 
-/** 밤 말풍선 — 아기가 자는 중이면 그 소식을 먼저. */
-function bebiNightLine(now = Date.now()) {
-  const sleep = state.timers && state.timers.sleep;
-  if (sleep && sleep.running) {
-    return `아기 잘 자는 중이에요 · ${fmtSpan(timerElapsedMs(sleep, now), 'floor')}째 조용히 지키는 중 🌙`;
-  }
+/** 밤 인사 — 원래 몬치치의 밤 말풍선. */
+function standbyNightLine() {
   return '밤이 늦었어요, 조용히 쉬세요 🌙';
 }
 
-/** 낮 말풍선 — 오늘 일정 → D-day → 날씨 순서로 다정하게. */
-function bebiDayLine(now = Date.now()) {
+/**
+ * 낮 말풍선 — 두 시간 안 일정 → 오늘 D-day → 지금 포즈의 추천 멘트(비·추위·점심·책 등)
+ * → 가까운 D-day → 날씨 순서로 원래 몬치치가 다정하게 말을 건넨다.
+ */
+function monchDayLine(now = Date.now()) {
   const soon = nextEventWithin(now, 120);
   if (soon) {
     const left = soon.diff <= 5 ? '곧' : `${soon.diff}분 뒤`;
@@ -7558,6 +7552,9 @@ function bebiDayLine(now = Date.now()) {
     if (diff === 0) return `오늘은 ${item.title} 날이에요! 다 같이 축하해요 🎉`;
     if (diff > 0 && (!nearest || diff < nearest.diff)) nearest = { item, diff };
   }
+  // 지금 포즈(비·추위·점심·책 등)에 맞춘 추천 멘트는 원래 몬치치의 대표 말풍선이다.
+  const pose = monchPoseFor(now);
+  if (pose.advice) return pose.advice;
   const weather = state.weather || {};
   const hasTemp = weather.temp !== null && weather.temp !== undefined && weather.temp !== '' && Number.isFinite(Number(weather.temp));
   const place = weather.place || '대구';
@@ -7569,46 +7566,55 @@ function bebiDayLine(now = Date.now()) {
   return `${place} ${cond} ${temp} · 오늘도 다정하게 함께할게요 🧸`;
 }
 
-/** 지금 대기 화면에 보여 줄 베비치치 상황 — 세탁 → 육아 → 밤 → 낮. */
-function bebiSituationFor(now = Date.now()) {
+/**
+ * 지금 대기 화면에 보여 줄 초상과 말풍선.
+ * 육아 타이머(수유·유축·이유식 등)가 돌 때만 베비치치, 그 밖의 세탁 안내·밤·낮은 원래 몬치치.
+ */
+function standbySituationFor(now = Date.now()) {
+  const baby = babyCareLine(now);
+  if (baby) {
+    return { id: 'baby', src: BEBICHICHI.baby.src, label: BEBICHICHI.baby.label, bubble: baby, state: 'running' };
+  }
   const laundry = laundrySnapshot(now);
   if (laundry.running.length || laundry.finished.length) {
     return {
       id: 'laundry',
-      src: BEBICHICHI.laundry.src,
-      label: BEBICHICHI.laundry.label,
+      src: MONCH_POSES.base.src,
+      label: '빨래 안내',
       bubble: laundryLine(laundry),
       state: laundry.running.length ? 'running' : 'done',
     };
   }
-  const baby = babyCareLine(now);
-  if (baby) return { id: 'baby', src: BEBICHICHI.baby.src, label: BEBICHICHI.baby.label, bubble: baby, state: 'running' };
-  if (bebiNightNow(now)) {
-    return { id: 'night', src: BEBICHICHI.night.src, label: BEBICHICHI.night.label, bubble: bebiNightLine(now), state: 'idle' };
+  if (standbyNightNow(now)) {
+    return { id: 'night', src: MONCH_POSES.base.src, label: '밤', bubble: standbyNightLine(now), state: 'idle' };
   }
-  return { id: 'day', src: BEBICHICHI.day.src, label: BEBICHICHI.day.label, bubble: bebiDayLine(now), state: 'idle' };
+  return { id: 'day', src: MONCH_POSES.base.src, label: '기본', bubble: monchDayLine(now), state: 'idle' };
 }
 
-/** 베비치치 상황에 맞춰 사진과 말풍선을 바꾼다(같은 사진이면 src를 건드리지 않는다). */
-function applyBebiSituation(now = Date.now()) {
-  const sit = bebiSituationFor(now);
+/**
+ * 상황에 맞춰 사진과 말풍선을 바꾼다(같은 사진이면 src를 건드리지 않는다).
+ * is-bebi(둥근 카드 초상 스타일)는 실제 아기 몬치치 사진이 뜰 때만 붙인다.
+ */
+function applyStandbySituation(now = Date.now()) {
+  const sit = standbySituationFor(now);
   state.mascotSituation = sit.id;
+  const isBebi = sit.id === 'baby';
   const stage = $('.mascot-stage');
-  if (stage && stage.classList) stage.classList.add('is-bebi');
+  if (stage && stage.classList) stage.classList.toggle('is-bebi', isBebi);
   const img = $('#mascot-img');
   if (!img || typeof img.setAttribute !== 'function') return sit;
   if (img.getAttribute('src') !== sit.src) img.setAttribute('src', sit.src);
-  img.setAttribute('data-pose', `bebi-${sit.id}`);
+  img.setAttribute('data-pose', isBebi ? 'bebi-baby' : 'base');
   img.setAttribute('data-situation', sit.id);
-  img.alt = `베비치치 — ${sit.label}`;
+  img.alt = isBebi ? `베비치치 — ${sit.label}` : `몬치치 — ${sit.label}`;
   img.hidden = false;
   if (img.style) img.style.display = '';
   return sit;
 }
 
-/** 대기 화면이면 베비치치, 제어판이면 기존 9가지 포즈. */
+/** 대기 화면이면 상황별 초상(기본 몬치치·육아 때 베비치치), 제어판이면 기존 9가지 포즈. */
 function applyMascotLook(now = Date.now()) {
-  if (state.panel === 'standby') return applyBebiSituation(now);
+  if (state.panel === 'standby') return applyStandbySituation(now);
   const img = $('#mascot-img');
   if (img && typeof img.removeAttribute === 'function') img.removeAttribute('data-situation');
   const stage = $('.mascot-stage');
@@ -7627,7 +7633,7 @@ const MASCOT_BOOP_LINES = [
 /** 몬치치를 톡 치면 말풍선으로 반응하고, 잠시 뒤 지금 상황(포즈·베비치치)으로 돌아간다. */
 function mascotBoop() {
   const line = MASCOT_BOOP_LINES[Math.floor(Math.random() * MASCOT_BOOP_LINES.length)];
-  // 대기 화면에서는 아기 몬치치 사진을 그대로 두고 말풍선만 반응한다.
+  // 대기 화면에서는 지금 초상(몬치치·베비치치)을 그대로 두고 말풍선만 반응한다.
   if (state.panel !== 'standby') {
     const img = $('#mascot-img');
     state.mascotPose = 'base';
@@ -7947,14 +7953,15 @@ window.HomeHub = {
   nextEventWithin,
   applyMascotPose,
   BEBICHICHI,
-  bebiSituationFor,
-  applyBebiSituation,
+  standbySituationFor,
+  applyStandbySituation,
   applyMascotLook,
   laundrySnapshot,
   laundryLine,
   babyCareLine,
-  bebiNightNow,
-  bebiDayLine,
+  standbyNightNow,
+  standbyNightLine,
+  monchDayLine,
   mascotBoop,
   setStandbyBubble,
   openFrameView,
