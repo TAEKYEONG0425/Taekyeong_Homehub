@@ -180,8 +180,8 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
   background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
   padding:14px;box-shadow:var(--shadow);margin-bottom:14px;
 }
-.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
-.card-head h2{font-size:15px;font-weight:800;display:flex;align-items:center;gap:7px;min-width:0}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.card-head h2{font-size:15px;font-weight:800;display:flex;align-items:center;gap:7px;min-width:0;white-space:nowrap}
 .card-head .sub{font-size:11px;font-weight:700;color:var(--muted)}
 .hint{font-size:11.5px;color:var(--muted);line-height:1.5}
 .hint.inline{text-align:right}
@@ -278,7 +278,7 @@ body.dragging-active{user-select:none}
 
 /* ---------- 주간 달력 (날짜별 칸) ---------- */
 /* ---------- 주간 달력 (기본 접힘 → 누르면 펼침) ---------- */
-.week-card .card-head{justify-content:flex-start}
+.week-card .card-head{justify-content:flex-start;row-gap:6px}
 .week-card .card-head #legend{margin-left:auto}
 .week-today{margin-left:8px;flex:none;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap}
 .week-today:hover{background:var(--surface-2)}
@@ -332,7 +332,9 @@ body.dragging-active{user-select:none}
 
 /* ---------- 미배정 예약 (카드판 안) ---------- */
 .un-block{margin-top:9px;border-top:1px dashed var(--line);padding-top:8px;min-width:0;max-width:100%}
-.un-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;font-size:12px}
+.un-head{display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin-bottom:7px;font-size:12px}
+.un-head b,.un-head .un-day{white-space:nowrap}
+.un-head .hint{flex:1 1 100%;text-align:right;margin-top:1px}
 .un-head b{font-size:12px;font-weight:800;display:inline-flex;align-items:center;gap:5px}
 .unassigned-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:7px;max-width:100%}
 .un-card{
