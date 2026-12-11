@@ -59,9 +59,15 @@
 
 <main>
   <div id="main-bookings" class="mainpage active">
-  <section id="tab-calendar" class="tabpage active">
 
     <div class="toolbar">
+      <label class="select-pill view-pill">보기
+        <select id="viewSelect">
+          <option value="calendar">통합 달력</option>
+          <option value="pricing">가격 엔진</option>
+          <option value="competitors">경쟁가 대시보드</option>
+        </select>
+      </label>
       <label class="select-pill">타입
         <select id="typeFilter"><option value="">전체</option></select>
       </label>
@@ -70,6 +76,8 @@
       </label>
       <button id="addOpenBtn" type="button" class="btn-gold">＋ 예약 추가</button>
     </div>
+
+  <section id="tab-calendar" class="tabpage active">
 
     <div class="dash">
       <!-- ① 오늘의 핵심: 호실 카드판 -->
@@ -85,6 +93,13 @@
           <button id="extraOpenBtn" type="button">+1실 열기</button>
           <span id="closeMsg" class="hint"></span>
         </div>
+        <div class="un-block" id="unassignedCard">
+          <div class="un-head">
+            <b>미배정 <span id="unassignedCount" class="badge">0건</span></b>
+            <span class="hint">카드를 선택 → 빈 방을 누르세요</span>
+          </div>
+          <div id="unassignedList" class="unassigned-list"></div>
+        </div>
         <p class="hint board-hint">빈 방 카드를 누르면 선택해 둔 미배정 손님이 바로 배정됩니다.</p>
       </section>
 
@@ -96,15 +111,6 @@
         </div>
         <div id="calendar" class="weekcal"></div>
         <div id="summary" class="summary-line"></div>
-      </section>
-
-      <!-- ③ 미배정 예약 -->
-      <section class="card unassigned-card" id="unassignedCard">
-        <div class="card-head">
-          <h2>미배정 예약 <span id="unassignedCount" class="badge">0건</span></h2>
-          <span class="hint inline">카드를 선택 → 빈 방을 누르세요</span>
-        </div>
-        <div id="unassignedList" class="unassigned-list"></div>
       </section>
     </div>
 

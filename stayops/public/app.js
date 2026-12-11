@@ -15,6 +15,12 @@ function chName(id) { const c = channels.find(x => x.id === id); return c ? c.na
 // 채널 한 글자 배지 (야·때·아·꿀·네)
 const CH_SHORT = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', google: '구', manual: '직' };
 function chShort(id) { return CH_SHORT[id] || chName(id); }
+// 캘린더 제목에서 딸려온 채널·차량·메모(\"차유미(때)차 3257. 미리주\")를 카드용 이름으로 정리
+function guestShort(name) {
+  if (!name) return '—';
+  const s = String(name).replace(/\s*\((때|야|아|꿀|네)\)[\s\S]*$/, '').trim();
+  return s || String(name);
+}
 // 날짜는 로컬 성분으로만 계산한다. (예전 toISOString() 방식은 KST에서 하루 밀려
 // addDays가 같은 날짜를 돌려주고, 아래 반복문이 무한루프로 화면이 멈췄다.)
 function parseYmd(s) { const [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); }
@@ -28,14 +34,24 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
   document.querySelectorAll('.tabpage').forEach(x => x.classList.remove('active'));
   b.classList.add('active'); $('#tab-' + b.dataset.tab).classList.add('active');
+  document.querySelector('.toolbar')?.classList.toggle('not-calendar', b.dataset.tab !== 'calendar');
+  if ($('#viewSelect')) $('#viewSelect').value = b.dataset.tab;
   if (b.dataset.tab === 'competitors') renderComps(); // 숨김 상태에선 위치 계산이 0이 되므로 탭이 보인 뒤 다시 그린다
 });
+// 모바일: 헤더의 서브탭 대신 툴바의 '보기' 선택으로 같은 전환
+$('#viewSelect').onchange = (e) => {
+  const t = document.querySelector('.tab[data-tab="' + e.target.value + '"]');
+  if (t) t.click();
+  const page = $('#tab-' + e.target.value);
+  if (page) page.scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
 
 // 3단 메뉴: 예약관리 / 객실관리 / 설정
 document.querySelectorAll('.maintab').forEach(b => b.onclick = async () => {
   document.querySelectorAll('.maintab').forEach(x => x.classList.remove('active'));
   document.querySelectorAll('.mainpage').forEach(x => x.classList.remove('active'));
   b.classList.add('active'); $('#main-' + b.dataset.main).classList.add('active');
+  $('#subNav').style.display = b.dataset.main === 'bookings' ? '' : 'none';
   if (b.dataset.main === 'rooms') await loadRoomsTab();
   if (b.dataset.main === 'settings') await loadSettings();
 });
@@ -237,7 +253,7 @@ function renderUnassigned() {
     const outD = u.checkOut ? u.checkOut.slice(5, 7) + '/' + u.checkOut.slice(8) : '';
     const dateStr = inD ? inD + (outD && outD !== inD ? '–' + outD : '') : '날짜 미정';
     return `<div class="un-card${selectedUnassignedId === u.id ? ' selected' : ''}" draggable="true" data-uid="${u.id}" style="--ch:${chColor(u.channel)}" title="${u.title}">
-      <div class="un-top"><span class="un-name">${u.guestName || u.title}</span><span class="un-ch" style="background:${chColor(u.channel)}">${chShort(u.channel)}</span></div>
+      <div class="un-top"><span class="un-name">${guestShort(u.guestName) || u.title}</span><span class="un-ch" style="background:${chColor(u.channel)}">${chShort(u.channel)}</span></div>
       <div class="un-meta">${typeName} · ${u.stayType}${u.timeRange ? ' ' + u.timeRange : ''}${u.transport ? ' · ' + (u.transport === '차' ? '차량' : '도보') : ''}</div>
       <div class="un-meta2">${dateStr} · ${chName(u.channel)}</div>
       <div class="assign-row">
@@ -267,9 +283,9 @@ function selectUnassigned(id) {
   document.querySelectorAll('.un-card').forEach(c => c.classList.toggle('selected', c.dataset.uid === id));
   $('#roomBoard').classList.toggle('assigning', !!id);
   const u = unassigned.find(x => x.id === id);
-  showAssignMsg(`선택됨: ${u ? (u.guestName || u.title) : id} — 아래 호실 카드판의 빈 방을 눌러주세요.`);
+  showAssignMsg(`선택됨: ${u ? guestShort(u.guestName) || u.title : id} — 호실 카드판의 빈 방을 눌러주세요.`);
   const board = $('#roomBoard');
-  if (board && window.innerWidth > 1000) board.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (board) setTimeout(() => board.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
 }
 function showAssignMsg(text, isErr) {
   const el = $('#assignMsg');
@@ -388,7 +404,7 @@ function renderChannelBadges() {
     const name = meta ? meta.name.replace(' (NOL)', '') : id;
     const color = meta ? meta.color : '#999';
     const s = chStatusById(id);
-    if (!s) return `<span class="ch-chip unknown" title="${name} · 미연결/확인 중"><i class="dot"></i><span class="ch-name">${name}</span><span class="ch-meta">확인 중</span></span>`;
+    if (!s) return `<span class="ch-chip unknown" title="${name} · 미연결/확인 중"><i class="dot"></i><span class="ch-initial">${chShort(id)}</span><span class="ch-name">${name}</span><span class="ch-meta">확인 중</span></span>`;
     const on = !!s.hasSession;
     const bits = [on ? '연결됨' : '미연결'];
     if (s.lastSyncAt) bits.push('동기화 ' + fmtSyncTime(s.lastSyncAt));
@@ -399,7 +415,7 @@ function renderChannelBadges() {
     const closed = s.todayClosed ? '<span class="ch-closed">마감</span>' : '';
     const pend = s.pendingJobs ? `<span class="ch-pend" title="대기 ${s.pendingJobs}건">${s.pendingJobs}</span>` : '';
     const metaTxt = s.lastSyncAt ? fmtSyncTime(s.lastSyncAt) : (on ? '연결' : '미연결');
-    return `<span class="ch-chip ${on ? 'on' : 'off'}" style="--ch:${on ? color : '#e06a6a'}" title="${tip}" aria-label="${tip}"><i class="dot"></i><span class="ch-name">${name}</span>${closed}${pend}<span class="ch-meta">${metaTxt}</span></span>`;
+    return `<span class="ch-chip ${on ? 'on' : 'off'}" style="--ch:${on ? color : '#e06a6a'}" title="${tip}" aria-label="${tip}"><i class="dot"></i><span class="ch-initial">${chShort(id)}</span><span class="ch-name">${name}</span>${closed}${pend}<span class="ch-meta">${metaTxt}</span></span>`;
   }).join('');
 }
 
@@ -515,74 +531,38 @@ function bookingsOn(d, roomId) {
     && (b.kind === 'dayuse' ? b.checkIn === d : (b.checkIn <= d && d < b.checkOut))
     && (!cf || b.channel === cf));
 }
-// 예약은 날짜 칸마다 따로 그리지 않고, 체크인~체크아웃-1박을 하나의 바로
-// 날짜 칸에 걸쳐 한 번만 그린다. 대실은 당일 1칸.
-function dayIdx(dates, d) {
-  return Math.round((new Date(d + 'T00:00:00') - new Date(dates[0] + 'T00:00:00')) / 86400000);
-}
-function visibleInWeek(b, dates) {
-  const start = dates[0], end = dates[dates.length - 1];
-  if (b.kind === 'dayuse') return b.checkIn >= start && b.checkIn <= end;
-  return b.checkIn <= end && b.checkOut > start;
-}
-function barSpan(b, dates) {
-  const n = dates.length;
-  if (b.kind === 'dayuse') {
-    const i = Math.max(0, Math.min(n - 1, dayIdx(dates, b.checkIn)));
-    return { start: i, span: 1, contL: false, contR: false };
-  }
-  const start = Math.max(0, dayIdx(dates, b.checkIn));
-  const end = Math.min(n - 1, dayIdx(dates, b.checkOut) - 1);
-  return { start, span: Math.max(1, end - start + 1), contL: b.checkIn < dates[0], contR: dayIdx(dates, b.checkOut) > n };
-}
-function assignLanes(bars) {
-  const lanes = [];
-  for (const bar of bars) {
-    let li = lanes.findIndex(lane => !lane.some(o => o.start <= bar.end && bar.start <= o.end));
-    if (li === -1) { lanes.push([bar]); li = lanes.length - 1; }
-    else lanes[li].push(bar);
-    bar.lane = li;
-  }
-  return lanes.length;
-}
 function renderWeekly() {
   const dates = dateList(baseDate, 7);
   const tf = $('#typeFilter').value;
   const cf = $('#channelFilter').value;
   const roomById = Object.fromEntries(rooms.map(r => [r.id, r]));
   const obDates = overbookedDates(dates);
-  const visible = bookings.filter(b => b.status === 'confirmed'
+  const match = b => b.status === 'confirmed'
     && (!cf || b.channel === cf)
-    && (!tf || !b.roomId || !roomById[b.roomId] || !roomById[b.roomId].typeId || roomById[b.roomId].typeId === tf)
-    && visibleInWeek(b, dates));
-  // 체크인 순, 긴 연박 먼저 (레인이 예쁘게 쌓이게)
-  visible.sort((a, b) => a.checkIn.localeCompare(b.checkIn) || b.checkOut.localeCompare(a.checkOut) || (a.id < b.id ? -1 : 1));
-  const bars = visible.map(b => {
-    const s = barSpan(b, dates);
-    return { b, ...s, end: s.start + s.span - 1, lane: 0 };
-  });
-  assignLanes(bars);
-  let html = '<div class="weekgrid">';
-  dates.forEach((d, i) => {
-    const ob = obDates.has(d);
-    html += `<div class="weekday-head${d === todayStr ? ' today' : ''}" style="grid-column:${i + 1};grid-row:1" title="${d} (${weekdayOf(d)})"><span class="wd">${weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${ob ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}</div>`;
-  });
-  if (!bars.length) {
-    html += '<div class="wempty" style="grid-column:1 / -1;grid-row:2">예약 없음</div>';
-  } else {
-    for (const bar of bars) {
-      const b = bar.b;
+    && (!tf || !b.roomId || !roomById[b.roomId] || !roomById[b.roomId].typeId || roomById[b.roomId].typeId === tf);
+  // 날짜별 칸: 그 날 묵는 예약을 방 번호 순으로 쌓는다. (연박은 각 날짜에 보인다)
+  const cols = dates.map(d => ({
+    d,
+    list: bookings.filter(b => match(b) && occupiesOn(b, d))
+      .sort((a, b) => String(a.roomId || '').localeCompare(String(b.roomId || '')) || String(a.id).localeCompare(String(b.id))),
+  }));
+  let html = '<div class="weekgrid weekgrid-days">';
+  for (const { d, list } of cols) {
+    const used = new Set(list.map(b => b.roomId).filter(Boolean)).size;
+    html += `<div class="wday${d === todayStr ? ' today' : ''}">
+      <div class="wday-head"><span class="wd">${weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span></div>
+      <div class="wday-body">`;
+    if (!list.length) html += '<span class="wempty2">—</span>';
+    for (const b of list) {
       const isDay = b.kind === 'dayuse';
       const move = bookingHasMove(b);
-      const cls = 'wbk-bar' + (isDay ? ' dayuse' : '') + (move ? ' move' : '');
-      const tag = isDay && b.timeRange
-        ? `<span class="wbk-tag">대실 ${b.timeRange.startHour}–${b.timeRange.endHour}</span>`
-        : (move ? '<span class="wbk-tag">이동</span>' : '');
-      const contL = bar.contL ? '<span class="wbk-cont">◀</span>' : '';
-      const contR = bar.contR ? '<span class="wbk-cont">▶</span>' : '';
-      const tip = `${chName(b.channel)} · ${b.guestName || ''} · ${b.roomId ? roomNo(b.roomId) : '미배정'} · ${b.checkIn}~${b.checkOut}${isDay && b.timeRange ? ` · 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : ''}${move ? ' · 방 이동 필요' : ''}`;
-      html += `<div class="${cls}" data-bid="${b.id}" data-start="${b.checkIn}" data-nights="${bar.span}" style="grid-column:${bar.start + 1} / span ${bar.span};grid-row:${bar.lane + 2};${isDay ? '' : 'background:' + chColor(b.channel)}" title="${tip}">${contL}<span class="wbk-ch">${chShort(b.channel)}</span><span class="wbk-room">${b.roomId ? roomNo(b.roomId).replace('호', '') : '미정'}</span><span class="wbk-name">${b.guestName || ''}</span>${tag}${contR}</div>`;
+      const nights = isDay ? 0 : Math.max(1, Math.round((parseYmd(b.checkOut) - parseYmd(b.checkIn)) / 86400000));
+      const tip = `${chName(b.channel)} · ${guestShort(b.guestName)} · ${b.roomId ? roomNo(b.roomId) : '미배정'} · ${b.checkIn}~${b.checkOut}${isDay && b.timeRange ? ` · 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : ''}${move ? ' · 방 이동 필요' : ''}`;
+      html += `<div class="wchip${isDay ? ' day' : ''}${move ? ' move' : ''}" style="${isDay ? '' : 'background:' + chColor(b.channel)}" title="${tip}">
+        <span class="wc-ch">${chShort(b.channel)}</span><span class="wc-room">${b.roomId ? roomNo(b.roomId).replace('호', '') : '미정'}</span><span class="wc-name">${guestShort(b.guestName)}</span>${nights > 1 && b.checkIn === d ? `<span class="wc-nights">${nights}박</span>` : ''}${isDay ? '<span class="wc-tag">대실</span>' : ''}
+      </div>`;
     }
+    html += '</div></div>';
   }
   html += '</div>';
   $('#calendar').innerHTML = html;
@@ -624,11 +604,10 @@ function renderBoard() {
         const cls = ['room-card', 'occupied', isDay ? 'dayuse' : '', move ? 'move' : ''].filter(Boolean).join(' ');
         const dayTag = isDay ? `<span class="rc-tag day">대실${b.timeRange ? ' ' + b.timeRange.startHour + '–' + b.timeRange.endHour : ''}</span>` : '';
         const moveTag = move ? '<span class="rc-tag move">이동</span>' : '';
-        const tip = `${r.number}호 · ${chName(b.channel)} · ${b.guestName || ''}${isDay ? ' · 대실' : ''}${move ? ' · 방 이동 필요' : ''}`;
+        const tip = `${r.number}호 · ${chName(b.channel)} · ${guestShort(b.guestName)}${isDay ? ' · 대실' : ''}${move ? ' · 방 이동 필요' : ''}`;
         html += `<div class="${cls}" style="--ch:${chColor(b.channel)}" title="${tip}">
-          <div class="rc-top"><span class="rc-no">${r.number}</span><span class="rc-chip">${chShort(b.channel)}</span></div>
-          <span class="rc-name">${b.guestName || '—'}</span>
-          <span class="rc-tags">${dayTag}${moveTag}</span>
+          <div class="rc-top"><span class="rc-no">${r.number}</span>${dayTag}${moveTag}<span class="rc-chip">${chShort(b.channel)}</span></div>
+          <span class="rc-name">${guestShort(b.guestName)}</span>
         </div>`;
       } else {
         html += `<div class="room-card free droptarget" data-room="${r.id}" data-date="${baseDate}" title="${r.number}호 빈 방"><span class="rc-no">${r.number}</span><span class="rc-empty">빈 방</span></div>`;
