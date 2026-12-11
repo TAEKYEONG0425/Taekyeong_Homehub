@@ -102,6 +102,8 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     fetched: events.length,
     created: [], updated: [], cancelled: [], unchanged: 0,
     excluded: [], duplicates: [], cancelledOutsideWindow: 0, roomProtected: [],
+    // 휴지통으로 지운 예약(deleted) — 캘린더 일정이 아직 남아 있어도 되살리지 않는다.
+    suppressed: [],
     at: new Date(now).toISOString(),
   };
   const roomTypes = typeList || state.roomTypes || [];
@@ -122,6 +124,11 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     seen.add(n.eventId);
 
     const existing = byEvent.get(normEventId(n.eventId));
+    if (existing && existing.deleted) {
+      // 휴지통으로 지운 예약 — 구글 일정 삭제가 아직 반영되지 않았어도 다시 만들지 않는다.
+      report.suppressed.push({ id: existing.id, title: existing.calendarTitle || n.title, eventId: n.eventId });
+      continue;
+    }
     if (!existing) {
       const price = n.kind === 'dayuse' ? null : (roomTypes.find(t => t.id === n.typeId) || {}).basePrice;
       const nb = {
@@ -189,7 +196,7 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     created: report.created.length, updated: report.updated.length,
     cancelled: report.cancelled.length, unchanged: report.unchanged,
     excluded: report.excluded.length, duplicates: report.duplicates.length,
-    roomProtected: report.roomProtected.length,
+    roomProtected: report.roomProtected.length, suppressed: report.suppressed.length,
   };
   return report;
 }

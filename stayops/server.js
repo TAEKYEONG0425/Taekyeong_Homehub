@@ -268,14 +268,8 @@ function refreshAutoBlocks(dates) {
       active.active = false;
       active.reopenedAt = new Date().toISOString();
       channelControlLog.push({ at: active.reopenedAt, channel: 'all', action: 'auto-reopen', executor: 'rule-5', dryRun: false, applied: true, note: `예약 ${count}개로 줄어서 닫혔던 채널 다시 열기` });
-      // 조기 퇴실·취소로 15실 미만이 되면 "1실 열기" 작업을 승인 대기로만 만든다(자동 실행 금지).
-      try {
-        queue.createJobs(state, {
-          channels: channels.LIST, action: 'open-today', date: dateStr,
-          dryRun: false, approved: false, requestedBy: 'rule-5',
-          note: `예약 ${count}개로 줄어 1실 열기 제안`,
-        });
-      } catch (err) { console.warn('[stayops] 1실 열기 제안 생성 실패:', err.message); }
+      // 태경님 2026-12-12: "1실 열기"를 자동으로 제안하던 작업은 없앴다(화면·작업 목록에 안 뜨게).
+      // 채널 열기는 사장이 채널 관리에서 직접 누를 때만 한다.
       changes.push({ date: dateStr, action: 'auto-reopen', bookingsCount: count, channels: active.channels });
     }
   }
@@ -464,6 +458,39 @@ function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
   return write;
 }
 function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }
+
+// ---- 미배정 예약 삭제 → 구글 캘린더 일정 지우기 (태경님 2026-12-12) ----------
+// 휴지통으로 미배정 예약을 지울 때, 그 예약이 연결된 구글 캘린더 일정(eventId)도 지운다.
+//  - 일정을 그대로 두면 캘린더 → StayOps 동기화(lib/calsync)가 그 일정을 보고
+//    지운 예약을 다시 만들어 버린다(실제로 취소했는데 캘린더에 살아 있으면 되살아남).
+//  - 요청은 Apps Script의 deleteExtension(action)을 그대로 쓴다 — 이미 배포된 웹앱도
+//    eventId만 주면 그 일정을 지우기 때문에 새 배포 없이 바로 동작한다.
+function enqueueBookingDeleteWrite(b, reason) {
+  if (!b || !b.calendarEventId) return null;
+  const scheduledAt = new Date(Date.now() + CAL_DELAY_MS).toISOString();
+  const write = {
+    id: 'W' + String(nextCalendarWrite++).padStart(4, '0'),
+    kind: 'delete',
+    action: 'delete',
+    eventId: String(b.calendarEventId),
+    bookingId: b.id,
+    roomId: b.roomId || null,
+    date: b.checkIn || null,
+    oldSummary: b.calendarTitle || null,
+    newSummary: null,
+    reason: reason || 'unassigned-delete',
+    status: 'delayed',
+    scheduledAt: scheduledAt,
+    delayMs: CAL_DELAY_MS,
+    attempts: 0,
+    createdAt: new Date().toISOString(),
+    completedAt: null,
+    note: null,
+  };
+  calendarWrites.push(write);
+  if (calendarWrites.length > CALENDAR_WRITE_KEEP) calendarWrites.splice(0, calendarWrites.length - CALENDAR_WRITE_KEEP);
+  return write;
+}
 
 // ---- '+ 예약 추가' 수기 예약 → 구글 캘린더에 새 일정 만들기 (태경님 2026-12-12) ----
 // 예약을 저장하는 자리에서 Apps Script `create` 요청을 보내 해밀스테이 캘린더에
@@ -1675,6 +1702,85 @@ const server = http.createServer(async (req, res) => {
             : calendarNoteFor(write, '미배정 제목'),
         },
         undo: { count: undoHistory.length, summary },
+      });
+    }
+    // 미배정 예약 삭제(휴지통) — 미배정 칸 아래 휴지통에 끌어다 놓은 예약을 지운다.
+    //   DELETE /api/bookings/:id
+    //   - **미배정(roomId 없음) · 화정** 예약만 지울 수 있다.
+    //     호실에 앉은 예약은 먼저 [입실 취소]로 미배정으로 빼야 한다(방·캘린더 제목이 엉키지 않게).
+    //   - state에서 배열째 지우지 않고 status='cancelled' · deleted=true로 남긴다.
+    //     캘린더 동기화가 살아 있는 일정을 보고 예약을 되살리지 못하게 하는 '묘비(tombstone)'다.
+    //   - 연결된 구글 캘린더 일정(eventId)도 함께 지운다(웨훅 없으면 pending → 30분 백업).
+    //   - 이 예약으로 아직 안 나간 캘린더 쓰기(제목·연장)는 삭제로 대체한다(cancelled).
+    if (p.startsWith('/api/bookings/') && req.method === 'DELETE') {
+      const id = p.split('/')[3];
+      const b = bookings.find(x => x.id === id);
+      if (!b || b.deleted) return send(res, 404, { error: '예약이 없습니다.' });
+      if (b.status !== 'confirmed') return send(res, 409, { error: '이미 취소된 예약은 지울 수 없습니다.', code: 'not_confirmed' });
+      if (b.roomId || b.assignment === 'assigned') {
+        return send(res, 409, {
+          error: '호실이 배정된 예약은 지울 수 없습니다. 먼저 [입실 취소]로 미배정으로 빼 주세요.',
+          code: 'assigned', roomId: b.roomId || null,
+        });
+      }
+      const oldTitle = b.calendarTitle || null;
+      const prevExt = b.extension ? { ...b.extension } : null;
+      // 이 예약으로 아직 안 나간 쓰기는 삭제가 대신한다.
+      for (const w of calendarWrites) {
+        if (w.bookingId === b.id && (w.status === 'delayed' || w.status === 'pending' || w.status === 'sending')) {
+          w.status = 'cancelled';
+          w.cancelledAt = new Date().toISOString();
+          w.resultNote = 'superseded(미배정 삭제)';
+        }
+      }
+      // 미배정에는 연장이 없어야 하지만, 남아 있으면 노란 일정도 함께 지운다.
+      const extWrite = prevExt
+        ? enqueueExtensionWrite(b, {
+          action: 'delete',
+          eventId: prevExt.calendarEventId || null,
+          date: extensionDateFor(b, prevExt),
+          oldSummary: prevExt.calendarTitle || null,
+          prev: { summary: prevExt.calendarTitle || null, date: extensionDateFor(b, prevExt), eventId: prevExt.calendarEventId || null },
+          reason: 'unassigned-delete',
+        })
+        : null;
+      const deleteWrite = enqueueBookingDeleteWrite(b, 'unassigned-delete');
+      b.status = 'cancelled';
+      b.deleted = true;
+      b.deletedAt = new Date().toISOString();
+      b.deletedReason = 'unassigned-delete';
+      b.deletedFrom = oldTitle;
+      b.assignment = 'unassigned';
+      b.roomId = null;
+      b.extension = null;
+      // 예약이 빠지면 자동 차단(rule-5)이 풀릴 수 있으니 다시 평가한다.
+      const blockChanges = refreshAutoBlocks(b.kind === 'dayuse' ? [b.checkIn] : datesInRange(b.checkIn, b.checkOut));
+      persist();
+      await flushWritesNow([deleteWrite, extWrite]);
+      persist();
+      const delaySec = Math.round(CAL_DELAY_MS / 1000);
+      return send(res, 200, {
+        ok: true,
+        deleted: true,
+        bookingId: b.id,
+        guestName: b.guestName || null,
+        calendarTitle: oldTitle,
+        extensionRemoved: Boolean(prevExt),
+        calendarUpdate: {
+          status: deleteWrite ? calendarWriteStatus(deleteWrite) : 'none',
+          writeId: deleteWrite ? deleteWrite.id : null,
+          eventId: b.calendarEventId || null,
+          oldTitle,
+          scheduledAt: deleteWrite ? deleteWrite.scheduledAt : null,
+          delaySec,
+          note: !deleteWrite
+            ? '캘린더 일정 연결이 없는 예약이라 로컬에서만 지웠습니다.'
+            : calendarNoteFor(deleteWrite, '캘린더 일정 삭제'),
+        },
+        autoBlockChanges: blockChanges,
+        note: deleteWrite
+          ? '미배정 예약을 지웠습니다. 연결된 구글 캘린더 일정도 함께 지웁니다.'
+          : '미배정 예약을 지웠습니다(연결된 캘린더 일정 없음).',
       });
     }
     // 두 예약의 호실을 맞바꾸기(방 이동 대신 서로 교환).

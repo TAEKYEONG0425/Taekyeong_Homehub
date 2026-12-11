@@ -218,6 +218,21 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 - **오인 방지** — 캘린더 → StayOps 동기화는 `^000호 연장…`(및 `508연장-…`, `306-1:30 연장`) 같은 연장 표시 일정을
   예약으로 만들지 않는다(`lib/calendar.js` `isExtensionTitle`, `lib/calsync.js` `normalizeEvent`). 대실 `307대실-우나현(연장)15-20`은 진짜 예약이라 그대로 읽는다.
 
+### 미배정 예약 삭제(휴지통) → 구글 캘린더 일정까지 (태경님 2026-12-12)
+
+`미배정` 칸 바로 아래 휴지통에 미배정 예약 카드를 끌어다 놓으면 확인 창을 거쳐 지운다.
+
+- `DELETE /api/bookings/:id` — **미배정(roomId 없음)·확정** 예약만 지운다. 호실에 앉은 예약은 먼저
+  `[입실 취소]`(`POST /api/bookings/:id/unassign-room`)로 미배정으로 빼야 한다(409 `assigned`).
+  이미 취소·삭제된 예약은 404/409(`not_confirmed`)다.
+- 기록은 배열에서 지우지 않고 `status:'cancelled' · deleted:true · deletedReason:'unassigned-delete'`로 남긴다 —
+  구글 일정 삭제가 아직 반영되지 않았어도 캘린더 → StayOps 동기화가 예약을 다시 만들지 못하게 하는 묘비다
+  (`lib/calsync.js` `reconcile`의 `suppressed`). 화면 목록·집계에서는 빠진다.
+- 연결된 구글 캘린더 일정은 `kind:'delete'` 쓰기로 지운다. Apps Script 계약은 **이미 배포된 웹앱과 호환되는**
+  `{ secret, action:'deleteExtension', eventId, key:<예약ID>, date }`를 그대로 쓴다(Code.gs는 `action:'delete'`도 같은 동작으로 받는다).
+  `eventId`가 없으면(수기 예약) 로컬에서만 지우고(`calendarUpdate.status:'none'`), 웹훅이 없으면 `pending` → 30분 백업.
+- 그 예약으로 대기 중이던 제목·연장 쓰기는 `cancelled`(`superseded(미배정 삭제)`)로 닫는다.
+
 ### 캘린더 변경 → StayOps 실시간 (반대 방향, Apps Script 캘린더 트리거)
 
 구글 캘린더에서 일정이 추가·수정·삭제되면 **피클을 거치지 않고** 몇 초 안에 StayOps 예약에 반영된다.
@@ -306,6 +321,22 @@ GET  /api/calendar/webhook-sync/status   (브리지 토큰) — 마지막 수신
   경고는 **숙박+숙박이 실제로 겹칠 때만**이다.
 - **대실은 종료 시각이 지나도 윗칸에 그대로 둔다.** 카드는 예약 목록을 그대로 비추는 화면이므로,
   구글 캘린더에서 취소·삭제되어 예약이 빠졌을 때만 칸이 사라진다. 연장도 마찬가지다.
+
+### 호실 연장 칩 바 · 미배정 휴지통 · 드래그 안내 (태경님 2026-12-12)
+
+- **연장 3칸은 1줄 3등분** — `.extend-row-time{grid-template-columns:repeat(3,minmax(0,1fr))}`.
+  칸 안은 2줄: 윗줄 `1시간 30분`·`3시간`·`5시간`, 아랫줄 `(12:30)`·`(14:00)`·`(16:00)`(`.ext-lbl` + `small.ext-time`).
+  절대 두 줄로 접히지 않는다(`white-space:nowrap`, 넘치면 말줄임).
+- **바로 아래 좌우 네모 버튼** — `[연장 취소]`(좌) · `[입실 취소]`(우), 2열 격자에 `border-radius:9px`.
+  누르면 칩이 선택되고(진한 강조), 그다음 호실 카드를 누르면 연장 취소·입실 취소가 실행된다(기존 탭 동작 그대로).
+- **미배정 아래 휴지통** — `#trashZone`(`🗑️ 여기로 끌어다 놓으면 미배정 예약 삭제`). 미배정 카드를 끌면
+  붉은 파선으로 깨고(`can-drop`), 위에 올리면 진한 빨간 파선(`drop-trash`), 놓으면 확인 창(`#trashModal`)을 띄운다.
+  삭제 자체는 `DELETE /api/bookings/:id`가 한다(아래 항목) — 확인 없이는 지우지 않는다.
+- **드래그 진동 · 놓을 수 있는 호실 점선** — `HAPTIC.grab`(`[0,80,40,120]`)으로 잡히는 순간 두 번 세게 울리고,
+  드래그가 시작되면 `paintDropHints()`가 놓을 수 있는 모든 방(미배정 카드뿐 아니라 **이미 배정된 방(2단 대실·숙박 포함)**)에
+  점선을 칠한다(`test/ui-drop-hints.test.js`).
+- `+1실 열기` 배너·버튼(옛 `#closeBar`·`#extraOpenBtn`, 화면에서만 동작하던 mock)은 **완전히 제거**했고,
+  조기 퇴실로 15실 미만이 되어도 `1실 열기` 작업을 자동으로 만들지 않는다(채널 열기는 사장이 직접).
 
 ### 호실 카드판 머리 — 선택 날짜 채널별 건수
 

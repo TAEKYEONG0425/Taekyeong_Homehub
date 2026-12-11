@@ -105,13 +105,25 @@ function describe(cfg) {
 //     { secret, action:'create', summary, date:'YYYY-MM-DD', endDate:'YYYY-MM-DD', allDay:true, description? }
 //     → { ok:true, eventId, title, created:true }. 돌려받은 eventId를 예약의 calendarEventId에
 //       바로 저장해 이후 방 이동·연장·입실취소도 같은 일정을 고친다.
+//  4) 예약 일정 지우기(kind:'delete') — 미배정 예약을 휴지통으로 지울 때 그 캘린더 일정도 지운다
+//     (태경님 2026-12-12). { secret, action:'deleteExtension', eventId, key:<예약ID>, date }
+//     *이미 배포된 Apps Script도 eventId만 주면 그 일정을 지우는 deleteExtension을 갖고 있어
+//       새로 배포하지 않아도 바로 동작한다(action 'delete'는 Code.gs의 같은 동작 별칭이다).
 async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   if (!cfg || !cfg.enabled) return { ok: false, error: 'webhook_disabled' };
   if (typeof fetchImpl !== 'function') return { ok: false, error: 'fetch_unavailable' };
   const kind = String((write && write.kind) || 'title');
   const eventId = String((write && write.eventId) || '').trim();
   const payload = { secret: cfg.secret };
-  if (kind === 'extension') {
+  if (kind === 'delete') {
+    // 예약 일정 삭제 — eventId로 바로 지운다(없으면 bookingId 표식으로 그 날에서 찾는다).
+    const key = String((write && write.bookingId) || '').trim();
+    if (!eventId && !key) return { ok: false, error: 'no_event_id' };
+    payload.action = 'deleteExtension';
+    if (eventId) payload.eventId = eventId;
+    if (key) payload.key = key;
+    if (write && write.date) payload.date = String(write.date).slice(0, 10);
+  } else if (kind === 'extension') {
     const action = (write && write.action === 'delete') ? 'deleteExtension' : 'upsertExtension';
     const key = String((write && write.bookingId) || '').trim();
     if (!eventId && !key) return { ok: false, error: 'no_event_id' };
