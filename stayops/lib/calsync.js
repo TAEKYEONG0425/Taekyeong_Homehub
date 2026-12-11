@@ -124,7 +124,12 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     }
 
     const changes = changedFields(existing, n);
-    if (changes.length === 0 && existing.status === 'confirmed') { report.unchanged += 1; continue; }
+    if (changes.length === 0 && existing.status === 'confirmed') {
+      // 바뀐 게 없어도 '이 예약은 이번 동기화에서 확인됨'을 남긴다(마지막 동기화 시각).
+      if (!dryRun) existing.calendarSyncedAt = report.at;
+      report.unchanged += 1;
+      continue;
+    }
     const before = {};
     for (const f of changes) before[f] = existing[f] == null ? null : existing[f];
     if (!dryRun) {
