@@ -101,6 +101,9 @@ let nextCalendarWrite = Number(state.nextCalendarWrite) || 1;
 // 방 배정·이동·맞바꾸기·연쇄이동 Undo 스냅샷 스택 (최근 것부터 되돌린다)
 let undoHistory = Array.isArray(state.undoHistory) ? state.undoHistory : [];
 let nextUndo = Number(state.nextUndo) || 1;
+// 예약 목록 위 공용 메모 (가족이 함께 보는 인수인계 메모)
+let memos = Array.isArray(state.memos) ? state.memos : [];
+let nextMemo = Number(state.nextMemo) || 1;
 // 작업 큐·브리지 상태는 state에 직접 둔다(큐가 배열을 교체할 수 있어 참조를 따로 잡지 않는다).
 if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
 if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
@@ -115,6 +118,8 @@ function persist() {
   state.nextCalendarWrite = nextCalendarWrite;
   state.undoHistory = undoHistory;
   state.nextUndo = nextUndo;
+  state.memos = memos;
+  state.nextMemo = nextMemo;
   saveState(STATE_FILE, state);
 }
 // 파트너 계정은 응답·로그에 절대 평문으로 나가지 않는다.
@@ -757,7 +762,7 @@ const server = http.createServer(async (req, res) => {
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK) });
+      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), memoCount: memos.length });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
@@ -1474,6 +1479,39 @@ const server = http.createServer(async (req, res) => {
         lastSyncedAt: last,
         bySource: bookings.reduce((m, b) => { m[b.source] = (m[b.source] || 0) + 1; return m; }, {}),
       });
+    }
+    // --- 공용 메모 (예약 목록 위 메모 카드) ---
+    // 가족 모두 같은 state.json을 보므로 폰이 달라도 메모가 같이 보인다.
+    if (p === '/api/memos' && req.method === 'GET') {
+      const sorted = [...memos].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+      return send(res, 200, { memos: sorted, count: sorted.length });
+    }
+    if (p === '/api/memos' && req.method === 'POST') {
+      const body = await readJson(req);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) return send(res, 400, { error: '메모 내용을 입력해 주세요.' });
+      if (text.length > 1000) return send(res, 400, { error: '메모는 1000자까지 적을 수 있습니다.' });
+      let date = null;
+      if (typeof body.date === 'string' && body.date) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date) || Number.isNaN(new Date(body.date + 'T00:00:00Z').getTime())) {
+          return send(res, 400, { error: `날짜 형식이 잘못되었습니다: ${body.date} (YYYY-MM-DD)` });
+        }
+        date = body.date;
+      }
+      const memo = { id: 'M' + String(nextMemo++).padStart(4, '0'), text, at: new Date().toISOString(), date };
+      memos.push(memo);
+      // 너무 오래 쌓이지 않게 최근 300건만 남긴다(오래된 것부터 정리).
+      if (memos.length > 300) memos = memos.slice(memos.length - 300);
+      persist();
+      return send(res, 201, memo);
+    }
+    if (p.startsWith('/api/memos/') && req.method === 'DELETE') {
+      const id = decodeURIComponent(p.split('/')[3] || '');
+      const i = memos.findIndex(m => m.id === id);
+      if (i < 0) return send(res, 404, { error: `메모가 없습니다: ${id}` });
+      const removed = memos.splice(i, 1)[0];
+      persist();
+      return send(res, 200, { ok: true, deleted: true, memo: removed });
     }
     // --- 설정 (3단 메뉴 '설정' 탭) ---
     // 파트너 계정 비밀번호는 절대 평문으로 반환하지 않는다.

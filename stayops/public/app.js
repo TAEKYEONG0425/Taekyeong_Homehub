@@ -17,6 +17,7 @@ const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || 
 const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
 const LONG_PRESS_MS = TouchDnd ? TouchDnd.LONG_PRESS_MS : 1000;
 const TOUCH_SLOP_PX = TouchDnd ? TouchDnd.TOUCH_SLOP_PX : 10;
+const ARMING_MS = TouchDnd ? TouchDnd.ARMING_MS : 250;
 
 async function api(path, opts) { const r = await fetch(path, opts); const t = await r.json().catch(() => ({})); if (!r.ok) throw new Error(t.error || r.status); return t; }
 function chColor(id) { const c = channels.find(x => x.id === id); return c ? c.color : '#999'; }
@@ -263,6 +264,7 @@ $('#settingsForm').onsubmit = async e => {
   $('#roomsScreenLink').href = url;
 };
 
+let memos = []; // 공용 메모 (예약 목록 위)
 let isSampleData = true;
 let dateDefaultsApplied = false;
 async function loadAll() {
@@ -306,6 +308,8 @@ async function loadAll() {
   comps = await api('/api/competitors?radiusKm=' + radiusKm);
   await loadChannelStatus();
   await loadChannelJobs();
+  try { memos = ((await api('/api/memos')).memos) || []; } catch (_) { memos = []; }
+  renderMemos();
   $('#legend').innerHTML = channels.map(c => `<span class="lg"><i style="background:${c.color}"></i>${c.name.replace(' (NOL)', '')}</span>`).join('');
   const tf = $('#typeFilter'); tf.innerHTML = '<option value="">전체</option>' + types.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
   const cf = $('#channelFilter'); cf.innerHTML = '<option value="">전체</option>' + channels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
@@ -784,12 +788,53 @@ function bookingsOn(d, roomId) {
     && (b.kind === 'dayuse' ? b.checkIn === d : (b.checkIn <= d && d < b.checkOut))
     && (!cf || b.channel === cf));
 }
-// 주간 달력은 앞 1주 ~ 뒤 3주(29일)를 그려 두고 좌우로 넘겨 본다.
-// (예전엔 7일만 그려서 다음 주로 넘어가면 뒤 날짜를 볼 수 없었다)
-const WEEK_DAYS_BEFORE = 7;
-const WEEK_DAYS_TOTAL = 29;
-function renderWeekly() {
-  const dates = dateList(addDays(baseDate, -WEEK_DAYS_BEFORE), WEEK_DAYS_TOTAL);
+// 주간 달력 범위 — 고정 4주가 아니라 **끝없이** 이어지게 그린다.
+//  - 처음엔 과거 2주 ~ 최소 6개월(구글 캘린더 마지막 예약이 더 뒤면 그 달 끝까지)
+//  - 좌우 끝까지 넘기면 4주(28일)씩 자동으로 더 그려 붙인다(오른쪽은 무한)
+//  - 태경님: "그냥 구글 캘린더랑 연동해서 쭉 끝까지 상관없게 해"
+const CAL_PAST_DAYS = 14;          // 기본으로 보여 주는 과거(2주)
+const CAL_MIN_FUTURE_DAYS = 182;   // 최소 6개월 앞
+const CAL_EXTEND_DAYS = 28;        // 끝에 닿으면 4주씩 추가
+const CAL_MAX_PAST_DAYS = 365;     // 왼쪽은 1년 전까지만 늘린다
+let calStart = null;               // 지금 그려 둔 첫 날짜
+let calEnd = null;                 // 지금 그려 둔 마지막 날짜(포함)
+function endOfMonth(day) { const d = parseYmd(day); return ymdStr(new Date(d.getFullYear(), d.getMonth() + 1, 0)); }
+function lastReservationDay() {
+  let last = null;
+  for (const b of bookings) {
+    if (b.status !== 'confirmed') continue;
+    const d = b.checkOut && b.checkIn && b.checkOut > b.checkIn ? b.checkOut : (b.checkIn || b.checkOut);
+    if (d && (!last || d > last)) last = d;
+  }
+  if (unassigned) for (const u of unassigned) {
+    const d = u.checkOut && u.checkIn && u.checkOut > u.checkIn ? u.checkOut : (u.checkIn || u.checkOut);
+    if (d && (!last || d > last)) last = d;
+  }
+  return last;
+}
+function ensureCalRange() {
+  const today = todayStr || ymdStr(new Date());
+  const minEnd = addDays(today, CAL_MIN_FUTURE_DAYS);
+  if (!calStart) calStart = addDays(today, -CAL_PAST_DAYS);
+  if (!calEnd) {
+    let end = minEnd;
+    const last = lastReservationDay();
+    if (last) {
+      const mEnd = endOfMonth(last); // 마지막 예약이 있는 달 끝까지는 그려 둔다
+      if (mEnd > end) end = mEnd;
+    }
+    calEnd = end;
+  }
+  // 기준일이 그려 둔 범위를 벗어나면 따라 늘린다 (‹ › 로 몇 달을 건너뛰어도 계속 보인다)
+  if (baseDate && baseDate < calStart) calStart = addDays(baseDate, -CAL_PAST_DAYS);
+  if (baseDate && baseDate >= calEnd) calEnd = addDays(baseDate, CAL_EXTEND_DAYS);
+  if (calEnd < minEnd) calEnd = minEnd;
+}
+function renderWeekly(opts) {
+  const o = opts || {};
+  ensureCalRange();
+  const total = Math.max(1, Math.round((parseYmd(calEnd) - parseYmd(calStart)) / 86400000) + 1);
+  const dates = dateList(calStart, total);
   const tf = $('#typeFilter').value;
   const cf = $('#channelFilter').value;
   const roomById = Object.fromEntries(rooms.map(r => [r.id, r]));
@@ -836,13 +881,13 @@ function renderWeekly() {
     w.onclick = () => pickDay(w.dataset.day);
     w.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickDay(w.dataset.day); } };
   });
-  centerSelectedDay();
+  if (!o.keepScroll) centerSelectedDay();
   updateMonthBar();
-  // 요약은 기준일부터 7일 창 기준(그려진 전체 29일이 아니라)
+  // 요약은 기준일부터 7일 창 기준(그려진 전체 날짜가 아니라)
   const end = addDays(baseDate, 6);
   const inRange = bookings.filter(b => b.status === 'confirmed' && b.checkIn <= end && baseDate < b.checkOut).length;
   const obList = [...obDates].map(d => `${d} 숙박 ${overnightCount(d)}건`).join(', ');
-  $('#summary').innerHTML = `<b>기준일 ${baseDate} ~ ${end} (7일)</b> · 달력은 좌우로 넘겨 4주까지 · 예약 ${inRange}건 · 표시 객실 ${rooms.length}개${isSampleData ? ' (샘플)' : ''}${obList ? ` · <b style="color:red">오버부킹: ${obList}</b>` : ''}`;
+  $('#summary').innerHTML = `<b>기준일 ${baseDate} ~ ${end} (7일)</b> · 달력은 좌우로 끝없이 넘기기 · 예약 ${inRange}건 · 표시 객실 ${rooms.length}개${isSampleData ? ' (샘플)' : ''}${obList ? ` · <b style="color:red">오버부킹: ${obList}</b>` : ''}`;
   // 타입별 잔여 (기준일): 대실 포함 — 헤더 '잔여'와 같은 기준
   const typeChips = types.map(t => {
     const tRooms = rooms.filter(r => r.typeId === t.id);
@@ -983,9 +1028,33 @@ function updateMonthBar() {
   bar.title = label === '—' ? '달력 기준 월' : `화면에 보이는 달: ${label}`;
 }
 let monthBarRaf = 0;
+// 좌우 끝에 닿으면 4주씩 더 그려 붙인다 — 끝이 없으니 1월·2월·3월이든 계속 넘겨 볼 수 있다.
+let calExtending = false;
+function extendCalendar(side) {
+  const cal = $('#calendar');
+  if (!cal || calExtending) return;
+  const today = todayStr || ymdStr(new Date());
+  if (side === 'left') {
+    if (calStart <= addDays(today, -CAL_MAX_PAST_DAYS)) return; // 왼쪽은 1년 전에서 멈춘다
+  }
+  calExtending = true;
+  const beforeWidth = cal.scrollWidth, beforeLeft = cal.scrollLeft;
+  if (side === 'left') calStart = addDays(calStart, -CAL_EXTEND_DAYS);
+  else calEnd = addDays(calEnd, CAL_EXTEND_DAYS);
+  renderWeekly({ keepScroll: true });
+  // 왼쪽에 붙였으면 보던 자리가 밀리지 않게 스크롤을 그만큼 오른쪽으로 옮긴다.
+  cal.scrollLeft = side === 'left' ? beforeLeft + (cal.scrollWidth - beforeWidth) : beforeLeft;
+  updateMonthBar();
+  setTimeout(() => { calExtending = false; }, 120);
+}
 $('#calendar').addEventListener('scroll', () => {
-  if (monthBarRaf) return;
-  monthBarRaf = requestAnimationFrame(() => { monthBarRaf = 0; updateMonthBar(); });
+  if (!monthBarRaf) {
+    monthBarRaf = requestAnimationFrame(() => { monthBarRaf = 0; updateMonthBar(); });
+  }
+  const cal = $('#calendar');
+  if (!cal || calExtending) return;
+  if (cal.scrollLeft + cal.clientWidth >= cal.scrollWidth - 260) extendCalendar('right');
+  else if (cal.scrollLeft <= 90) extendCalendar('left');
 }, { passive: true });
 
 // ---- 실행취소 · 캘린더 반영 대기 · 큰글씨 모드 ------------------------------
@@ -1136,6 +1205,74 @@ async function moveBooking(id, roomId) {
 }
 
 function roomNo(id) { const r = rooms.find(x => x.id === id); return (r ? r.number : String(id).replace(/^R/, '')) + '호'; }
+// ---- 공용 메모 (예약 목록 위) ------------------------------------------------
+// state.json에 저장되므로 태경님·가족 폰 어디서 적어도 같이 보인다.
+function memoWhen(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const now = new Date();
+  const p = n => String(n).padStart(2, '0');
+  const y = d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '.';
+  return `${y}${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function memoMsg(text, isErr) {
+  const el = $('#memoMsg');
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.classList.toggle('err', !!isErr);
+}
+function renderMemos() {
+  const wrap = $('#memoList'), cnt = $('#memoCount');
+  if (!wrap) return;
+  const list = [...memos].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  if (cnt) cnt.textContent = list.length ? list.length + '건' : '0';
+  if (!list.length) {
+    wrap.innerHTML = '<li class="memo-empty">아직 적어 둔 메모가 없습니다. 위에 적고 [메모 추가]를 누르면 가족 모두의 폰에 같이 보여요.</li>';
+    return;
+  }
+  wrap.innerHTML = list.map(m => `<li class="memo-item">
+      <div class="memo-top"><span class="memo-time">${memoWhen(m.at)}</span><button type="button" class="memo-del" data-memo-del="${m.id}" title="메모 삭제" aria-label="메모 삭제">✕</button></div>
+      <div class="memo-text">${escapeHtml(m.text)}</div>
+    </li>`).join('');
+  wrap.querySelectorAll('[data-memo-del]').forEach(btn => { btn.onclick = () => deleteMemo(btn.dataset.memoDel); });
+}
+async function reloadMemos() {
+  try { memos = ((await api('/api/memos')).memos) || []; } catch (_) { /* 목록 유지 */ }
+  renderMemos();
+}
+async function addMemo() {
+  const input = $('#memoInput'), btn = $('#memoAddBtn');
+  if (!input) return;
+  const text = (input.value || '').trim();
+  if (!text) { memoMsg('메모 내용을 적어 주세요.', true); input.focus(); return; }
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/memos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    input.value = '';
+    await reloadMemos();
+    memoMsg('메모를 저장했어요. 가족 폰에도 같이 보입니다.');
+  } catch (err) {
+    memoMsg('메모 저장 실패: ' + err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+async function deleteMemo(id) {
+  const m = memos.find(x => x.id === id);
+  if (!m) return;
+  try {
+    await api('/api/memos/' + encodeURIComponent(id), { method: 'DELETE' });
+    await reloadMemos();
+    memoMsg('메모를 지웠어요.');
+  } catch (err) {
+    memoMsg('메모 삭제 실패: ' + err.message, true);
+  }
+}
+
 function renderBookings() {
   const tb = document.querySelector('#bookingTable tbody');
   tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (b.timeRange ? ' ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시' : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
@@ -1299,6 +1436,14 @@ $('#icsBtn').onclick = async () => {
 loadAll();
 initLargeText();
 $('#undoBtn').onclick = doUndo;
+if ($('#memoAddBtn')) $('#memoAddBtn').onclick = addMemo;
+if ($('#memoInput')) {
+  $('#memoInput').addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); addMemo(); }
+  });
+}
+// 다른 폰에서 적은 메모가 1분 안에 보이게 조용히 다시 불러온다.
+setInterval(() => { if (!document.hidden) reloadMemos(); }, 60000);
 setInterval(refreshUndoState, 20000);
 
 // ---- 손가락 드래그 (모바일) ---------------------------------------------------
@@ -1310,6 +1455,7 @@ setInterval(refreshUndoState, 20000);
 let suppressClickUntil = 0;
 let justMovedIds = [];
 let touchDrag = null;
+let press = null; // 지금 꾹 누르고 있는 카드 { el, x, y, startedAt, moved, armTimer, dragTimer }
 
 function dragPayloadOf(el) {
   if (el.classList.contains('un-card')) return { kind: 'u', id: el.dataset.uid };
@@ -1382,60 +1528,90 @@ function cancelTouchDrag() {
   dragPayload = null;
   suppressClickUntil = Date.now() + 500;
 }
-// 미배정 카드판이 실제로 가로 스크롤 중인가 (넘길 것이 없으면 스크롤이 아니라 드래그)
-function inHorizontalScroller(el) {
-  const list = el.closest('.unassigned-list');
-  return !!list && list.scrollWidth > list.clientWidth + 4;
+// 길게 누르기·드래그는 **문서(document)** 에 한 번만 붙인다.
+//   예전에는 카드마다 붙였는데, 그리다 보면 목록이 다시 그려지면서 카드가 통째로
+//   바뀌어 손가락 이벤트를 놓치는 일이 있었다(특히 안드로이드 WebView).
+function draggableCardFrom(target) {
+  if (!target || !target.closest) return null;
+  return target.closest('.un-card, #roomBoard .room-card.occupied');
+}
+function cancelPress() {
+  if (!press) return;
+  if (press.armTimer) clearTimeout(press.armTimer);
+  if (press.dragTimer) clearTimeout(press.dragTimer);
+  if (press.el) press.el.classList.remove('press-arming');
+  press = null;
+}
+function onTouchStart(e) {
+  if (touchDrag) return; // 이미 끌고 있으면 무시
+  if (e.touches.length !== 1) { cancelPress(); return; }
+  const el = draggableCardFrom(e.target);
+  if (!el) return;
+  if (e.target.closest('select,button,a')) return; // 카드 안 버튼은 그 버튼 몫
+  const t = e.touches[0];
+  cancelPress();
+  press = { el, x: t.clientX, y: t.clientY, startedAt: Date.now(), moved: 0, armTimer: 0, dragTimer: 0 };
+  // 250ms부터 "인식 중" 테두리 강조 — 1초를 기다리는 동안 뭔가 되고 있다는 걸 보여 준다.
+  press.armTimer = setTimeout(() => {
+    if (!press || press.el !== el) return;
+    const st = TouchDnd ? TouchDnd.shouldArm({ heldMs: Date.now() - press.startedAt, movedPx: press.moved }) : true;
+    if (st) el.classList.add('press-arming');
+  }, ARMING_MS);
+  // 1000ms를 채웠을 때만 드래그 시작 — 짧은 진동 + 고스트 카드
+  press.dragTimer = setTimeout(() => {
+    if (!press || press.el !== el) return;
+    const heldMs = Date.now() - press.startedAt;
+    const state = TouchDnd
+      ? TouchDnd.holdState({ heldMs, movedPx: press.moved, released: false })
+      : (press.moved >= TOUCH_SLOP_PX ? 'moved' : (heldMs >= LONG_PRESS_MS ? 'ok' : 'too-short'));
+    if (state !== 'ok') return;
+    const p = press; press = null;
+    if (p.armTimer) clearTimeout(p.armTimer);
+    el.classList.remove('press-arming');
+    touchDrag = startTouchDrag(el, p.x, p.y);
+    if (touchDrag) { try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) { /* 진동 미지원 */ } }
+  }, LONG_PRESS_MS);
+}
+function onTouchMove(e) {
+  if (touchDrag) {
+    // 드래그 중에는 페이지 스크롤 대신 고스트 카드를 움직인다.
+    if (e.cancelable) e.preventDefault();
+    if (e.touches.length === 1) moveTouchDrag(e.touches[0].clientX, e.touches[0].clientY);
+    return;
+  }
+  if (!press || e.touches.length !== 1) return;
+  const t = e.touches[0];
+  press.moved = Math.hypot(t.clientX - press.x, t.clientY - press.y);
+  const state = TouchDnd
+    ? TouchDnd.holdState({ heldMs: Date.now() - press.startedAt, movedPx: press.moved, released: false })
+    : (press.moved >= TOUCH_SLOP_PX ? 'moved' : 'too-short');
+  // 1초가 되기 전에 10px 이상 움직였으면 드래그를 포기하고 페이지 스크롤에 양보한다.
+  if (state === 'moved') cancelPress();
+}
+function onTouchEnd() {
+  cancelPress();
+  if (touchDrag) endTouchDrag();
+}
+function onTouchCancel() {
+  cancelPress();
+  if (!touchDrag) return;
+  // 브라우저가 제스처를 가져갔을 때(스크롤 등)는 조용히 되돌린다 — 엉뚱한 방에 넣지 않는다.
+  cancelTouchDrag();
 }
 function initTouchDnD() {
-  document.querySelectorAll('.un-card, #roomBoard .room-card.occupied').forEach(el => {
-    if (el.dataset.touchBound) return;
-    el.dataset.touchBound = '1';
-    let pending = false, startX = 0, startY = 0, pressTimer = null, pressStartedAt = 0;
-    const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
-    const cancelHold = () => { pending = false; clearPress(); };
-    // 1000ms를 채웠을 때만 호출된다 — 짧은 진동으로 “잡았다”를 알리고 고스트 카드를 만든다.
-    const beginDrag = () => {
-      pressTimer = null;
-      pending = false;
-      touchDrag = startTouchDrag(el, startX, startY);
-      if (touchDrag) {
-        try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) { /* 진동 미지원 */ }
-      }
-    };
-    el.addEventListener('touchstart', e => {
-      if (e.touches.length !== 1) return;
-      if (e.target.closest('select,button,a')) return;
-      const t = e.touches[0];
-      startX = t.clientX; startY = t.clientY;
-      pressStartedAt = Date.now();
-      pending = true;
-      clearPress();
-      // 미배정 카드·투숙 카드 모두 같다: 1초 동안 가만히 눌러야 드래그가 시작된다.
-      pressTimer = setTimeout(() => { if (pending) beginDrag(); }, LONG_PRESS_MS);
-    }, { passive: true });
-    el.addEventListener('touchmove', e => {
-      if (touchDrag && touchDrag.el === el) {
-        e.preventDefault();
-        if (e.touches.length === 1) moveTouchDrag(e.touches[0].clientX, e.touches[0].clientY);
-        return;
-      }
-      if (!pending || e.touches.length !== 1) return;
-      const t = e.touches[0];
-      const movedPx = Math.hypot(t.clientX - startX, t.clientY - startY);
-      const state = TouchDnd
-        ? TouchDnd.holdState({ heldMs: Date.now() - pressStartedAt, movedPx: movedPx, released: false })
-        : (movedPx >= TOUCH_SLOP_PX ? 'moved' : 'too-short');
-      // 1초가 되기 전에 10px 이상 움직였으면 드래그를 포기하고 페이지 스크롤에 양보한다.
-      if (state === 'moved') cancelHold();
-    }, { passive: false });
-    el.addEventListener('touchend', () => {
-      cancelHold();
-      if (touchDrag && touchDrag.el === el) endTouchDrag();
-    });
-    el.addEventListener('touchcancel', () => {
-      cancelHold();
-      if (touchDrag && touchDrag.el === el) cancelTouchDrag();
-    });
-  });
+  if (document.body.dataset.touchDndBound) return;
+  document.body.dataset.touchDndBound = '1';
+  document.addEventListener('touchstart', onTouchStart, { passive: true });
+  document.addEventListener('touchmove', onTouchMove, { passive: false });
+  document.addEventListener('touchend', onTouchEnd);
+  document.addEventListener('touchcancel', onTouchCancel);
+  // 안드로이드 WebView·크롬은 1초 꾹 누르면 글자 선택/컨텍스트 메뉴를 띄우면서
+  // 터치 제스처를 취소해 버린다(그래서 드래그가 "사라진" 것처럼 보였다).
+  // 카드 위에서는 선택·메뉴를 막아 길게 누르기가 드래그로 이어지게 한다.
+  document.addEventListener('contextmenu', (e) => {
+    if (draggableCardFrom(e.target)) e.preventDefault();
+  }, true);
+  document.addEventListener('selectstart', (e) => {
+    if (draggableCardFrom(e.target)) e.preventDefault();
+  }, true);
 }
