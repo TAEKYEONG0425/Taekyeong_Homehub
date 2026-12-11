@@ -615,7 +615,7 @@ h4{font-size:12px;font-weight:800}
 .summary{background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin:8px 0;font-size:12px;line-height:1.6}
 /* ---------- 가격 규칙 목록 (기간·삭제 버튼) ---------- */
 .rule-row{display:grid;grid-template-columns:1fr auto;gap:2px 8px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin:8px 0}
-.rule-row.off{opacity:.55}
+.rule-row.off{opacity:.8;background:#FBF7EC;border-left:3px solid #DDD3BE}
 .rule-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;cursor:pointer}
 .rule-head b{font-weight:800;color:var(--ink)}
 .rule-period{font-size:10px;font-weight:800;border-radius:999px;padding:1px 7px;background:#eef1f6;color:var(--muted);white-space:nowrap}

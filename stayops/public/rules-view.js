@@ -48,11 +48,13 @@
     const o = opts || {};
     const chName = o.channelName || (id => id);
     const period = rulePeriodText(r, o.fmtDate);
+    // 값은 그대로 모아 두고 마지막에 한 번만 escape한다(두 번 escape하면 '&lt;='가
+    // 글자 그대로 보인다 — 2026-12-12 화면 확인).
     const meta = [
-      `임계값: 잔여 ${esc(r.compare)} ${esc(r.threshold)}실`,
+      `임계값: 잔여 ${r.compare} ${r.threshold}실`,
       `범위: ${r.scope === 'type' ? '타입별' : '전체'}`,
-      `인상 ${esc(r.raisePct || 0)}%`,
-      `할인 ${esc(r.lowerPct || 0)}%`,
+      `인상 ${r.raisePct || 0}%`,
+      `할인 ${r.lowerPct || 0}%`,
     ];
     if (r.raiseKrw) meta.push('+' + Number(r.raiseKrw).toLocaleString('ko-KR') + '원');
     meta.push('닫는 채널: ' + ((r.closeChannels || []).map(chName).join(', ') || '없음'));

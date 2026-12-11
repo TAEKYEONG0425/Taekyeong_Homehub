@@ -85,6 +85,9 @@ test('규칙 행에 사용 중 / 사용 안 함 표시가 있어 흐림이 삭�
   const off = R.ruleRowHtml({ id: 'r2', enabled: false, name: '꺼짐', ...base }, { channelName: x => x });
   assert.match(on, /rule-state on">사용 중</);
   assert.match(off, /rule-state off">사용 안 함</);
+  // 비교 기호는 두 번 escape되어 글자로 보이면 안 된다('&amp;lt;=' 금지)
+  assert.match(on, /임계값: 잔여 &gt;= 0실/);
+  assert.doesNotMatch(on, /&amp;lt;/);
   assert.match(off, /rule-row off/);
   // 삭제 버튼은 데이터 속성 하나 — 앱이 두 번 눌러 확인한다
   assert.match(on, /data-del-rule="r1"/);
