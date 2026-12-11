@@ -96,6 +96,7 @@
         <div class="un-block" id="unassignedCard">
           <div class="un-head">
             <b>미배정 <span id="unassignedCount" class="badge">0건</span></b>
+            <span class="un-day" id="unassignedDay">오늘 기준</span>
             <span class="hint">카드를 빈 방으로 끌어다 놓으세요</span>
           </div>
           <div id="unassignedList" class="unassigned-list"></div>
@@ -158,9 +159,12 @@
     <section class="card">
       <h2>가격 규칙</h2>
       <div id="rules"></div>
+      <div id="rulesMsg" class="hint"></div>
       <h3>규칙 추가</h3>
       <form id="ruleForm" class="form">
-        <label>이름 <input id="rName" placeholder="예: 잔여 1실 이하 +20%" required></label>
+        <label>이름 <input id="rName" placeholder="예: 크리스마스 특가 +30%" required></label>
+        <label>기간 시작일 <input type="date" id="rStart"></label>
+        <label>기간 종료일 <input type="date" id="rEnd" title="비우면 시작일 하루만 적용"></label>
         <label>임계값(잔여실) <input type="number" id="rThreshold" value="2"></label>
         <label>비교 <select id="rCompare"><option value="<=">&lt;=</option><option value=">=">&gt;=</option></select></label>
         <label>범위 <select id="rScope"><option value="type">객실 타입별</option><option value="all">전체</option></select></label>
@@ -168,6 +172,7 @@
         <label>할인 % <input type="number" id="rLower" value="0"></label>
         <button type="submit">규칙 추가</button>
       </form>
+      <p class="hint">기간을 비우면 상시 규칙입니다. 날짜를 넣으면 그 날짜(기간)에만 적용되고, 기간 규칙이 일반 규칙보다 먼저 계산됩니다. 하루짜리 특정일은 시작일만 넣으세요(종료일 자동).</p>
     </section>
     <section class="card">
       <h2>시뮬레이션 <span class="sub">dry-run — 실제 가격을 바꾸지 않음</span></h2>
@@ -273,6 +278,7 @@
   </div>
 </div>
 
+<script src="unassigned-filter.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
