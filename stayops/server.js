@@ -408,7 +408,24 @@ function eventDate(v) {
 }
 function addDaysStr(s, n) { return D.addDays(s, n); }
 
-// Pricing simulation (dry-run only — never changes real prices/channels)
+// ---- Pricing simulation (dry-run only — never changes real prices/channels)
+// 특정 기간 조건: startDate/endDate(YYYY-MM-DD). 둘 다 없으면 상시.
+function ruleDateOk(rule, dateStr) {
+  if (rule.startDate && dateStr < rule.startDate) return false;
+  if (rule.endDate && dateStr > rule.endDate) return false;
+  return true;
+}
+function rulePeriodLabel(rule) {
+  if (!rule.startDate && !rule.endDate) return '상시';
+  if (rule.startDate && rule.endDate) return rule.startDate === rule.endDate ? rule.startDate + ' 하루' : rule.startDate + ' ~ ' + rule.endDate;
+  if (rule.startDate) return rule.startDate + ' 부터';
+  return rule.endDate + ' 까지';
+}
+// 기간이 정해진 규칙을 먼저 적용한다(날짜 지정 규칙이 일반 규칙보다 우선).
+function orderedPricingRules() {
+  const on = pricingRules.filter(r => r.enabled);
+  return [...on.filter(r => r.startDate || r.endDate), ...on.filter(r => !r.startDate && !r.endDate)];
+}
 function simulate(dateStr, typeId) {
   const type = CONFIG.roomTypes.find(t => t.id === typeId) || CONFIG.roomTypes[0];
   const total = CONFIG.rooms.filter(r => r.typeId === type.id).length;
@@ -417,8 +434,9 @@ function simulate(dateStr, typeId) {
   let price = type.basePrice;
   let closed = new Set();
   const log = [];
+  const appliedRules = [];
   log.push(`[${dateStr}] ${type.name} 기본가 ${price.toLocaleString()}원, 잔여 ${rem}/${total}실 (전체 잔여 ${remAll}실)`);
-  for (const rule of pricingRules.filter(r => r.enabled)) {
+  for (const rule of orderedPricingRules()) {
     if (rule.autoBlock) continue; // 자동 차단(rule-5)은 예약 건수 기준으로 아래에서 따로 판정
     const scopeRem = rule.scope === 'all' ? remAll : rem;
     const cond = rule.compare === '<=' ? scopeRem <= rule.threshold : scopeRem >= rule.threshold;
@@ -426,7 +444,9 @@ function simulate(dateStr, typeId) {
     if (rule.weekendOnly && !isWeekend(dateStr)) dayOk = false;
     if (rule.weekdayOnly && !isWeekday(dateStr)) dayOk = false;
     if (rule.sameDayOnly && dateStr !== fmt(new Date())) dayOk = false;
+    if (!ruleDateOk(rule, dateStr)) { log.push(`- 규칙 "${rule.name}" 미적용 (기간 ${rulePeriodLabel(rule)} 밖)`); continue; }
     if (!cond || !dayOk) { log.push(`- 규칙 "${rule.name}" 미적용 (조건 불일치)`); continue; }
+    appliedRules.push({ id: rule.id, name: rule.name, period: rulePeriodLabel(rule) });
     if (rule.raisePct) { price = Math.round(price * (1 + rule.raisePct / 100)); log.push(`- 규칙 "${rule.name}" 적용: +${rule.raisePct}% → ${price.toLocaleString()}원`); }
     if (rule.raiseKrw) { price += rule.raiseKrw; log.push(`- 규칙 "${rule.name}" 적용: +${rule.raiseKrw.toLocaleString()}원 → ${price.toLocaleString()}원`); }
     if (rule.lowerPct) { price = Math.round(price * (1 - rule.lowerPct / 100)); log.push(`- 규칙 "${rule.name}" 적용: -${rule.lowerPct}% → ${price.toLocaleString()}원`); }
@@ -445,7 +465,22 @@ function simulate(dateStr, typeId) {
     log.push(`- 규칙 "예약 15개 이상: 남은 채널 자동 닫기" 미적용 (예약 ${bookingsCount}개)`);
   }
   const channels = CONFIG.channels.map(c => ({ ...c, open: !closed.has(c.id) }));
-  return { date: dateStr, typeId: type.id, typeName: type.name, basePrice: type.basePrice, price, remaining: rem, total, remainingAll: remAll, bookingsCount, autoBlock: { active: autoBlocked, bookingsCount, blockedChannels: autoBlocked ? [...PARTNER_CHANNELS] : [] }, channels, log, dryRun: true };
+  return { date: dateStr, typeId: type.id, typeName: type.name, basePrice: type.basePrice, price, remaining: rem, total, remainingAll: remAll, bookingsCount, autoBlock: { active: autoBlocked, bookingsCount, blockedChannels: autoBlocked ? [...PARTNER_CHANNELS] : [] }, channels, appliedRules, log, dryRun: true };
+}
+
+// 규칙 입력 정리: 기간 날짜는 YYYY-MM-DD만 받고, 빈 값은 상시(조건 없음)로 본다.
+function normalizeRuleInput(input) {
+  const body = { ...(input || {}) };
+  for (const k of ['startDate', 'endDate']) {
+    if (!(k in body)) continue;
+    const s = String(body[k] == null ? '' : body[k]).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) body[k] = s;
+    else delete body[k];
+  }
+  if (body.startDate && body.endDate && body.endDate < body.startDate) {
+    return { error: `기간 종료일(${body.endDate})이 시작일(${body.startDate})보다 빠릅니다.` };
+  }
+  return { body };
 }
 
 // ---- HTTP ------------------------------------------------------------------
@@ -940,16 +975,31 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/pricing/rules' && req.method === 'GET') return send(res, 200, pricingRules);
     if (p === '/api/pricing/rules' && req.method === 'POST') {
-      const body = await readJson(req);
+      const raw = await readJson(req);
+      const { body, error } = normalizeRuleInput(raw);
+      if (error) return send(res, 400, { error });
       if (body.id) {
         const r = pricingRules.find(x => x.id === body.id);
-        if (r) { Object.assign(r, body); persist(); return send(res, 200, r); }
-        return send(res, 404, { error: '규칙이 없습니다.' });
+        if (!r) return send(res, 404, { error: '규칙이 없습니다.' });
+        // 기간을 비워 보내면 상시로 되돌린다(기존 startDate/endDate 삭제).
+        for (const k of ['startDate', 'endDate']) if (k in raw && !(k in body)) delete r[k];
+        Object.assign(r, body);
+        persist();
+        return send(res, 200, r);
       }
       const nr = { id: 'rule-' + Date.now(), enabled: true, threshold: 2, compare: '<=', scope: 'type', closeChannels: [], raisePct: 0, raiseKrw: 0, lowerPct: 0, ...body };
       pricingRules.push(nr);
       persist();
       return send(res, 201, nr);
+    }
+    // 규칙 삭제 — 화면의 각 규칙 행 '삭제' 버튼이 호출한다.
+    if (p.startsWith('/api/pricing/rules/') && req.method === 'DELETE') {
+      const id = decodeURIComponent(p.split('/')[4] || '');
+      const idx = pricingRules.findIndex(r => r.id === id);
+      if (idx < 0) return send(res, 404, { error: `규칙이 없습니다: ${id}` });
+      const [removed] = pricingRules.splice(idx, 1);
+      persist();
+      return send(res, 200, { ok: true, deleted: true, id, rule: removed });
     }
     if (p === '/api/pricing/simulate' && req.method === 'POST') {
       const body = await readJson(req);

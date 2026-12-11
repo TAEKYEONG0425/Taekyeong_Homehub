@@ -88,6 +88,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 button.kpi{cursor:pointer}
 .kpi-link.has{background:rgba(201,162,74,.18);border-color:rgba(227,199,126,.45);color:#f0dcaa}
 .kpi-link.has b{color:#f5e5bc}
+.kpi .kpi-sub{font-size:9.5px;font-weight:700;color:#b9c3d4;margin-left:3px}
 
 /* 잔여 배지 — 대실 포함 기준 */
 .remain-badge{
@@ -239,10 +240,13 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 #roomBoard.assigning .room-card.free{border-color:var(--gold);background:#fffaef;box-shadow:0 0 0 2px rgba(201,162,74,.25)}
 #roomBoard.assigning .room-card.free .rc-empty{color:#a9822f}
 .room-card.drop-ok{border-color:var(--gold);background:#fff6e3;box-shadow:0 0 0 3px rgba(201,162,74,.3)}
+/* 드롭 불가한 방: 타입이 안 맞거나 그 기간에 이미 예약이 있음 → 끄는 동안 미리 빨갛게 */
+.room-card.drop-no{border-color:#e57373;background:#fdecec;box-shadow:0 0 0 2px rgba(183,28,28,.22)}
+.room-card.drop-no::after{content:'배정 불가';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#b71c1c}
 /* 이미 손님이 있는 방에 드롭 → 두 방 맞바꾸기 */
 .room-card.drop-swap{border-color:#2f6fdb;background:#eef4ff;box-shadow:0 0 0 3px rgba(47,111,219,.28)}
 .room-card.drop-swap::after{content:'↔ 맞바꾸기';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#2f6fdb}
-.room-card.draggable-card{cursor:grab;touch-action:manipulation}
+.room-card.draggable-card{cursor:grab;touch-action:none} /* 8px만 움직여도 바로 드래그 (스크롤이 가로채지 않게) */
 .room-card.draggable-card:active{cursor:grabbing}
 .room-card.dragging{opacity:.45}
 .room-card.just-moved{box-shadow:0 0 0 2px rgba(47,111,219,.45)}
@@ -296,7 +300,11 @@ body.dragging-active{user-select:none}
   background:linear-gradient(180deg,#fff,#fbfaf7);border:1px solid var(--line);
   border-left:3px solid var(--ch,#999);border-radius:13px;padding:9px 10px;
   cursor:grab;box-shadow:var(--shadow-sm);min-width:0;
+  /* 카드판이 가로 스크롤이라 가로 넘김은 목록에 양보하고, 세로·대각선은 드래그로 쓴다 */
+  touch-action:pan-x;
 }
+.un-other{margin-left:5px;font-size:10px;font-weight:700;color:var(--muted)}
+.un-day{font-size:10.5px;font-weight:700;color:var(--muted);margin-left:auto;margin-right:6px}
 .un-card:active{cursor:grabbing}
 .un-card.dragging{opacity:.5}
 .un-card.selected{background:#fffaef;border-color:#e8cf9a;box-shadow:0 0 0 2px rgba(201,162,74,.35)}
@@ -392,6 +400,17 @@ h3{font-size:13.5px;font-weight:800;margin:16px 0 6px}
 h2{font-size:16px;font-weight:800;margin:2px 0 8px}
 h4{font-size:12px;font-weight:800}
 .summary{background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin:8px 0;font-size:12px;line-height:1.6}
+/* ---------- 가격 규칙 목록 (기간·삭제 버튼) ---------- */
+.rule-row{display:grid;grid-template-columns:1fr auto;gap:2px 8px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin:8px 0}
+.rule-row.off{opacity:.55}
+.rule-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;cursor:pointer}
+.rule-head b{font-weight:800;color:var(--ink)}
+.rule-period{font-size:10px;font-weight:800;border-radius:999px;padding:1px 7px;background:#eef1f6;color:var(--muted);white-space:nowrap}
+.rule-period.on{background:#fff2cf;color:#8a6a1f;border:1px solid #edd7a5}
+.rule-meta{grid-column:1 / -1;font-size:11px;color:var(--ink-2);line-height:1.55;margin-top:3px}
+.rule-del{grid-column:2;grid-row:1;align-self:center;background:#fff;border:1px solid #f0c9c9;color:#b71c1c;border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;cursor:pointer}
+.rule-del:hover{background:#fdecec}
+.rule-del:disabled{opacity:.5;cursor:not-allowed}
 .settings .hint{margin:4px 0 10px}
 #settingsForm{flex-direction:column;align-items:stretch;gap:9px}
 #settingsForm label{display:flex;flex-direction:column;gap:4px}
@@ -503,6 +522,8 @@ h4{font-size:12px;font-weight:800}
   .un-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
   .un-meta2{font-size:9.5px}
   .un-head{margin-bottom:5px}
+  .un-head .hint{display:none}
+  .un-day{font-size:9.5px}
   .ch-name{display:none}
   .ch-chip{padding:0;width:30px;height:30px;border-radius:50%;justify-content:center;position:relative;flex:none}
   .ch-chip .ch-initial{display:inline;font-size:11px;font-weight:900}

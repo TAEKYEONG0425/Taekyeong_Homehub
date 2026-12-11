@@ -8,6 +8,9 @@ let radiusKm = 3;
 let baseDate = null; // 주간 달력 기준일 (첫 로드에서 오늘로 초기화)
 let todayStr = null;
 let selectedUnassignedId = null; // 터치 배정: 선택된 미배정 예약
+let dragPayload = null; // 지금 끌고 있는 카드 {kind:'u'|'b', id} — 드롭 가능/불가 판정에 쓴다
+// 미배정 날짜 판정은 unassigned-filter.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassigned) || null;
 
 async function api(path, opts) { const r = await fetch(path, opts); const t = await r.json().catch(() => ({})); if (!r.ok) throw new Error(t.error || r.status); return t; }
 function chColor(id) { const c = channels.find(x => x.id === id); return c ? c.color : '#999'; }
@@ -297,11 +300,23 @@ function renderKpis() {
   const day = baseDate || todayStr;
   const stay = bookings.filter(b => b.status === 'confirmed' && b.kind !== 'dayuse' && b.checkIn <= day && day < b.checkOut).length;
   const dayuse = bookings.filter(b => b.status === 'confirmed' && b.kind === 'dayuse' && b.checkIn === day).length;
-  const un = unassigned.length;
+  // 미배정도 선택일 기준 — 다른 날 미배정은 작은 힌트로만 알린다.
+  const un = unassignedOn(day).length;
+  const other = unassigned.length - un;
   const s = $('#kpiStay'), d = $('#kpiDayuse'), u = $('#kpiUnassigned');
   if (s) s.innerHTML = '숙박 <b>' + stay + '</b>';
   if (d) d.innerHTML = '대실 <b>' + dayuse + '</b>';
-  if (u) { u.innerHTML = '미배정 <b>' + un + '</b>'; u.classList.toggle('has', un > 0); }
+  if (u) {
+    u.innerHTML = '미배정 <b>' + un + '</b>' + (other > 0 ? ` <span class="kpi-sub">다른 날 ${other}건</span>` : '');
+    u.classList.toggle('has', un > 0);
+    u.title = `${day} 미배정 ${un}건` + (other > 0 ? ` · 다른 날짜 ${other}건` : '');
+  }
+}
+// 선택일(baseDate)에 걸리는 미배정만 — 12/11·12/12·12/19를 눌렀을 때 목록이 달라진다.
+function unassignedOn(day) {
+  const d = day || baseDate || todayStr;
+  if (!UnassignedFilter) return unassigned.slice();
+  return UnassignedFilter.onDate(unassigned, d);
 }
 
 function renderDateNav() {
@@ -338,7 +353,7 @@ function normalizeUnassigned(b) {
     stayType = m[1] === '대실' ? '대실' : '숙박';
     if (m[5] && m[6]) timeRange = m[5].padStart(2, '0') + ':00–' + m[6].padStart(2, '0') + ':00';
   }
-  return { id: b.id, title, typeId, stayType, channel, guestName: guestName || title, checkIn: b.checkIn, checkOut: b.checkOut, timeRange, transport, mock: !!b.mock };
+  return { id: b.id, title, typeId, stayType, kind: b.kind || (stayType === '대실' ? 'dayuse' : 'stay'), channel, guestName: guestName || title, checkIn: b.checkIn, checkOut: b.checkOut, timeRange, transport, mock: !!b.mock };
 }
 // 샘플 모드에서 미배정 목록이 비어 있을 때만 쓰는 화면 확인용 데이터.
 // 실제 백엔드(쿵: 구글 캘린더 파서 + POST /api/bookings/:id/assign-room)가 올라오면
@@ -370,11 +385,20 @@ function freeRoomsFor(u) {
     (!u.checkIn || !u.checkOut || !bookings.some(b => b.roomId === r.id && b.status === 'confirmed' && b.checkIn < u.checkOut && u.checkIn < b.checkOut)));
 }
 function renderUnassigned() {
-  const n = unassigned.length;
-  $('#unassignedCount').textContent = n + '건';
+  const day = baseDate || todayStr;
+  const list = unassignedOn(day);
+  const n = list.length, other = unassigned.length - n;
+  const dayLabel = $('#unassignedDay');
+  if (dayLabel) dayLabel.textContent = `${Number(day.slice(5, 7))}/${Number(day.slice(8))} (${weekdayOf(day)}) 기준`;
+  $('#unassignedCount').innerHTML = n + '건' + (other > 0 ? `<span class="un-other">다른 날 ${other}건</span>` : '');
   const wrap = $('#unassignedList');
-  if (!n) { wrap.innerHTML = '<div class="empty-note">미배정 예약이 없습니다.</div>'; return; }
-  wrap.innerHTML = unassigned.map(u => {
+  if (!n) {
+    wrap.innerHTML = unassigned.length
+      ? `<div class="empty-note">${Number(day.slice(5, 7))}/${Number(day.slice(8))}에 걸린 미배정 예약이 없습니다. 다른 날짜 ${other}건은 그 날짜를 눌렀을 때 보입니다.</div>`
+      : '<div class="empty-note">미배정 예약이 없습니다.</div>';
+    return;
+  }
+  wrap.innerHTML = list.map(u => {
     const free = freeRoomsFor(u);
     const typeName = u.typeId ? (types.find(t => t.id === u.typeId)?.name || u.typeId) : '대실';
     const inD = u.checkIn ? u.checkIn.slice(5, 7) + '/' + u.checkIn.slice(8) : '';
@@ -403,8 +427,13 @@ function renderUnassigned() {
       if (Date.now() < suppressClickUntil) return; // 방금 끌어다 놓은 경우 클릭 무시
       selectUnassigned(card.dataset.uid);
     };
-    card.ondragstart = e => { e.dataTransfer.setData('text/plain', 'u:' + card.dataset.uid); e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); };
-    card.ondragend = () => card.classList.remove('dragging');
+    card.ondragstart = e => {
+      e.dataTransfer.setData('text/plain', 'u:' + card.dataset.uid);
+      e.dataTransfer.effectAllowed = 'move';
+      card.classList.add('dragging');
+      dragPayload = { kind: 'u', id: card.dataset.uid };
+    };
+    card.ondragend = () => { card.classList.remove('dragging'); endDragSession(); };
   });
   initTouchDnD();
 }
@@ -771,10 +800,16 @@ function renderBoard() {
   if (bs) bs.textContent = `${baseDate.slice(5, 7)}/${baseDate.slice(8)} (${weekdayOf(baseDate)})${baseDate === todayStr ? ' · 오늘' : ''} · 빈 방 ${rooms.length - occAll}`;
   // 카드 드롭: 빈 방이면 배정/이동, 이미 손님이 있는 방이면 두 예약 맞바꾸기
   document.querySelectorAll('#roomBoard .droptarget').forEach(cell => {
-    cell.ondragover = e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; cell.classList.add('drop-ok'); };
-    cell.ondragleave = () => cell.classList.remove('drop-ok');
+    cell.ondragover = e => {
+      e.preventDefault();
+      const st = applyDropHints(cell); // 타입·기간이 안 맞으면 .drop-no(빨강)
+      if (e.dataTransfer) e.dataTransfer.dropEffect = st === 'ok' ? 'move' : 'none';
+    };
+    // 셀 → 그 안의 자식(호실 번호·빈 방 글자)로 마우스가 옮겨가면 dragleave가
+    // 먼저 뜨면서 하이라이트가 꺼졌다. 자식으로 간 것뿐이면 유지한다.
+    cell.ondragleave = e => { if (e.relatedTarget && cell.contains(e.relatedTarget)) return; cell.classList.remove('drop-ok', 'drop-no'); };
     cell.ondrop = e => {
-      e.preventDefault(); cell.classList.remove('drop-ok');
+      e.preventDefault(); clearDropHighlight();
       const payload = e.dataTransfer.getData('text/plain') || '';
       const i = payload.indexOf(':');
       const kind = i > 0 ? payload.slice(0, i) : 'u';
@@ -800,26 +835,62 @@ function renderBoard() {
       e.dataTransfer.setData('text/plain', 'b:' + card.dataset.booking);
       e.dataTransfer.effectAllowed = 'move';
       card.classList.add('dragging');
+      dragPayload = { kind: 'b', id: card.dataset.booking };
     };
-    card.ondragend = () => card.classList.remove('dragging');
+    card.ondragend = () => { card.classList.remove('dragging'); endDragSession(); };
     card.ondragover = e => {
       e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-      card.classList.add('drop-swap');
+      const st = applyDropHints(card); // 미배정 카드를 투숙 방에 놓으면 .drop-no
+      if (e.dataTransfer) e.dataTransfer.dropEffect = st === 'swap' ? 'move' : 'none';
     };
-    card.ondragleave = () => card.classList.remove('drop-swap');
+    card.ondragleave = e => { if (e.relatedTarget && card.contains(e.relatedTarget)) return; card.classList.remove('drop-swap', 'drop-no'); };
     card.ondrop = e => {
-      e.preventDefault(); card.classList.remove('drop-swap');
+      e.preventDefault(); clearDropHighlight();
       const payload = e.dataTransfer.getData('text/plain') || '';
       const i = payload.indexOf(':');
       const kind = i > 0 ? payload.slice(0, i) : 'u';
       const id = i > 0 ? payload.slice(i + 1) : payload;
       if (!id) return;
       if (kind === 'b') swapRooms(id, card.dataset.booking);
-      else showAssignMsg(`${roomNo(card.dataset.room)}는 이미 손님이 있어요. 빈 방에 놓아 주세요.`, true);
+      else showAssignMsg(`${roomNo(bookedRoomId(card.dataset.booking))}는 이미 손님이 있어요. 빈 방에 놓아 주세요.`, true);
     };
   });
   initTouchDnD();
+}
+
+// 드롭한 방이 이 카드에 받을 수 있는지: 'ok' | 'swap' | 'no'
+// (드래그 중에 미리 빨간 표시를 하려면 놓기 전에 같은 판정이 필요하다)
+function bookedRoomId(bookingId) {
+  const b = bookings.find(x => x.id === bookingId);
+  return b ? b.roomId : null;
+}
+function dropStateFor(el) {
+  if (!dragPayload) return 'ok';
+  const occupiedId = el.dataset.booking || null;
+  if (dragPayload.kind === 'u') {
+    const u = unassigned.find(x => x.id === dragPayload.id);
+    if (!u) return 'no';
+    if (occupiedId) return 'no'; // 미배정은 이미 손님이 있는 방에 못 들어간다(맞바꾸기는 투숙 카드끼리만)
+    return freeRoomsFor(u).some(r => r.id === el.dataset.room) ? 'ok' : 'no';
+  }
+  const b = bookings.find(x => x.id === dragPayload.id);
+  if (!b) return 'no';
+  if (occupiedId) return occupiedId === b.id ? 'no' : 'swap';
+  const room = rooms.find(r => r.id === el.dataset.room);
+  if (!room || !typeFits(b.typeId, room.typeId)) return 'no';
+  const clash = bookings.some(x => x.id !== b.id && x.status === 'confirmed' && x.roomId === room.id && x.checkIn < b.checkOut && b.checkIn < x.checkOut);
+  return clash ? 'no' : 'ok';
+}
+function applyDropHints(el) {
+  const st = dropStateFor(el);
+  el.classList.toggle('drop-ok', st === 'ok');
+  el.classList.toggle('drop-swap', st === 'swap');
+  el.classList.toggle('drop-no', st === 'no');
+  return st;
+}
+function endDragSession() {
+  dragPayload = null;
+  clearDropHighlight();
 }
 
 // 이미 배정된 예약 두 건의 호실을 맞바꾼다(301 ↔ 302).
@@ -864,9 +935,43 @@ function renderBookings() {
   tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });
 }
 
+// 기간 표시: 특정일은 '12/25 하루', 기간은 '12/24 ~ 12/25', 비우면 '상시'
+function rulePeriodText(r) {
+  const f = d => String(d).slice(5, 7) + '/' + String(d).slice(8, 10);
+  if (!r.startDate && !r.endDate) return '상시';
+  if (r.startDate && r.endDate) return r.startDate === r.endDate ? f(r.startDate) + ' 하루' : f(r.startDate) + ' ~ ' + f(r.endDate);
+  if (r.startDate) return f(r.startDate) + '부터';
+  return '~' + f(r.endDate) + '까지';
+}
+function setRulesMsg(text, isErr) {
+  const el = $('#rulesMsg');
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.color = isErr ? '#b71c1c' : '#0d7a4b';
+}
 function renderRules() {
-  $('#rules').innerHTML = rules.map(r => `<div class="summary"><label><input type="checkbox" data-rule="${r.id}" ${r.enabled ? 'checked' : ''}> <b>${r.name}</b></label><br>임계값: 잔여 ${r.compare} ${r.threshold}실 · 범위: ${r.scope === 'type' ? '타입별' : '전체'} · 인상 ${r.raisePct || 0}% · 할인 ${r.lowerPct || 0}% · 닫는 채널: ${(r.closeChannels || []).map(chName).join(', ') || '없음'}</div>`).join('');
+  $('#rules').innerHTML = rules.map(r => `<div class="rule-row${r.enabled ? '' : ' off'}">
+    <label class="rule-head"><input type="checkbox" data-rule="${r.id}" ${r.enabled ? 'checked' : ''}> <b>${r.name}</b>
+      <span class="rule-period${r.startDate || r.endDate ? ' on' : ''}" title="적용 기간">${rulePeriodText(r)}</span></label>
+    <div class="rule-meta">임계값: 잔여 ${r.compare} ${r.threshold}실 · 범위: ${r.scope === 'type' ? '타입별' : '전체'} · 인상 ${r.raisePct || 0}% · 할인 ${r.lowerPct || 0}%${r.raiseKrw ? ' · +' + r.raiseKrw.toLocaleString('ko-KR') + '원' : ''} · 닫는 채널: ${(r.closeChannels || []).map(chName).join(', ') || '없음'}</div>
+    <button type="button" class="rule-del" data-del-rule="${r.id}" title="이 규칙 삭제">삭제</button>
+  </div>`).join('') || '<div class="summary">가격 규칙이 없습니다.</div>';
   document.querySelectorAll('[data-rule]').forEach(cb => cb.onchange = async () => { const r = rules.find(x => x.id === cb.dataset.rule); await api('/api/pricing/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...r, enabled: cb.checked }) }); await loadAll(); });
+  document.querySelectorAll('[data-del-rule]').forEach(btn => btn.onclick = async () => {
+    const r = rules.find(x => x.id === btn.dataset.delRule);
+    if (!r) return;
+    if (!confirm(`규칙 ‘${r.name}’을(를) 삭제할까요?`)) return;
+    btn.disabled = true;
+    try {
+      await api('/api/pricing/rules/' + encodeURIComponent(r.id), { method: 'DELETE' });
+      rules = await api('/api/pricing/rules');
+      renderRules();
+      setRulesMsg(`삭제됨: ${r.name}`);
+    } catch (err) {
+      btn.disabled = false;
+      setRulesMsg('삭제 실패: ' + err.message, true);
+    }
+  });
 }
 
 function renderComps() {
@@ -903,8 +1008,8 @@ function renderComps() {
 
 $('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); };
 $('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); };
-$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderKpis(); };
-$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderKpis(); };
+$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); };
+$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); };
 
 // 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니/대실)으로 받는다. 호실은 미배정으로 들어간다.
 function openAddModal() { $('#addModal').style.display = 'flex'; }
@@ -948,8 +1053,24 @@ $('#extraOpenBtn').onclick = async () => {
 
 $('#ruleForm').onsubmit = async e => {
   e.preventDefault();
-  await api('/api/pricing/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('#rName').value, threshold: Number($('#rThreshold').value), compare: $('#rCompare').value, scope: $('#rScope').value, raisePct: Number($('#rRaise').value), lowerPct: Number($('#rLower').value), closeChannels: [] }) });
-  await loadAll();
+  let startDate = ($('#rStart')?.value || '').trim();
+  let endDate = ($('#rEnd')?.value || '').trim();
+  if (startDate && !endDate) endDate = startDate; // 특정일(하루)은 시작일만 넣으면 된다
+  if (!startDate && endDate) return setRulesMsg('기간을 쓰려면 시작일도 넣어 주세요.', true);
+  if (startDate && endDate < startDate) return setRulesMsg('종료일이 시작일보다 빠릅니다.', true);
+  const body = { name: $('#rName').value, threshold: Number($('#rThreshold').value), compare: $('#rCompare').value, scope: $('#rScope').value, raisePct: Number($('#rRaise').value), lowerPct: Number($('#rLower').value), closeChannels: [] };
+  if (startDate) { body.startDate = startDate; body.endDate = endDate; }
+  try {
+    const nr = await api('/api/pricing/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    rules = await api('/api/pricing/rules');
+    renderRules();
+    setRulesMsg(`추가됨: ${nr.name} (${rulePeriodText(nr)})`);
+    $('#rName').value = '';
+    if ($('#rStart')) $('#rStart').value = '';
+    if ($('#rEnd')) $('#rEnd').value = '';
+  } catch (err) {
+    setRulesMsg('추가 실패: ' + err.message, true);
+  }
 };
 
 $('#simBtn').onclick = async () => {
@@ -972,13 +1093,15 @@ loadAll();
 
 // ---- 손가락 드래그 (모바일) ---------------------------------------------------
 // HTML5 Drag & Drop은 모바일에서 동작하지 않으므로 Touch Events로 따로 구현.
-// 카드를 180ms 이상 누르고 있으면 들기 시작하고, 그 전에 손가락이 10px 넘게
-// 움직이면 스크롤로 보고 포기한다(세로 스크롤과 부딪치지 않게).
+// 예전에는 180ms 롱프레스를 기다렸는데, 실폰에서 빠르게 끌면 그 전에 브라우저가
+// 스크롤을 가로채 드래그가 죽었다(콩 지적). 지금은 8px만 움직이면 바로 끈다.
+//  - 호실 카드(.draggable-card): touch-action:none — 어느 방향으로 8px 넘으면 드래그
+//  - 미배정 카드(.un-card): 카드판이 가로 스크롤이라 touch-action:pan-x —
+//    가로로 넘기는 손짓은 목록 스크롤로 넘기고, 세로·대각선(빈 방 쪽)은 바로 드래그
 let suppressClickUntil = 0;
 let justMovedIds = [];
 let touchDrag = null;
-const TOUCH_HOLD_MS = 180;
-const TOUCH_SLOP_PX = 10;
+const TOUCH_SLOP_PX = 8; // 이만큼 움직이면 바로 드래그 시작 (예전 180ms 대기 + 10px 포기)
 
 function dragPayloadOf(el) {
   if (el.classList.contains('un-card')) return { kind: 'u', id: el.dataset.uid };
@@ -986,7 +1109,8 @@ function dragPayloadOf(el) {
   return null;
 }
 function clearDropHighlight() {
-  document.querySelectorAll('#roomBoard .drop-ok, #roomBoard .drop-swap').forEach(c => { c.classList.remove('drop-ok'); c.classList.remove('drop-swap'); });
+  document.querySelectorAll('#roomBoard .drop-ok, #roomBoard .drop-swap, #roomBoard .drop-no')
+    .forEach(c => { c.classList.remove('drop-ok'); c.classList.remove('drop-swap'); c.classList.remove('drop-no'); });
 }
 function touchDropTargetAt(x, y) {
   const el = document.elementFromPoint(x, y);
@@ -1007,6 +1131,7 @@ function startTouchDrag(el, x, y) {
   document.body.appendChild(ghost);
   el.classList.add('dragging');
   document.body.classList.add('dragging-active');
+  dragPayload = { kind: p.kind, id: p.id };
   if (navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} }
   return { el, kind: p.kind, id: p.id, ghost, target: null };
 }
@@ -1016,7 +1141,7 @@ function moveTouchDrag(x, y) {
   touchDrag.ghost.style.top = y + 'px';
   clearDropHighlight();
   const cell = touchDropTargetAt(x, y);
-  if (cell) cell.classList.add(cell.dataset.booking ? 'drop-swap' : 'drop-ok');
+  if (cell) applyDropHints(cell); // ok=금색, swap=파랑, no=빨강
   touchDrag.target = cell;
 }
 function endTouchDrag() {
@@ -1027,12 +1152,13 @@ function endTouchDrag() {
   document.body.classList.remove('dragging-active');
   clearDropHighlight();
   touchDrag = null;
+  dragPayload = null;
   suppressClickUntil = Date.now() + 500;
   if (!target) return;
   if (target.dataset.booking) {
-    // 이미 손님이 있는 방 → 두 예약 맞바꾸기
+    // 이미 손님이 있는 방 → 두 예약 맞바꾸기 (미배정 카드는 못 들어간다)
     if (kind === 'b') swapRooms(id, target.dataset.booking);
-    else showAssignMsg(`${roomNo(target.dataset.room || '')}는 이미 손님이 있어요. 빈 방에 놓아 주세요.`, true);
+    else showAssignMsg(`${roomNo(bookedRoomId(target.dataset.booking))}는 이미 손님이 있어요. 빈 방에 놓아 주세요.`, true);
     return;
   }
   if (kind === 'b') moveBooking(id, target.dataset.room);
@@ -1045,41 +1171,49 @@ function cancelTouchDrag() {
   document.body.classList.remove('dragging-active');
   clearDropHighlight();
   touchDrag = null;
+  dragPayload = null;
   suppressClickUntil = Date.now() + 500;
+}
+// 미배정 카드판이 실제로 가로 스크롤 중인가 (넘길 것이 없으면 스크롤이 아니라 드래그)
+function inHorizontalScroller(el) {
+  const list = el.closest('.unassigned-list');
+  return !!list && list.scrollWidth > list.clientWidth + 4;
 }
 function initTouchDnD() {
   document.querySelectorAll('.un-card, #roomBoard .room-card.occupied').forEach(el => {
     if (el.dataset.touchBound) return;
     el.dataset.touchBound = '1';
-    let timer = null, startX = 0, startY = 0;
-    const cancelTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    let pending = false, startX = 0, startY = 0;
     el.addEventListener('touchstart', e => {
       if (e.touches.length !== 1) return;
       if (e.target.closest('select,button,a')) return;
       const t = e.touches[0];
       startX = t.clientX; startY = t.clientY;
-      cancelTimer();
-      timer = setTimeout(() => {
-        timer = null;
-        touchDrag = startTouchDrag(el, startX, startY);
-        if (touchDrag) moveTouchDrag(startX, startY);
-      }, TOUCH_HOLD_MS);
+      pending = true;
     }, { passive: true });
     el.addEventListener('touchmove', e => {
-      if (!touchDrag || touchDrag.el !== el) {
-        if (timer && e.touches.length === 1
-          && Math.hypot(e.touches[0].clientX - startX, e.touches[0].clientY - startY) > TOUCH_SLOP_PX) cancelTimer();
+      if (touchDrag && touchDrag.el === el) {
+        e.preventDefault();
+        if (e.touches.length === 1) moveTouchDrag(e.touches[0].clientX, e.touches[0].clientY);
         return;
       }
+      if (!pending || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - startX, dy = t.clientY - startY;
+      if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) return;
+      // 미배정 카드판의 가로 넘김은 목록 스크롤로 양보한다(세로·대각선은 바로 드래그).
+      if (el.classList.contains('un-card') && inHorizontalScroller(el) && Math.abs(dx) > Math.abs(dy)) { pending = false; return; }
+      pending = false;
       e.preventDefault();
-      if (e.touches.length === 1) moveTouchDrag(e.touches[0].clientX, e.touches[0].clientY);
+      touchDrag = startTouchDrag(el, startX, startY);
+      if (touchDrag) moveTouchDrag(t.clientX, t.clientY);
     }, { passive: false });
     el.addEventListener('touchend', () => {
-      cancelTimer();
+      pending = false;
       if (touchDrag && touchDrag.el === el) endTouchDrag();
     });
     el.addEventListener('touchcancel', () => {
-      cancelTimer();
+      pending = false;
       if (touchDrag && touchDrag.el === el) cancelTouchDrag();
     });
   });
