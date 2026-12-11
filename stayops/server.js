@@ -39,7 +39,7 @@ const CONFIG = {
     { id: 'DLX', name: '디럭스', basePrice: 85000, capacity: 2 },
     { id: 'MINI', name: '미니룸', basePrice: 45000, capacity: 2 },
   ],
-  rooms: VALID_ROOM_NUMBERS.map((n) => ({ id: `R${n}`, number: n, typeId: KNOWN_ROOM_TYPES[n] || null })),
+  rooms: VALID_ROOM_NUMBERS.map((n) => ({ id: `R${n}`, number: n, floor: Number(n[0]), typeId: KNOWN_ROOM_TYPES[n] || null })),
   channels: [
     { id: 'naver', name: '네이버', color: '#03C75A' },
     { id: 'yeogi', name: '여기어때', color: '#FF5A5F' },
@@ -83,9 +83,11 @@ function publicSettings() {
 const adapters = createAdapters();
 
 // ---- Helpers ---------------------------------------------------------------
-function d(s) { return new Date(s + 'T00:00:00'); }
-function fmt(date) { return date.toISOString().slice(0, 10); }
-function nights(a, b) { return Math.round((d(b) - d(a)) / 86400000); }
+// 날짜 계산은 lib/dates.js로 통일한다(로컬 성분 기반, KST 안전).
+const D = require('./lib/dates');
+const d = D.parseYmd;
+const fmt = D.fmt;
+const nights = D.nights;
 function occupiedOn(roomId, dateStr) {
   return bookings.some(b => b.roomId === roomId && b.status === 'confirmed' &&
     (b.kind === 'dayuse' ? b.checkIn === dateStr : (b.checkIn <= dateStr && dateStr < b.checkOut)));
@@ -104,12 +106,7 @@ function findConflict(roomId, checkIn, checkOut, excludeId) {
     b.kind !== 'dayuse' && b.checkIn < checkOut && checkIn < b.checkOut);
 }
 // checkIn <= d < checkOut 구간의 날짜 목록 (숙박). 대실은 당일 1개.
-function datesInRange(checkIn, checkOut) {
-  const out = [];
-  if (!checkIn || !checkOut) return out;
-  for (let cur = d(checkIn); cur < d(checkOut); cur.setDate(cur.getDate() + 1)) out.push(fmt(cur));
-  return out;
-}
+const datesInRange = D.datesInRange;
 // 해당 날짜에 확정된 숙박 예약(미배정 포함, 대실 제외) — 수요 건수 기준.
 function bookingsOnDate(dateStr) {
   return bookings.filter(b => b.status === 'confirmed' && b.kind !== 'dayuse' &&
@@ -232,7 +229,7 @@ function eventDate(v) {
   const s = String(v || '').slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
-function addDaysStr(s, n) { const dt = d(s); dt.setDate(dt.getDate() + n); return fmt(dt); }
+function addDaysStr(s, n) { return D.addDays(s, n); }
 
 // Pricing simulation (dry-run only — never changes real prices/channels)
 function simulate(dateStr, typeId) {
@@ -297,7 +294,8 @@ const server = http.createServer(async (req, res) => {
       const today = fmt(new Date());
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
-      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData: true, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks });
+      const sampleData = bookings.some(b => b.source === 'mock');
+      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {

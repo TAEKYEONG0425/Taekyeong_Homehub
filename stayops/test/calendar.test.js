@@ -61,6 +61,25 @@ test('파서: 태경 예시 5개 제목', () => {
   assert.equal(e.roomNumber, '301'); assert.equal(e.guestName, 'daeseop kim'); assert.equal(e.channel, 'agoda');
 });
 
+test('파서: 실 캘린더 변형 (분 단위 시간, 현장(현), 채널 없는 결제 메모)', () => {
+  const a = parseCalendarTitle('306대실-김동혁(꿀)차 18:30-23:30');
+  assert.equal(a.roomNumber, '306');
+  assert.equal(a.kind, 'dayuse');
+  assert.equal(a.channel, 'kkulstay');
+  assert.deepEqual(a.timeRange, { startHour: 18, endHour: 23, startMin: 30, endMin: 30 });
+  const b = parseCalendarTitle('508디럭스-박미래(현)도');
+  assert.equal(b.channel, 'manual');
+  assert.equal(b.transport, 'walk');
+  const c = parseCalendarTitle('303디럭스-카드5만');
+  assert.equal(c.roomNumber, '303');
+  assert.equal(c.guestName, '카드5만');
+  assert.equal(c.channel, 'manual');
+  // 괄호 메모·결제 안내가 붙은 비정형 제목은 예약으로 읽지 않는다
+  assert.equal(parseCalendarTitle('306이다영(이른입실)14시 2만 결재요망'), null);
+  // 제목 생성도 분 단위 시간과 현장 채널을 되살린다
+  assert.equal(buildCalendarTitle({ roomNumber: '306', kind: 'dayuse', guestName: '김동혁', channel: 'kkulstay', transport: 'car', timeRange: { startHour: 18, startMin: 30, endHour: 23, endMin: 30 } }), '306대실-김동혁(꿀)차 18:30-23:30');
+});
+
 test('파서: 미배정 제목 (호실 없음)', () => {
   const a = parseCalendarTitle('미니-윤승주(때)차');
   assert.equal(a.roomNumber, null); assert.equal(a.typeId, 'MINI'); assert.equal(a.kind, 'stay');
@@ -172,18 +191,19 @@ test('assign-room: 미배정 예약에 호실 지정하면 제목 앞에 호실�
   const un = list.body.find(b => b.calendarEventId === 'ev-6');
   assert.ok(un, '미배정 예약이 있어야 함');
   assert.equal(un.assignment, 'unassigned');
-  const { status, body } = await api('/api/bookings/' + un.id + '/assign-room', json({ roomId: 'R301' }));
+  // 미니 예약이므로 실제 미니룸(309)에 배정한다 (301은 디럭스).
+  const { status, body } = await api('/api/bookings/' + un.id + '/assign-room', json({ roomId: 'R309' }));
   assert.equal(status, 200);
-  assert.equal(body.booking.roomId, 'R301');
+  assert.equal(body.booking.roomId, 'R309');
   assert.equal(body.booking.assignment, 'assigned');
-  assert.equal(body.calendarTitle, '301미니-윤승주(때)차');
+  assert.equal(body.calendarTitle, '309미니-윤승주(때)차');
   // 실제 구글 API 토큰이 없으니 캘린더 업데이트는 not-configured 스텁
   assert.equal(body.calendarUpdate.status, 'not-configured');
   // state.json에도 반영됐는지 확인
   const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
   const savedB = saved.bookings.find(b => b.id === un.id);
-  assert.equal(savedB.roomId, 'R301');
-  assert.equal(savedB.calendarTitle, '301미니-윤승주(때)차');
+  assert.equal(savedB.roomId, 'R309');
+  assert.equal(savedB.calendarTitle, '309미니-윤승주(때)차');
 });
 
 test('assign-room: 없는 객실은 400, 없는 예약은 404', async () => {

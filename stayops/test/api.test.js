@@ -59,6 +59,10 @@ test('rooms: 실제 호실 16실 (304·504 없음), 확인된 타입만 지정',
   assert.equal(body.rooms.find(r => r.number === '306').typeId, 'DLX');
   assert.equal(body.rooms.find(r => r.number === '509').typeId, 'MINI');
   assert.equal(body.rooms.find(r => r.number === '302').typeId, null); // 미확인
+
+  // 층 정보: 3층 8실, 5층 8실 (화면 층별 배치용)
+  assert.equal(body.rooms.filter(r => r.floor === 3).length, 8);
+  assert.equal(body.rooms.filter(r => r.floor === 5).length, 8);
   assert.equal(body.roomTypes.find(t => t.id === 'DLX').basePrice, 85000);
   assert.equal(body.roomTypes.find(t => t.id === 'MINI').basePrice, 45000);
 });
@@ -81,15 +85,24 @@ test('겹치는 예약은 다른 빈 호실로 재배정 (409 거부 안 함)', 
   assert.equal(mine.overbooked, false);
 });
 
-test('없는 객실은 400', async () => {
-  const { status } = await api('/api/bookings', json({
-    roomId: 'R999', checkIn: '2026-12-20', checkOut: '2026-12-21',
-  }));
-  assert.equal(status, 400);
+test('없는 객실은 400 (없는 4호 304 포함)', async () => {
+  for (const roomId of ['R999', 'R304', 'R504']) {
+    const { status } = await api('/api/bookings', json({
+      roomId, checkIn: '2026-12-20', checkOut: '2026-12-21',
+    }));
+    assert.equal(status, 400, roomId + ' should be rejected');
+  }
+});
+
+test('샘플 예약은 모두 실제 있는 호실을 가리킨다', async () => {
+  const rooms = (await api('/api/rooms')).body.rooms.map(r => r.id);
+  const bookings = (await api('/api/bookings')).body;
+  assert.ok(bookings.length > 0);
+  for (const b of bookings) assert.ok(rooms.includes(b.roomId), b.id + ' → ' + b.roomId + ' 없음');
 });
 
 test('가격 시뮬레이션: 미니룸 잔여 1실이면 +15% + 주말 +10% (dry-run)', async () => {
-  // 2026-12-12(토) 미니룸: 확인된 미니룸 301·509 중 R301만 점유 → 잔여 1실 → rule-1(+15%)과 rule-2(주말 +10%) 둘 다 적용
+  // 2026-12-12(토) 미니룸: 309만 점유 → 잔여 1실 → rule-1(+15%)과 rule-2(주말 +10%) 둘 다 적용
   const { status, body } = await api('/api/pricing/simulate', json({ date: '2026-12-12', typeId: 'MINI' }));
   assert.equal(status, 200);
   assert.equal(body.dryRun, true);
@@ -103,7 +116,7 @@ test('가격 시뮬레이션: 미니룸 잔여 1실이면 +15% + 주말 +10% (dr
 
 test('예약 추가 → state.json 저장 → 서버 재시작 후에도 유지', async () => {
   const { status, body } = await api('/api/bookings', json({
-    roomId: 'R308', channel: 'manual', guestName: '영속테스트', checkIn: '2026-12-20', checkOut: '2026-12-22',
+    roomId: 'R508', channel: 'manual', guestName: '영속테스트', checkIn: '2026-12-20', checkOut: '2026-12-22',
   }));
   assert.equal(status, 201);
   assert.ok(body.id.startsWith('B'));

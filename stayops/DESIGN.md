@@ -38,7 +38,7 @@ stayops/
 ### 3.1 rooms (객실)
 
 ```json
-{ "id": "R301", "number": "301", "typeId": "MINI", "floor": 3, "status": "available" }
+{ "id": "R301", "number": "301", "typeId": "DLX", "floor": 3, "status": "available" }
 ```
 
 - `typeId`: `DLX`(디럭스) / `MINI`(미니룸). `null` = 타입 미확인.
@@ -54,7 +54,7 @@ stayops/
 
 ```json
 {
-  "id": "B0001", "roomId": "R301", "typeId": "MINI",
+  "id": "B0001", "roomId": "R301", "typeId": "DLX",
   "channel": "naver",            // naver | yeogi | nol | kkulstay | agoda | google | manual
   "guestName": "홍*동",          // 샘플은 마스킹
   "checkIn": "2026-12-11", "checkOut": "2026-12-13",
@@ -337,7 +337,6 @@ class ChannelAdapter {
 - [x] 실제 객실 수/호실 확정 — 해밀스테이 16실 (3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509, 304호·504호 없음)
 - [ ] 호실별 고정 타입 확정 (현재 확인된 것만: 301·509 미니, 306 디럭스, 나머지 13실 미확인)
 - [ ] 대실 요금 확정 (현재 대실은 `pricePerNight: null`, 총액 0원으로 저장됨)
-- [ ] 미니룸 기본가 확정 (현재 45,000원 임시값), 가격 규칙 임계값/인상폭 사장 확정
 - [ ] 경쟁 모텔 목록/반경 확정 (현재 샘플 5곳, 반경 3km 기본값)
 - [ ] 예약 확정 전 사장 확인 워크플로우 (자동 확정 vs 수동 확인)
 
