@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212a">
+<link rel="stylesheet" href="style.css?v=20261212b">
 </head>
 <body>
 <header class="app-header">
@@ -85,8 +85,6 @@
         <div class="card-head">
           <h2>주간 달력 <span class="sub">좌우로 끝없이 넘기기</span></h2>
           <button id="weekTodayBtn" class="week-today" type="button" title="오늘·이번 주로 돌아가기">이번주</button>
-          <!-- 오늘 일정: 선택한 날짜의 예약·연장을 자르지 않고 전부 펼쳐 본다 (태경님 2026-12-12 #39203) -->
-          <button id="weekDailyBtn" class="week-today week-daily" type="button" aria-expanded="false" aria-controls="dailyView" title="이 날짜 일정을 잘리지 않고 전체 보기">오늘 일정</button>
           <button id="weekToggle" class="week-toggle" type="button" aria-expanded="false" title="달력 펼치기" aria-label="주간 달력 펼치기"></button>
           <div id="legend" class="legend"></div>
         </div>
@@ -94,19 +92,6 @@
         <div id="calMonthBar" class="cal-monthbar" aria-live="polite"><b>—</b></div>
         <div id="calendar" class="weekcal collapsed"></div>
         <div id="summary" class="summary-line" hidden></div>
-        <!-- 일간 일정 상세 — [오늘 일정]을 누르면 주간 달력 바로 아래에 펼쳐진다.
-             주간 달력 칸에서 잘리는 원문 제목(calendarTitle)을 한 글자도 자르지 않고 보여 준다. -->
-        <section id="dailyView" class="daily-view" hidden aria-live="polite">
-          <div class="dv-head">
-            <div class="dv-headtext">
-              <h3 id="dailyTitle" class="dv-heading">오늘 일정</h3>
-              <p id="dailySummary" class="dv-summary"></p>
-            </div>
-            <button id="dailyTodayBtn" class="dv-pill" type="button" title="오늘 날짜 일정으로 이동" hidden>오늘 보기</button>
-            <button id="dailyCloseBtn" class="dv-pill close" type="button" title="일간 일정 접기">접기</button>
-          </div>
-          <div id="dailyList" class="dv-list"></div>
-        </section>
       </section>
 
       <!-- ② 오늘의 핵심: 호실 카드판 -->
@@ -162,6 +147,27 @@
       </div>
       <div id="memoMsg" class="memo-msg" hidden></div>
       <ul id="memoList" class="memo-list"></ul>
+    </section>
+
+    <!-- 오늘 일정: 통합 달력 화면 **맨 아래**(메모 아래) 접이식 바. 기본은 접힘.
+         선택한 날짜의 예약·미배정·연장을 원문 캘린더 제목 그대로, 한 글자도 자르지 않고 펼쳐 본다.
+         (태경님 2026-12-12: 주간 달력 위 버튼이 아니라 메모 아래로 내리고, 건수를 함께 보여 준다) -->
+    <section class="card daily-card" id="dailyView" aria-live="polite">
+      <button id="dailyToggle" class="daily-toggle" type="button" aria-expanded="false" aria-controls="dailyBody" title="선택한 날짜의 일정을 잘리지 않고 전체 보기">
+        <span class="chev" aria-hidden="true">▶</span>
+        <span id="dailyToggleText">오늘 일정 보기</span>
+        <span id="dailyCount" class="daily-count">· 0건</span>
+      </button>
+      <div id="dailyBody" class="daily-body" hidden>
+        <div class="dv-head">
+          <div class="dv-headtext">
+            <h3 id="dailyTitle" class="dv-heading">오늘 일정</h3>
+            <p id="dailySummary" class="dv-summary"></p>
+          </div>
+          <button id="dailyTodayBtn" class="dv-pill" type="button" title="오늘 날짜 일정으로 이동" hidden>오늘 보기</button>
+        </div>
+        <div id="dailyList" class="dv-list"></div>
+      </div>
     </section>
   </section>
 
@@ -336,11 +342,13 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212a"></script>
-<script src="board-meta.js?v=20261212a"></script>
-<script src="daily-view.js?v=20261212a"></script>
-<script src="rules-view.js?v=20261212a"></script>
-<script src="touch-dnd.js?v=20261212a"></script>
-<script src="app.js?v=20261212a"></script>
+<script src="unassigned-filter.js?v=20261212b"></script>
+<script src="business-day.js?v=20261212b"></script>
+<script src="board-meta.js?v=20261212b"></script>
+<script src="room-card.js?v=20261212b"></script>
+<script src="daily-view.js?v=20261212b"></script>
+<script src="rules-view.js?v=20261212b"></script>
+<script src="touch-dnd.js?v=20261212b"></script>
+<script src="app.js?v=20261212b"></script>
 </body>
 </html>
