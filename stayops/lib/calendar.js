@@ -20,6 +20,20 @@ const CHANNEL_BY_CODE = { '때': 'yeogi', '야': 'nol', '아': 'agoda', '꿀': '
 const CODE_BY_CHANNEL = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', cash: '현', card: '카', manual: '현' };
 // 화면 표기는 '미니룸'으로 통일했지만, 구글 캘린더 제목은 오래 쓴 '미니'를 그대로 쓰고 둘 다 읽는다.
 const TYPE_BY_WORD = { '디럭스': 'DLX', '미니룸': 'MINI', '미니': 'MINI', '대실': null };
+// 사람이 손으로 적는 제목이라 오타가 흔하다(태경님 2026-12-12 #39302:
+// "디럭스인데 디릭스라고 적히거나 잘 못 적히면 어떡해"). 흔한 오타·줄임을 같이 읽는다.
+//  - 디럭스: 디릭스·디력스·딜럭스·델럭스·디럭
+//  - 미니룸: 미니·미니륨·미니롬·미니르·미니룸
+//  - 대실: 대쉴·데실·대시룸
+const TYPE_ALIASES = [
+  ['디럭스', 'DLX'], ['디릭스', 'DLX'], ['디력스', 'DLX'], ['딜럭스', 'DLX'],
+  ['델럭스', 'DLX'], ['디럭', 'DLX'],
+  ['미니룸', 'MINI'], ['미니륨', 'MINI'], ['미니롬', 'MINI'], ['미니르', 'MINI'], ['미니', 'MINI'],
+  ['대실', 'dayuse'], ['대쉴', 'dayuse'], ['데실', 'dayuse'], ['대시룸', 'dayuse'],
+];
+// 긴 표기부터 맞춘다('디럭스'가 '디럭'보다 먼저).
+const TYPE_ALIASES_SORTED = TYPE_ALIASES.slice().sort((a, b) => b[0].length - a[0].length);
+const DAYUSE_WORDS = new Set(['대실', '대쉴', '데실', '대시룸']);
 const WORD_BY_TYPE = { DLX: '디럭스', MINI: '미니' };
 const TRANSPORT_BY_CHAR = { '도': 'walk', '차': 'car' };
 const CHAR_BY_TRANSPORT = { walk: '도', car: '차' };
@@ -48,11 +62,41 @@ function isExtensionTitle(title) { return EXTENSION_TITLE_RE.test(String(title =
 // validRoom=false로 반환해 호출 측에서 제외할 수 있게 한다.
 function parseCalendarTitle(title) {
   const t = String(title || '').trim();
-  // 호실 번호와 타입 사이에 공백이 있는 제목도 실제로 있다: "305 디럭스-김준재(야)차"
-  const m = t.match(/^(\d{3})?\s*(디럭스|미니룸|미니|대실)-(.+?)(?:\((때|야|아|꿀|네|현|카)\))?(도|차)?(?:\s+(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?)?$/);
-  if (!m) return null;
-  const [, roomNumber, typeWord, guestName, channelCode, transportChar, startHour, startMin, endHour, endMin] = m;
-  const kind = typeWord === '대실' ? 'dayuse' : 'stay';
+  if (!t) return null;
+  // ① 앞의 호실 3자리(없어도 됨) — "305 디럭스-..."처럼 띄어 쓴 제목도 있다.
+  const roomMatch = t.match(/^(\d{3})?\s*/);
+  const roomNumber = roomMatch[1] || null;
+  let rest = t.slice(roomMatch[0].length);
+  // ② 상품 타입 — 오타·줄임 포함. 타입 단어가 없으면 예약 제목이 아니다.
+  const typeHit = TYPE_ALIASES_SORTED.find(([word]) => rest.startsWith(word));
+  if (!typeHit) return null;
+  const [typeWord, typeKey] = typeHit;
+  rest = rest.slice(typeWord.length);
+  // ③ 타입과 이름 사이 — '-'가 원칙이지만, 사람이 띄어 쓴 제목("306디럭스 홍길동(때)도")도 읽는다.
+  //    띄어쓰기만 있는 경우에는 '우리 호실 + 타입' 또는 채널 코드가 있을 때만 예약으로 본다
+  //    (그래야 '대실 청소', '미니바 구매' 같은 개인 일정을 예약으로 오해하지 않는다).
+  let spaceSeparated = false;
+  const dash = rest.match(/^\s*[-–—~:]\s*/);
+  if (dash) {
+    rest = rest.slice(dash[0].length);
+  } else if (/^\s+\S/.test(rest)) {
+    rest = rest.replace(/^\s+/, '');
+    spaceSeparated = true;
+  } else {
+    return null; // 타입 바로 뒤에 이름이 붙어 있거나("306디럭스") 비어 있음
+  }
+  // ④ 이름 + (채널) + (도/차) + 시간
+  const tail = rest.match(/^(.+?)(?:\((때|야|아|꿀|네|현|카)\))?(도|차)?(?:\s+(\d{1,2})(?::(\d{2}))?\s*[-–—~]\s*(\d{1,2})(?::(\d{2}))?)?$/);
+  if (!tail) return null;
+  const [, guestNameRaw, channelCode, transportChar, startHour, startMin, endHour, endMin] = tail;
+  const guestName = String(guestNameRaw || '').trim();
+  if (!guestName) return null;
+  // 띄어쓰기만으로 구분된 제목은 예약임을 확신할 근거가 더 필요하다.
+  if (spaceSeparated) {
+    const strongRoom = roomNumber && isOurRoomNumber(roomNumber);
+    if (!strongRoom && !channelCode) return null;
+  }
+  const kind = DAYUSE_WORDS.has(typeWord) ? 'dayuse' : 'stay';
   const timeRange = startHour != null && endHour != null
     ? { startHour: Number(startHour), endHour: Number(endHour),
         ...(startMin != null || endMin != null ? { startMin: Number(startMin || 0), endMin: Number(endMin || 0) } : {}) }
@@ -61,12 +105,16 @@ function parseCalendarTitle(title) {
     raw: t,
     roomNumber: roomNumber || null,
     validRoom: roomNumber ? isOurRoomNumber(roomNumber) : true,
-    typeId: TYPE_BY_WORD[typeWord],
+    typeId: typeKey === 'dayuse' ? null : typeKey,
     kind,
-    guestName: guestName.trim(),
+    guestName,
     channel: channelCode ? CHANNEL_BY_CODE[channelCode] : 'manual',
     transport: transportChar ? TRANSPORT_BY_CHAR[transportChar] : null,
     timeRange,
+    // 오타/띄어쓰기로 읽은 제목은 화면·로그에서 구분할 수 있게 표시해 둔다(원문은 그대로).
+    //  - typo: 캘린더 표준 표기(디럭스·미니·대실)와 다른 단어로 적혔음
+    typo: typeWord !== ({ DLX: '디럭스', MINI: '미니', dayuse: '대실' }[typeKey]),
+    spaceSeparated,
   };
 }
 
