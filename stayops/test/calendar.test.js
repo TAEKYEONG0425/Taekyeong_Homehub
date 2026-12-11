@@ -99,6 +99,11 @@ test('파서: 예약 아닌 일정은 null, 우리 호실 범위 확인', () => 
   assert.equal(isOurRoomNumber('509'), true);
   assert.equal(isOurRoomNumber('201'), false);
   assert.equal(isOurRoomNumber('310'), false);
+  // 304호·504호는 없다
+  assert.equal(isOurRoomNumber('304'), false);
+  assert.equal(isOurRoomNumber('504'), false);
+  assert.equal(parseCalendarTitle('304디럭스-홍길동(네)도').validRoom, false);
+  assert.equal(parseCalendarTitle('504미니-홍길동(네)도').validRoom, false);
 });
 
 test('제목 생성: 배정 시 호실이 앞에 붙는다', () => {

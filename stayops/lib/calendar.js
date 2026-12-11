@@ -22,9 +22,14 @@ const WORD_BY_TYPE = { DLX: '디럭스', MINI: '미니' };
 const TRANSPORT_BY_CHAR = { '도': 'walk', '차': 'car' };
 const CHAR_BY_TRANSPORT = { walk: '도', car: '차' };
 
-// 실제 해밀스테이 호실: 301~309, 501~509 (3자리).
-const ROOM_NUMBER_RE = /^([35]0[1-9])$/;
-function isOurRoomNumber(n) { return ROOM_NUMBER_RE.test(String(n || '')); }
+// 실제 해밀스테이 호실: 3층 301,302,303,305,306,307,308,309 /
+// 5층 501,502,503,505,506,507,508,509 — 총 16실. 304호·504호는 없다.
+const VALID_ROOM_NUMBERS = new Set([
+  '301', '302', '303', '305', '306', '307', '308', '309',
+  '501', '502', '503', '505', '506', '507', '508', '509',
+]);
+const ROOM_NUMBER_RE = /^(30[12356789]|50[12356789])$/;
+function isOurRoomNumber(n) { return VALID_ROOM_NUMBERS.has(String(n || '')); }
 
 // "306디럭스-황선민(때)도" 같은 제목을 파싱한다.
 // 예약 제목이 아니면 null을 반환한다 (노르·해밀·개인 일정 등).
@@ -70,5 +75,5 @@ function buildCalendarTitle(b) {
 
 module.exports = {
   CHANNEL_BY_CODE, CODE_BY_CHANNEL, TRANSPORT_BY_CHAR, CHAR_BY_TRANSPORT,
-  isOurRoomNumber, parseCalendarTitle, buildCalendarTitle,
+  isOurRoomNumber, parseCalendarTitle, buildCalendarTitle, VALID_ROOM_NUMBERS,
 };

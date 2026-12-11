@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/api.test.js test/calendar.test.js"
+    "test": "node --test test/api.test.js test/calendar.test.js test/settings.test.js test/auto-assign.test.js"
   },
   "version": "0.2.0"
 }
