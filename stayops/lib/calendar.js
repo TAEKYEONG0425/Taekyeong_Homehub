@@ -37,7 +37,8 @@ function isOurRoomNumber(n) { return VALID_ROOM_NUMBERS.has(String(n || '')); }
 // validRoom=false로 반환해 호출 측에서 제외할 수 있게 한다.
 function parseCalendarTitle(title) {
   const t = String(title || '').trim();
-  const m = t.match(/^(\d{3})?(디럭스|미니|대실)-(.+?)(?:\((때|야|아|꿀|네|현)\))?(도|차)?(?:\s+(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?)?$/);
+  // 호실 번호와 타입 사이에 공백이 있는 제목도 실제로 있다: "305 디럭스-김준재(야)차"
+  const m = t.match(/^(\d{3})?\s*(디럭스|미니|대실)-(.+?)(?:\((때|야|아|꿀|네|현)\))?(도|차)?(?:\s+(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?)?$/);
   if (!m) return null;
   const [, roomNumber, typeWord, guestName, channelCode, transportChar, startHour, startMin, endHour, endMin] = m;
   const kind = typeWord === '대실' ? 'dayuse' : 'stay';

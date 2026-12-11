@@ -116,7 +116,7 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
         status: 'confirmed', source: 'calendar',
         kind: n.kind, assignment: n.roomId ? 'assigned' : 'unassigned',
         transport: n.transport, timeRange: n.timeRange,
-        calendarEventId: n.eventId, calendarTitle: n.title,
+        calendarEventId: n.eventId, calendarTitle: n.title, calendarSyncedAt: report.at,
       };
       if (!dryRun) bookings.push(nb);
       report.created.push(nb);

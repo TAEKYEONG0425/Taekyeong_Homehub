@@ -123,6 +123,15 @@ function findConflict(roomId, checkIn, checkOut, excludeId) {
 }
 // checkIn <= d < checkOut 구간의 날짜 목록 (숙박). 대실은 당일 1개.
 const datesInRange = D.datesInRange;
+// 지난 날짜의 자동 차단 기록은 active로 남기지 않는다(오늘 화면·배지가 과거 날짜에 물들지 않게).
+(function retirePastBlocks() {
+  const today = fmt(new Date());
+  let changed = false;
+  for (const b of channelBlocks) {
+    if (b.active && b.date < today) { b.active = false; b.retiredAt = new Date().toISOString(); changed = true; }
+  }
+  if (changed) persist();
+})();
 // 해당 날짜에 확정된 숙박 예약(미배정 포함, 대실 제외) — 수요 건수 기준.
 function bookingsOnDate(dateStr) {
   return bookings.filter(b => b.status === 'confirmed' && b.kind !== 'dayuse' &&

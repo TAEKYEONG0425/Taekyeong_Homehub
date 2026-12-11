@@ -235,3 +235,13 @@ test('설정·객실관리 진입점', async () => {
   assert.ok(spec.body.channels.some(c => c.channel === 'agoda'));
   assert.ok(spec.body.channels.some(c => c.channel === 'google'));
 });
+
+test('제목 파서: 호실 번호와 타입 사이 공백 허용 (실캘린더 "305 디럭스-김준재(야)차")', () => {
+  const b = parseCalendarTitle('305 디럭스-김준재(야)차');
+  assert.ok(b);
+  assert.equal(b.roomNumber, '305');
+  assert.equal(b.typeId, 'DLX');
+  assert.equal(b.guestName, '김준재');
+  assert.equal(b.channel, 'nol');
+  assert.equal(b.transport, 'car');
+});

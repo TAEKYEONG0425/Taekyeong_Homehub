@@ -71,7 +71,7 @@ test('sync: 샘플 제거 + 신규 생성 → 재실행 시 변경 없음', asyn
   const status = await api('/api/calendar/sync/status');
   assert.equal(status.body.sampleBookings, 0);
   assert.equal(status.body.calendarBookings, 1);
-  assert.ok(status.body.lastSyncedAt == null, '신규 생성만으로는 lastSyncedAt이 비어 있을 수 있음');
+  assert.ok(status.body.lastSyncedAt, '신규 생성에도 동기화 시각이 기록되어야 함');
 
   const again = await sync({ events: [ev('e1', '301디럭스-홍길동(때)도', '2027-03-01', '2027-03-03')], window: WINDOW });
   assert.equal(again.body.counts.created, 0);

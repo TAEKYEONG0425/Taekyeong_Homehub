@@ -49,7 +49,7 @@ function extractEvents(raw) {
   const looksLikeArray = (v) => Array.isArray(v);
   const pick = (v) => (v && Array.isArray(v.items) ? v.items : (looksLikeArray(v) ? v : null));
   if (looksLikeArray(raw)) return raw;
-  const candidates = [raw && raw.data && raw.data.result, raw && raw.result, raw && raw.items, raw];
+  const candidates = [raw && raw.events, raw && raw.data && raw.data.result, raw && raw.result, raw && raw.items, raw];
   for (const c of candidates) { const got = pick(c); if (got) return got; }
   throw new Error('이벤트 배열을 찾지 못했습니다. gog 결과 형식을 확인하세요.');
 }
