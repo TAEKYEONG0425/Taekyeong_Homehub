@@ -564,7 +564,8 @@ function applyCreateWriteResult(b, w, data, at) {
 //    8/16 "501연장-1시간 연장, 결제완료", 11/1 "508연장-1만 연장완료",
 //    12/12 "306이다영(이른입실)14시 2만 결재요망")이 모두 colorId 5(Banana=노란색)라
 //    같은 색으로 맞춘다.
-//  - 날짜: 그 예약의 체크아웃 날(퇴실일) 종일 일정. {date:'YYYY-MM-DD'}로 바꿀 수 있다.
+//  - 날짜: 그 예약의 입실일(checkIn) 종일 일정. {date:'YYYY-MM-DD'}를 보내면 그 날로 적는다
+//    (태경님 2026-12-12: 금요일 입실 1박 연장은 토요일이 아니라 금요일에 적힌다).
 //  - 예약과 섞이지 않게 설명에 [STAYOPS_EXT:<bookingId>] 표식을 남긴다(Apps Script가 찾는 열쇠).
 //  - 예약이 호실을 옮기면 연장 일정 제목도 새 호실로 다시 쓴다.
 //  - 실행취소: 아직 안 보낸 쓰기는 취소(cancelled), 이미 반영된 쓰기는 되돌림 쓰기를 새로 넣는다.
@@ -575,12 +576,19 @@ function isoDay(v) {
   const s = String(v == null ? '' : v).slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
-// 연장 일정 날짜 = 체크아웃 날 (대실처럼 체크아웃이 없으면 체크인 날).
+// 연장 일정 날짜 = 그 영업일, 곧 **입실일(checkIn)** (대실처럼 체크인이 없으면 체크아웃 날).
+// 태경님 정정(2026-12-12): 금요일 입실(12/11~12/12) 숙박을 연장하면 '연장'은 금요일 영업일의
+// 일이므로 금요일(12/11)에 적혀야 한다. 예전에는 퇴실일(토요일 12/12)에 적혀 하루 밀렸다.
+//  - ext.date로 화면이 고른 날(보고 있던 baseDate)을 보내면 그 날짜가 가장 우선이다.
+//  - 이미 만들어 둔 일정이 있으면 그 일정이 실제로 적힌 날(calendarDate)을 그대로 쓴다
+//    — 12/12 이전에 퇴실일 기준으로 만들어진 연장(토요일)도 그 자리에서 고치고 지울 수 있다.
 function extensionDateFor(b, ext) {
   const explicit = isoDay(ext && ext.date);
   if (explicit) return explicit;
+  const stored = isoDay(ext && ext.calendarDate);
+  if (stored) return stored;
   if (!b) return null;
-  return isoDay(b.checkOut) || isoDay(b.checkIn) || null;
+  return isoDay(b.checkIn) || isoDay(b.checkOut) || null;
 }
 function extensionPaymentText(payment) { return payment === 'paid' ? '결제완료' : '결제필요'; }
 // "301호 연장 1시간 30분 결제필요"
@@ -1731,7 +1739,7 @@ const server = http.createServer(async (req, res) => {
     // POST /api/bookings/:id/extension  {minutes:90|180|300, payment:'needed'|'paid', date?}
     //   → 그 예약에 연장 상태 저장(호실 바탕 머스타드, 카드에 '연장 1시간 30분 (12:30) · 결제필요')
     //   → 구글 캘린더에 노란색(colorId 5) 종일 일정 "301호 연장 1시간 30분 결제필요"를
-    //     체크아웃 날에 1분 지연 큐로 넣는다(그 사이 실행취소하면 보내지 않는다).
+    //     보고 있던 영업일(body.date, 없으면 입실일)에 1분 지연 큐로 넣는다(그 사이 실행취소하면 보내지 않는다).
     // POST /api/bookings/:id/extension  {cancel:true} → 연장 해제 + 그 노란 일정 삭제
     // 둘 다 state.json에 남아 가족 모든 폰에서 같이 보이고, 실행취소 스택에도 쌓인다.
     if (p.startsWith('/api/bookings/') && p.endsWith('/extension') && req.method === 'POST') {

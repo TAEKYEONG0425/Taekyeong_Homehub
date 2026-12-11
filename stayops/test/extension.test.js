@@ -55,7 +55,8 @@ test('연장 저장: 1시간 30분(12:30) · 결제필요', async () => {
   const { at, calendarTitle, calendarDate, ...core } = r.body.extension;
   assert.deepEqual(core, { minutes: 90, until: '12:30', payment: 'needed' });
   assert.equal(calendarTitle, '301호 연장 1시간 30분 결제필요');
-  assert.equal(calendarDate, '2027-06-02');
+  // 연장 일정은 그 영업일, 곧 입실일(checkIn)에 적힌다(2026-12-12 정정).
+  assert.equal(calendarDate, '2027-06-01');
   assert.equal(r.body.extensionText, '연장 1시간 30분 (12:30) · 결제필요');
   const saved = await bookingById(b.id);
   assert.equal(saved.extension.minutes, 90);

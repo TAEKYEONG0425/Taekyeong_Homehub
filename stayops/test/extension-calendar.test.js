@@ -115,14 +115,14 @@ async function waitFor(fn, ms = 4000) {
 }
 
 // ---- 제목·색·날짜 -----------------------------------------------------------
-test('연장 제목: 301호 연장 1시간 30분 결제필요 (노란색 5 · 체크아웃 날)', async () => {
+test('연장 제목: 301호 연장 1시간 30분 결제필요 (노란색 5 · 입실일)', async () => {
   const b = await createBooking({ roomId: 'R301', typeId: 'DLX', channel: 'cash', guestName: '김연장', checkIn: '2027-07-01', checkOut: '2027-07-02' });
   const { status, body } = await api(`/api/bookings/${b.id}/extension`, json({ minutes: 90, payment: 'needed' }));
   assert.equal(status, 200, JSON.stringify(body));
   assert.equal(body.calendar.title, '301호 연장 1시간 30분 결제필요');
   assert.equal(body.calendar.colorId, '5');
   assert.equal(body.calendar.color, '노란색');
-  assert.equal(body.calendar.date, '2027-07-02'); // 체크아웃 날 종일 일정
+  assert.equal(body.calendar.date, '2027-07-01'); // 입실일 종일 일정(예전엔 퇴실일 07-02)
   assert.equal(body.calendar.action, 'upsert');
   assert.equal(body.calendar.queued, true);
   const w = (await writesFor(b.id)).find(x => x.id === body.calendar.writeId);
@@ -130,7 +130,7 @@ test('연장 제목: 301호 연장 1시간 30분 결제필요 (노란색 5 · �
   assert.equal(w.action, 'upsert');
   assert.equal(w.colorId, '5');
   assert.equal(w.summary, '301호 연장 1시간 30분 결제필요');
-  assert.equal(w.date, '2027-07-02');
+  assert.equal(w.date, '2027-07-01');
   assert.equal(w.marker, `[STAYOPS_EXT:${b.id}]`);
   assert.equal(w.status, 'delayed');
 });
@@ -185,7 +185,7 @@ test('지연 시간이 지나면 Apps Script로 upsertExtension(colorId 5)을 �
   assert.equal(sent.secret, SECRET);
   assert.equal(sent.summary, '306호 연장 1시간 30분 결제필요');
   assert.equal(sent.colorId, '5');
-  assert.equal(sent.date, '2027-07-12');
+  assert.equal(sent.date, '2027-07-11');
   const saved = await bookingById(b.id);
   assert.equal(saved.extension.calendarEventId, done.eventId);
   assert.equal(saved.extension.calendarColorId, '5');
