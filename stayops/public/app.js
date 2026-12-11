@@ -787,7 +787,7 @@ function renderWeekly() {
   for (const { d, list } of cols) {
     const used = new Set(list.map(b => b.roomId).filter(Boolean)).size;
     html += `<div class="wday${d === todayStr ? ' today' : ''}${d === baseDate ? ' selected' : ''}" data-day="${d}" role="button" tabindex="0" aria-label="${d} 일간 객실판 보기">
-      <div class="wday-head"><span class="wd">${weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span></div>
+      <div class="wday-head"><span class="wd">${d.slice(8) === '01' ? (Number(d.slice(5, 7)) + '월') : weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span></div>
       <div class="wday-body">`;
     if (!list.length) html += '<span class="wempty2">—</span>';
     for (const b of list) {
@@ -818,7 +818,7 @@ function renderWeekly() {
   const end = addDays(baseDate, 6);
   const inRange = bookings.filter(b => b.status === 'confirmed' && b.checkIn <= end && baseDate < b.checkOut).length;
   const obList = [...obDates].map(d => `${d} 숙박 ${overnightCount(d)}건`).join(', ');
-  $('#summary').innerHTML = `<b>${baseDate} ~ ${end} (7일)</b> · 예약 ${inRange}건 · 표시 객실 ${rooms.length}개${isSampleData ? ' (샘플)' : ''}${obList ? ` · <b style="color:red">오버부킹: ${obList}</b>` : ''}`;
+  $('#summary').innerHTML = `<b>기준일 ${baseDate} ~ ${end} (7일)</b> · 달력은 좌우로 넘겨 4주까지 · 예약 ${inRange}건 · 표시 객실 ${rooms.length}개${isSampleData ? ' (샘플)' : ''}${obList ? ` · <b style="color:red">오버부킹: ${obList}</b>` : ''}`;
   // 타입별 잔여 (기준일): 대실 포함 — 헤더 '잔여'와 같은 기준
   const typeChips = types.map(t => {
     const tRooms = rooms.filter(r => r.typeId === t.id);
