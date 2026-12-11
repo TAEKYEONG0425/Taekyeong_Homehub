@@ -17,9 +17,41 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   if (b.dataset.tab === 'competitors') renderComps(); // 숨김 상태에선 위치 계산이 0이 되므로 탭이 보인 뒤 다시 그린다
 });
 
+// 3단 메뉴 뼈대: 예약관리 / 객실관리 / 설정 (프론트 다듬기는 콩 담당)
+document.querySelectorAll('.maintab').forEach(b => b.onclick = async () => {
+  document.querySelectorAll('.maintab').forEach(x => x.classList.remove('active'));
+  document.querySelectorAll('.mainpage').forEach(x => x.classList.remove('active'));
+  b.classList.add('active'); $('#main-' + b.dataset.main).classList.add('active');
+  if (b.dataset.main === 'rooms') await loadRoomsControl();
+  if (b.dataset.main === 'settings') await loadSettings();
+});
+
+async function loadRoomsControl() {
+  const list = await api('/api/rooms-control');
+  const tb = document.querySelector('#roomControlTable tbody');
+  tb.innerHTML = list.map(r => `<tr><td>${r.number}호</td><td>${types.find(t => t.id === r.typeId)?.name || '미확인'}</td><td>${{ free: '빈 방', occupied: '입실 중', checkedin: '입실 완료', cleaning: '청소 중' }[r.status] || r.status}</td><td>${r.booking ? r.booking.guestName + (r.booking.kind === 'dayuse' ? ' (대실 ' + (r.booking.timeRange ? r.booking.timeRange.startHour + '-' + r.booking.timeRange.endHour + '시' : '') + ')' : '') : '—'}</td><td><button data-ctl="checkin" data-room="${r.id}">입실</button> <button data-ctl="checkout" data-room="${r.id}">퇴실</button> <button data-ctl="clean" data-room="${r.id}">청소</button></td></tr>`).join('');
+  tb.querySelectorAll('[data-ctl]').forEach(btn => btn.onclick = async () => {
+    await api('/api/rooms-control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId: btn.dataset.room, action: btn.dataset.ctl }) });
+    await loadRoomsControl();
+  });
+}
+
+async function loadSettings() {
+  const s = await api('/api/settings');
+  $('#setRoomsScreen').value = s.externalUrls?.roomsScreen || '';
+  $('#setDashboard').value = s.externalUrls?.dashboard || '';
+  $('#setRadius').value = s.competitorRadiusKm ?? 3;
+}
+$('#settingsForm').onsubmit = async e => {
+  e.preventDefault();
+  await api('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ externalUrls: { roomsScreen: $('#setRoomsScreen').value, dashboard: $('#setDashboard').value }, competitorRadiusKm: Number($('#setRadius').value) || 3 }) });
+  $('#settingsMsg').textContent = '저장됨';
+};
+
 async function loadAll() {
   const st = await api('/api/status');
-  $('#motelName').textContent = st.motelName + ' · 오늘 ' + st.today + ' · 잔여 ' + st.remainingToday + '/' + st.roomsTotal + '실';
+  $('#motelName').textContent = st.motelName + ' · 오늘 ' + st.today + ' · 잔여 ' + st.remainingToday + '/' + st.roomsTotal + '실'
+    + (st.overbookedCount ? ' · 오버부킹 ' + st.overbookedCount + '건' : '') + (st.unassignedCount ? ' · 미배정 ' + st.unassignedCount + '건' : '');
   const rb = $('#remainBadge');
   const rem = st.remainingToday, tot = st.roomsTotal;
   if (rem <= 0) { rb.className = 'remain-badge danger'; rb.textContent = '만실 — 잔여 0실'; }
@@ -46,7 +78,8 @@ function renderCalendar() {
   const base = $('#baseDate').value || '2026-12-11';
   const dates = dateList(base, days);
   const tf = $('#typeFilter').value, cf = $('#channelFilter').value;
-  const list = rooms.filter(r => !tf || r.typeId === tf);
+  // 타입 미확인 객실(null)은 어떤 타입 필터에서도 함께 보여준다 (호실별 타입 확정 전).
+  const list = rooms.filter(r => !tf || !r.typeId || r.typeId === tf);
   let html = '<div class="cal-row cal-head"><div>객실</div>' + dates.map(d => `<div>${d.slice(5)}<br>${['일','월','화','수','목','금','토'][new Date(d + 'T00:00:00').getDay()]}</div>`).join('') + '</div>';
   let remTotal = 0, occTotal = 0;
   for (const r of list) {
@@ -76,7 +109,7 @@ function renderCalendar() {
 function roomNo(id) { const r = rooms.find(x => x.id === id); return (r ? r.number : String(id).replace(/^R/, '')) + '호'; }
 function renderBookings() {
   const tb = document.querySelector('#bookingTable tbody');
-  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}</td><td>${roomNo(b.roomId)}</td><td>${chName(b.channel)}</td><td>${b.guestName}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${fmt(b.pricePerNight)}/박</td><td>${b.status}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
+  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${b.overbooked ? ' <b style="color:red">오버부킹</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${b.guestName}${b.kind === 'dayuse' ? ' (대실' + (b.timeRange ? ' ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시' : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
   tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });
 }
 

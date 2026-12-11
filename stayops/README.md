@@ -25,16 +25,16 @@ node server.js
 ## 해밀스테이 설정
 
 - 모텔: **해밀스테이** — 디럭스 14실(3층 301·302·303·305·306·307·308 / 5층 501·502·503·505·506·507·508), 미니룸 2실(3층 309 / 5층 509), 총 16실. 4호(304·504)는 없는 호실.
-- 기본가 (**임시값, 사장 확정 전**): 디럭스 85,000원 / 미니룸 45,000원. `server.js` 상단 `CONFIG`에서 변경.
+- 기본가 (**임시값, 사장 확정 전**): 디럭스 85,000원 / 미니룸 45,000원. 대실 요금은 미확정이라
+  대실 예약은 `pricePerNight: null`, 총액 0원으로 저장된다. `server.js` 상단 `CONFIG`에서 변경.
 
 ## 화면
 
-1. **통합 달력** — 채널 5곳(네이버, 여기어때, 놀, 꿀스테이, 아고다) + Google Calendar + 직접 예약.
-   일간/주간/월간 보기, 객실 타입·채널 필터, 예약 추가/취소. 중복 예약은 서버에서 409로 거부.
-2. **가격 엔진** — 가격 규칙 목록/토글/추가, 시뮬레이션(dry-run) 실행.
-   시뮬레이션은 실제 가격·채널을 바꾸지 않습니다.
-3. **경쟁가 대시보드** — 반경(기본 3km) 내 경쟁 모텔 평일/주말/당일가, 내 가격과 차이,
-   추천가, 막대 차트. 경쟁 모텔 추가/편집 가능.
+1. **예약관리** — 통합 달력(채널 5곳 + Google Calendar + 직접 예약, 일간/주간/월간, 객실 타입·채널 필터,
+   예약 추가/취소, 오버부킹 배지·미배정 표시), 가격 엔진(규칙 목록/토글/추가, 시뮬레이션 dry-run),
+   경쟁가 대시보드(반경 기본 3km, 내 가격과 차이, 추천가, 막대 차트).
+2. **객실관리** — 오늘 객실 상태(빈 방/입실 중/입실 완료/청소 중), 입실/퇴실/청소 기록.
+3. **설정** — 객실 화면·대시보드 외부 URL, 경쟁 모텔 반경 저장 (`state.json`의 `settings`).
 
 ## 설정 바꾸기
 
@@ -49,53 +49,82 @@ node server.js
 - 달력 탭에서 .ics 텍스트를 붙여넣고 “파싱” → 이벤트 후보만 표시 (dry-run, 확정 안 함).
 - `POST /api/calendar/ics/confirm` — 파싱한 이벤트를 실제 예약으로 확정. 빈 방을 자동 배정하고, 중복이면 `conflicts`로 돌려주고 저장하지 않음.
 - `GET /api/sync/status` — 채널별 어댑터 설정 상태 (설정됨/미설정, 필요한 환경변수).
+- `GET /api/sync/spec` — 채널별 실연동 필요 값 스펙 (환경변수명만, 값 없음).
 - `POST /api/sync/run` — 전체 채널 동기화 dry-run. 실제 가격 변경·채널 닫기는 하지 않음.
+
+### 캘린더 가져오기 — 실무 제목 포맷
+
+태경이 구글 캘린더에 쓰는 제목 그대로 가져온다. `POST /api/import/calendar`에
+`{ events: [{ id, title, start, end }] }`를 보내면 된다.
+
+```
+[호실][타입/대실]-[이름]([채널])([도/차]) [시간]
+306디럭스-황선민(때)도 / 307대실-전혜수(야)도 15-20 / 509미니-양승재(때)차
+508대실-박민국(꿀)차 15-20 / 301미니-daeseop kim(아)도
+미배정: 미니-윤승주(때)차 / 디럭스-정효진(때)도
+```
+
+- 채널 코드: `(때)`여기어때, `(야)`놀, `(아)`아고다, `(꿀)`꿀스테이, `(네)`네이버.
+  `(도)`도보, `(차)`차량. `15-20`은 대실 시간대(15시–20시).
+- `301~309 / 501~509`로 시작하는 이벤트만 객실 예약으로 가져오고,
+  그 외(노르·해밀·개인 일정 등)는 제외한다. 같은 이벤트를 두 번 가져오면 건너뛴다.
+- 같은 날짜·같은 호실에 숙박이 2건 이상 겹치면 저장하고 `overbooked: true`로 표시한다
+  (자동 거부하지 않음). `GET /api/status`의 `overbookedCount`와 예약 목록의 배지로 확인.
+- 미배정 예약은 `POST /api/bookings/:id/assign-room { roomId }`로 호실을 지정한다.
+  지정하면 캘린더 제목 앞에 호실이 붙는다 (예: `301미니-윤승주(때)차`).
+  실제 구글 캘린더 제목 업데이트는 Calendar API 토큰이 필요해서 아직 스텁이다.
 
 ## 실연동 연결 방법 (키/자격증명 절대 코드에 넣지 말 것)
 
 연동은 **환경변수**로만 주입합니다. 키가 없으면 어댑터는 `configured: false`를 보고하고 동기화를 건너뜁니다.
+자세한 스펙은 `DESIGN.md` §5.3과 `GET /api/sync/spec` 참조.
 
-| 채널 | 필요한 환경변수 | 비고 |
+| 채널 | 방법 | 필요한 것 (환경변수명만) |
 |---|---|---|
-| Google Calendar (.ics URL) | `GOOGLE_CALENDAR_ICS_URL` | 캘린더 설정에서 받은 .ics 주소. 읽기 전용, 후보로만 가져옴 |
-| Google Calendar (API) | `GOOGLE_CALENDAR_ID`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | OAuth 2.0, `events.list/insert` — 토큰 교환은 구현 필요 (스텁) |
-| 네이버 | `NAVER_PARTNER_ID`, `NAVER_API_KEY` | 파트너센터 발급 |
-| 여기어때 | `YEOGI_PARTNER_ID`, `YEOGI_API_KEY` | 파트너센터 발급 |
-| 놀 (NOL) | `NOL_PARTNER_ID`, `NOL_API_KEY` | 파트너센터 발급 |
-| 꿀스테이 | `KKULSTAY_PARTNER_ID`, `KKULSTAY_API_KEY` | 파트너센터 발급 |
-| 아고다 | `AGODA_PARTNER_ID`, `AGODA_API_KEY` | 파트너센터 발급 |
+| Google Calendar | .ics URL (읽기 전용) | `GOOGLE_CALENDAR_ICS_URL` |
+| Google Calendar | Calendar API (양방향) | `GOOGLE_CALENDAR_ID`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REFRESH_TOKEN` |
+| 아고다 | Gmail 예약 메일 + ICS | `AGODA_GMAIL_OAUTH_CLIENT_ID`, `AGODA_GMAIL_OAUTH_CLIENT_SECRET`, `AGODA_GMAIL_REFRESH_TOKEN` |
+| 아고다 | 파트너 포털 스크래핑 훅 | `AGODA_PORTAL_SESSION_COOKIE` |
+| 아고다 | 파트너 API (있을 경우) | `AGODA_PARTNER_ID`, `AGODA_API_KEY` |
+| 네이버 | 파트너센터 세션/쿠키 동기화 | `NAVER_PARTNER_ID`, `NAVER_PARTNER_SESSION_COOKIE` (+ 공식 API가 있으면 `NAVER_API_KEY`) |
+| 여기어때 | 파트너센터 세션/쿠키 동기화 | `YEOGI_PARTNER_ID`, `YEOGI_PARTNER_SESSION_COOKIE` (+ `YEOGI_API_KEY`) |
+| 놀 (NOL) | 파트너센터 세션/쿠키 동기화 | `NOL_PARTNER_ID`, `NOL_PARTNER_SESSION_COOKIE` (+ `NOL_API_KEY`) |
+| 꿀스테이 | 파트너센터 세션/쿠키 동기화 | `KKULSTAY_PARTNER_ID`, `KKULSTAY_PARTNER_SESSION_COOKIE` (+ `KKULSTAY_API_KEY`) |
 
-절차: ① 각 파트너센터에서 계정/키 발급 (사장·금콩·태콩) → ② 서버 실행 환경에 환경변수로 설정 → ③ `GET /api/sync/status`로 `configured: true` 확인 → ④ `POST /api/sync/run` dry-run 확인 → ⑤ 채널별 실연동 함수(`listBookings`/`updatePrice`/`closeChannel`)를 `lib/adapters.js`의 스텁 자리에 실제 API 호출로 교체. 자세한 인터페이스는 `DESIGN.md` §5 참조.
+절차: ① 각 파트너센터에서 계정/키·세션 발급 (사장·금콩·태콩) → ② 서버 실행 환경에 환경변수로 설정 → ③ `GET /api/sync/status`로 `configured: true` 확인 → ④ `POST /api/sync/run` dry-run 확인 → ⑤ 채널별 실연동 함수(`listBookings`/`updatePrice`/`closeChannel`)를 `lib/adapters.js`의 스텁 자리에 실제 API 호출로 교체. 세션/쿠키는 만료되면 재로그인해서 다시 넣어줘야 한다. 자세한 인터페이스는 `DESIGN.md` §5 참조.
 
 ## Mock vs 실연동
 
 | 항목 | 현재 상태 | 실연동 시 필요한 것 |
 |---|---|---|
-| 예약 | `data/state.json`에 영속 저장 (샘플 데이터) | 각 OTA 파트너센터 API 키/계정, 실 DB |
+| 예약 | `data/state.json`에 영속 저장 (샘플 데이터) + 캘린더 제목 가져오기 | 각 OTA 파트너센터 API 키/세션 쿠키, 실 DB |
 | 가격 변경 | 시뮬레이션만 (dry-run) | OTA 가격 변경 API + 사장 승인 절차 |
 | 채널 닫기/열기 | 시뮬레이션 결과 표시만 | OTA 판매 상태 API |
-| Google Calendar | .ics 파싱 + 확정 엔드포인트, API는 스텁 | Google Calendar API OAuth, 캘린더 ID |
+| Google Calendar | 제목 파서 + 가져오기 + 호실 배정 훅, API 제목 업데이트는 스텁 | Google Calendar API OAuth + 캘린더 ID + 리프레시 토큰 |
+| 아고다 | Gmail 메일/포털 스펙 정리, 파싱 스텁 | Gmail OAuth 토큰 또는 포털 세션 쿠키 |
 | 경쟁가 | 샘플 5곳, 수기 입력 (state.json 저장) | 경쟁가 수집 소스(수기/크롤링/제휴) + 업데이트 주기 |
 
 ## 검증 (테스트)
 
 ```bash
-npm test            # node --test test/ — API·중복예약(409)·시뮬레이션·영속화·동기화 상태
+npm test            # node --test test/api.test.js test/calendar.test.js — API·중복예약(409)·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정
 node --check server.js
 node --check public/app.js
 node server.js & curl http://localhost:3000/ | head
 curl http://localhost:3000/api/status
 curl -X POST http://localhost:3000/api/pricing/simulate -H 'Content-Type: application/json' -d '{"date":"2026-12-12","typeId":"MINI"}'
 curl http://localhost:3000/api/sync/status
+curl -X POST http://localhost:3000/api/import/calendar -H 'Content-Type: application/json' -d '{"events":[{"id":"e1","title":"306디럭스-황선민(때)도","start":"2026-12-26","end":"2026-12-27"}]}'
 ```
 
 ## 파일
 
-- `DESIGN.md` — 설계안 (데이터 모델, API/어댑터, 동기화 설계, 중복예약 방지)
+- `DESIGN.md` — 설계안 (데이터 모델, API/어댑터, 동기화 설계, 중복예약 방지, 채널별 필요 값 스펙)
 - `server.js` — Node 서버 + API + 가격 규칙 엔진
-- `lib/store.js` — `data/state.json` 영속 저장/로드
+- `lib/store.js` — `data/state.json` 영속 저장/로드 (구버전 state 마이그레이션 포함)
 - `lib/ics.js` — .ics 파싱
-- `lib/adapters.js` — Google Calendar + OTA 5사 어댑터 인터페이스/스텁
-- `test/api.test.js` — API 테스트 (Node 내장 `node:test`만 사용)
+- `lib/calendar.js` — 구글 캘린더 실무 제목 파서/생성
+- `lib/adapters.js` — Google Calendar + OTA 5사 어댑터 인터페이스/스텁 + 채널별 필요 값 스펙
+- `test/api.test.js`, `test/calendar.test.js` — API 테스트 (Node 내장 `node:test`만 사용)
 - `data/state.json` — 실행 시 자동 생성되는 영속 상태 (Git 제외 권장)
 - `public/index.html`, `public/app.js`, `public/style.css` — 프론트엔드

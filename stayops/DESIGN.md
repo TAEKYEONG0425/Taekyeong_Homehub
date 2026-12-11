@@ -20,13 +20,15 @@ stayops/
   lib/
     store.js           data/state.json 영속 저장/로드 (원자적 저장)
     ics.js             .ics 파싱
+    calendar.js        구글 캘린더 제목 파서/생성 ([호실][타입/대실]-[이름]([채널])([도/차]) [시간])
     adapters.js        Google Calendar + OTA 5사 어댑터 인터페이스/스텁
   data/
     state.json         실행 시 자동 생성 (예약·규칙·경쟁 모텔 영속 상태)
   test/
     api.test.js        API 테스트 (Node 내장 node:test)
+    calendar.test.js   캘린더 제목 파서/가져오기/호실 배정 테스트
   public/
-    index.html         달력 / 가격 엔진 / 경쟁가 대시보드 3개 탭
+    index.html         3단 메뉴(예약관리/객실관리/설정) + 달력 / 가격 엔진 / 경쟁가 대시보드
     app.js             프론트엔드 (달력 렌더, 규칙 UI, 시뮬레이션, 경쟁가 표)
     style.css          스타일 (채널 색상 포함)
 ```
@@ -43,6 +45,8 @@ stayops/
 - 객실 타입: `{ id, name, basePrice, capacity, count }`
 - **해밀스테이 확정: 총 16실 — 디럭스 14실(3층 301·302·303·305·306·307·308, 5층 501·502·503·505·506·507·508, 기본가 85,000원 임시값), 미니룸 2실(3층 309·5층 509, 기본가 45,000원 임시값). 4호(304·504)는 없는 호실.**
   객실 수/타입/기본가는 `server.js`의 `CONFIG`에서 바꾼다.
+- **대실은 객실 타입이 아니라 예약 종류**다 (`bookings.kind = 'dayuse'`).
+  캘린더 제목의 `대실`은 그 예약이 당일 시간대 이용이라는 뜻이다.
 
 ### 3.2 bookings (예약)
 
@@ -53,13 +57,24 @@ stayops/
   "guestName": "홍*동",          // 샘플은 마스킹
   "checkIn": "2026-12-11", "checkOut": "2026-12-13",
   "nights": 2, "pricePerNight": 85000, "totalPrice": 170000,
-  "status": "confirmed",         // confirmed | cancelled | noshow | checkedin
-  "source": "mock"               // mock | ics | google | ota
+  "status": "confirmed",         // confirmed | cancelled | noshow | checkedin | checkedout
+  "source": "mock",              // mock | ics | google | ota | calendar
+  "kind": "stay",                // stay(숙박) | dayuse(대실)
+  "assignment": "assigned",      // assigned | unassigned (미배정: roomId null)
+  "transport": "walk",           // walk(도보) | car(차량) | null
+  "timeRange": null,             // 대실 시간대 { startHour, endHour } (예: 15-20)
+  "calendarEventId": null,       // 구글 캘린더 이벤트 ID (가져온 예약)
+  "calendarTitle": null          // 원본 캘린더 제목
 }
 ```
 
 - 날짜는 `checkIn <= 날짜 < checkOut` 구간으로 점유를 계산한다.
+  대실(`dayuse`)은 당일만 점유한다 (`checkIn == checkOut`).
 - 취소된 예약은 점유에서 제외한다.
+- `overbooked`: 저장된 필드가 아니라 **계산 필드**다. 같은 날짜·같은 호실에
+  숙박(`kind != 'dayuse'`)이 2건 이상 겹치면 해당 예약들에 `overbooked: true`가
+  붙는다 (`GET /api/bookings`, `GET /api/status`의 `overbookedCount`).
+  대실과 숙박의 겹침은 오버부킹으로 세지 않는다.
 
 ### 3.3 channels (채널)
 
@@ -108,7 +123,17 @@ stayops/
 
 ## 4. 화면 설계
 
-단일 페이지, 탭 3개. 상단에 “샘플 데이터” 배지를 항상 표시한다.
+링콩앱처럼 **3단 메뉴: 예약관리 / 객실관리 / 설정**. 상단에 “샘플 데이터” 배지를 항상 표시한다.
+프론트 다듬기는 콩 담당이고, 백엔드는 API/데이터 구조 + 탭 전환 뼈대만 준비했다.
+
+### 4.0 3단 메뉴
+
+- **예약관리**: 기존 3개 탭(통합 달력 / 가격 엔진 / 경쟁가 대시보드).
+- **객실관리**: `GET /api/rooms-control`로 오늘 객실 상태(빈 방/입실 중/입실 완료/청소 중)를 보고,
+  `POST /api/rooms-control`로 입실/퇴실/청소를 기록한다. 입실하면 오늘 예약이 `checkedin`,
+  퇴실하면 `checkedout`으로 바뀐다. 기록은 `state.json`의 `roomControlLog`에 남는다.
+- **설정**: `GET/PATCH /api/settings`로 외부 URL(객실 화면 등)과 경쟁 모텔 반경을 바꾼다.
+  설정은 `state.json`의 `settings`에 저장된다.
 
 ### 4.1 탭 1 — 통합 달력
 
@@ -139,11 +164,12 @@ stayops/
 
 | 메소드 | 경로 | 설명 |
 |---|---|---|
-| GET | /api/status | 모텔 설정, 오늘 요약(잔여실/점유율) |
-| GET | /api/rooms | 객실 + 타입 목록 |
-| GET | /api/bookings?from=&to= | 예약 목록 (기간 필터) |
-| POST | /api/bookings | 예약 추가 (중복 예약 검사) |
+| GET | /api/status | 모텔 설정, 오늘 요약(잔여실/점유율/오버부킹 수/미배정 수) |
+| GET | /api/rooms | 객실 + 타입 목록 (301~309, 501~509, 18실) |
+| GET | /api/bookings?from=&to= | 예약 목록 (기간 필터, `overbooked` 계산 필드 포함) |
+| POST | /api/bookings | 예약 추가 (숙박 중복은 409, 대실은 당일만 점유) |
 | PATCH | /api/bookings/:id | 예약 수정/취소 |
+| POST | /api/bookings/:id/assign-room | 미배정 예약에 호실 지정 + 캘린더 제목 업데이트 훅 |
 | GET | /api/channels | 채널 목록 + 색상 |
 | GET | /api/pricing/rules | 가격 규칙 목록 |
 | POST | /api/pricing/rules | 규칙 추가/수정 |
@@ -153,16 +179,24 @@ stayops/
 | GET | /api/calendar/sample.ics | 샘플 .ics 다운로드 (Google Calendar 가져오기 연습용) |
 | POST | /api/calendar/ics | .ics 텍스트 업로드 → 파싱 (dry-run, 확정 안 함) |
 | POST | /api/calendar/ics/confirm | 파싱한 이벤트를 예약으로 확정 (빈 방 자동 배정, 중복은 conflicts) |
+| POST | /api/import/calendar | 캘린더 이벤트 배열(JSON) 가져오기 — 실무 제목 파서 적용, 호실 필터링·미배정 저장·오버부킹 표시 |
+| GET | /api/settings | 설정 조회 (외부 URL, 경쟁 반경) |
+| PATCH | /api/settings | 설정 변경 (state.json에 저장) |
+| GET | /api/rooms-control | 오늘 객실 상태 (빈 방/입실 중/입실 완료/청소 중) |
+| POST | /api/rooms-control | 입실/퇴실/청소 기록 (예약 상태 전이 포함) |
 | GET | /api/sync/status | 채널별 어댑터 설정 상태 (configured / 필요한 환경변수) |
+| GET | /api/sync/spec | 채널별 실연동 필요 값 스펙 (환경변수명만, 값 없음) |
 | POST | /api/sync/run | 전체 채널 동기화 dry-run (가격 변경·채널 닫기 절대 안 함) |
 
 ### 3.6 state.json (영속 상태)
 
-`data/state.json` — `{ version, updatedAt, nextBooking, bookings, pricingRules, competitors }`.
+`data/state.json` — `{ version, updatedAt, nextBooking, bookings, pricingRules, competitors, settings, roomControlLog }`.
 서버 시작 시 읽고, 없으면 샘플로 초기 생성. 모든 변경(예약 추가/취소, 규칙 변경,
-경쟁 모텔 변경, .ics 확정)은 즉시 원자적 저장(임시 파일 → rename)한다.
+경쟁 모텔 변경, .ics 확정, 캘린더 가져오기, 호실 배정, 설정 변경, 객실관리 기록)은 즉시 원자적 저장(임시 파일 → rename)한다.
 객실 설정(CONFIG)은 코드에 두고 state.json에는 넣지 않는다. 손상된 파일은
 `state.json.corrupt-<시간>`으로 백업하고 샘플로 다시 만든다.
+구버전 state(v1, 구 호실 R201/R101 등)를 읽으면 `lib/store.js`가 새 호실로 재배정하고
+`settings`/`roomControlLog`와 예약 신규 필드를 채운다.
 
 ### 5.1 OTA 어댑터 (실연동용 인터페이스, `lib/adapters.js`)
 
@@ -188,28 +222,76 @@ class ChannelAdapter {
 
 ### 5.2 Google Calendar 동기화 설계
 
-1. **가져오기(.ics)**: Google Calendar → 설정 → 캘린더 내보내기(.ics) → 이 앱에서
+**실무 제목 포맷** (태경이 쓰는 그대로, `lib/calendar.js`):
+`[호실][타입/대실]-[이름]([채널])([도/차]) [시간]`
+- 예: `306디럭스-황선민(때)도`, `307대실-전혜수(야)도 15-20`, `509미니-양승재(때)차`,
+  `508대실-박민국(꿀)차 15-20`, `301미니-daeseop kim(아)도`
+- 미배정: `미니-윤승주(때)차`, `디럭스-정효진(때)도`
+- 채널 코드: `(때)`여기어때, `(야)`놀/야놀자, `(아)`아고다, `(꿀)`꿀스테이, `(네)`네이버.
+  이동: `(도)`도보, `(차)`차량. 시간 `15-20`은 대실 시간대.
+- 숙박은 체크인 당일~체크아웃일, 대실은 당일 시간대.
+
+1. **가져오기**: `POST /api/import/calendar`에 이벤트 배열
+   `[{ id, title, start, end }]`을 보내면 제목을 파싱해 예약으로 저장한다.
+   `301~309 / 501~509`로 시작하는 이벤트만 객실 예약으로 가져오고,
+   그 외(노르·해밀·개인 일정 등)는 `excluded`로 돌려준다.
+   미배정 제목은 `roomId: null, assignment: 'unassigned'`로 저장하고,
+   `POST /api/bookings/:id/assign-room { roomId }`로 호실을 지정하면
+   예약이 바뀌고 캘린더 제목 앞에 호실이 붙는다
+   (예: `미니-윤승주(때)차` → `301미니-윤승주(때)차`).
+   제목 업데이트는 `GoogleCalendarAdapter.updateEventTitle()` 진입점
+   (Calendar API `events.update` 스텁) — 실제 API 토큰이 없으면
+   `not-configured`로 보고하고, `.ics URL`만으로는 제목 업데이트가 안 된다.
+   같은 이벤트를 두 번 가져오면 `duplicateCount`로 건너뛴다.
+2. **.ics 가져오기**: Google Calendar → 설정 → 캘린더 내보내기(.ics) → 이 앱에서
    `.ics` 파일 업로드 → `DTSTART/DTEND/SUMMARY` 파싱 → 예약 후보로 표시 →
    사장이 확인 후 확정. 프로토타입은 샘플 .ics와 파싱 스텁만 제공한다.
-2. **API 동기화(실연동)**: Google Calendar API OAuth 2.0(캘린더 읽기/쓰기 스코프) →
+3. **API 동기화(실연동)**: Google Calendar API OAuth 2.0(캘린더 읽기/쓰기 스코프) →
    `events.list`로 예약 이벤트를 주기적으로 가져오고, 이 앱 예약 변경 시
    `events.insert/update/delete`로 반영. 양방향 동기화는 중복 방지를 위해
-   이벤트 ID ↔ 예약 ID 매핑 테이블이 필요하다. `lib/adapters.js`의
+   이벤트 ID ↔ 예약 ID 매핑(`calendarEventId`)을 쓴다. `lib/adapters.js`의
    `GoogleCalendarAdapter`는 `.ics URL` 경로(`GOOGLE_CALENDAR_ICS_URL`, 읽기 전용 후보)와
    API OAuth 경로(`GOOGLE_CALENDAR_ID` + OAuth 클라이언트)를 구분하고, 설정 없으면
    `configured: false`를 보고한다. API 토큰 교환/호출 구현은 아직 스텁이다.
-3. **충돌 규칙**: 같은 객실·같은 날짜에 두 소스 예약이 있으면, 나중에 들어온 예약을
-   “충돌 검토” 상태로 두고 사장이 직접 정한다. 자동 덮어쓰지 않는다.
+4. **충돌 규칙**: 같은 객실·같은 날짜에 숙박이 두 건 이상 겹치면
+   `overbooked: true`로 표시하고 사장이 직접 정한다. 자동 덮어쓰지 않고,
+   가져오기에서 자동 거부하지도 않는다.
+
+### 5.3 채널별 실연동 필요 값 스펙
+
+`GET /api/sync/spec`으로도 같은 내용을 JSON으로 볼 수 있다. **값은 여기에 두지 않고
+환경변수명으로만 주입한다** (자격증명·쿠키·토큰을 코드/파일에 넣지 말 것).
+
+| 채널 | 방법 | 필요한 것 | 환경변수 |
+|---|---|---|---|
+| Google Calendar | .ics URL (읽기 전용) | 캘린더 비공개 .ics 주소 | `GOOGLE_CALENDAR_ICS_URL` |
+| Google Calendar | Calendar API (양방향) | OAuth 클라이언트 ID/시크릿, 캘린더 ID, 리프레시 토큰 (`calendar.events` 스코프) | `GOOGLE_CALENDAR_ID`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REFRESH_TOKEN` |
+| 아고다 | Gmail 예약 메일 + ICS | 아고다 예약 확인 메일 수신 Gmail 계정, Gmail API OAuth 리프레시 토큰 | `AGODA_GMAIL_OAUTH_CLIENT_ID`, `AGODA_GMAIL_OAUTH_CLIENT_SECRET`, `AGODA_GMAIL_REFRESH_TOKEN` |
+| 아고다 | 파트너 포털 스크래핑 훅 | 아고다 파트너(익스트라넷) 로그인 세션 쿠키 | `AGODA_PORTAL_SESSION_COOKIE` |
+| 아고다 | 파트너 API (있을 경우) | 파트너 ID / API 키 (발급 여부 미확인) | `AGODA_PARTNER_ID`, `AGODA_API_KEY` |
+| 네이버 | 파트너센터 세션/쿠키 동기화 | 파트너센터 로그인 세션 쿠키, 파트너 ID (공식 API가 있으면 키 경로로 교체) | `NAVER_PARTNER_ID`, `NAVER_PARTNER_SESSION_COOKIE`, `NAVER_API_KEY` |
+| 여기어때 | 파트너센터 세션/쿠키 동기화 | 파트너센터 로그인 세션 쿠키, 파트너 ID | `YEOGI_PARTNER_ID`, `YEOGI_PARTNER_SESSION_COOKIE`, `YEOGI_API_KEY` |
+| 놀 (NOL) | 파트너센터 세션/쿠키 동기화 | 파트너센터 로그인 세션 쿠키, 파트너 ID | `NOL_PARTNER_ID`, `NOL_PARTNER_SESSION_COOKIE`, `NOL_API_KEY` |
+| 꿀스테이 | 파트너센터 세션/쿠키 동기화 | 파트너센터 로그인 세션 쿠키, 파트너 ID | `KKULSTAY_PARTNER_ID`, `KKULSTAY_PARTNER_SESSION_COOKIE`, `KKULSTAY_API_KEY` |
+
+- 세션/쿠키는 만료되면 재로그인해서 다시 넣어줘야 한다. 쿠키를 파일에 저장하지 않고
+  실행 환경의 환경변수로만 주입한다.
+- 아고다 Gmail 메일의 발신·제목 규칙은 실메일을 보고 확정해야 한다 (아직 미확인).
 
 ## 6. 중복 예약(Overbooking) 방지 규칙
 
-1. 예약 추가/수정 시, 해당 객실(`roomId`)의 `checkIn <= d < checkOut` 구간에
-   `confirmed/checkedin` 상태 예약이 이미 있으면 저장 거부 (`409 conflict`).
+1. 수기 예약 추가 시, 해당 객실(`roomId`)의 `checkIn <= d < checkOut` 구간에
+   `confirmed/checkedin` 상태 **숙박** 예약이 이미 있으면 저장 거부 (`409 conflict`).
+   대실은 당일 시간대 이용이라 409로 막지 않는다.
 2. 객실 미지정(타입만 지정) 예약은 해당 타입의 빈 방을 자동으로 배정하고,
    빈 방이 없으면 저장 거부.
-3. 채널 자동 닫기: 잔여실이 규칙 임계값 이하가 되면, 해당 채널의 신규 예약을
+3. 캘린더 가져오기(`POST /api/import/calendar`)는 숙박이 겹쳐도 저장하고
+   `overbooked: true`로 표시한다 (자동 거부하지 않음). 같은 날짜·같은 호실에
+   숙박이 2건 이상이면 해당 예약들과 `GET /api/status`의 `overbookedCount`에
+   경고가 뜬다. 대실과 숙박의 겹침은 오버부킹으로 세지 않는다.
+4. 채널 자동 닫기: 잔여실이 규칙 임계값 이하가 되면, 해당 채널의 신규 예약을
    받지 않는 것으로 표시한다 (프로토타입은 시뮬레이션 결과로만 표시).
-4. Google Calendar/ICS 가져오기는 “후보” 상태로 먼저 넣고, 충돌이 있으면
+5. Google Calendar/ICS 가져오기는 “후보” 상태로 먼저 넣고, 충돌이 있으면
    확정 전에 사장에게 보여준다.
 
 ## 7. 가격 규칙 예시
@@ -223,17 +305,19 @@ class ChannelAdapter {
 
 ## 8. 실연동 전 체크리스트
 
-- [ ] 각 OTA 파트너센터 계정/ API 키 (사용자/금콩/태콩이 제공 — 절대 코드에 하드코딩 금지)
-- [ ] Google Calendar API OAuth 클라이언트 ID/시크릿 + 캘린더 ID
+- [ ] 각 OTA 파트너센터 계정/ API 키 또는 로그인 세션 쿠키 (사용자/금콩/태콩이 제공 — 절대 코드에 하드코딩 금지, DESIGN.md §5.3 표 참조)
+- [ ] Google Calendar API OAuth 클라이언트 ID/시크릿 + 캘린더 ID + 리프레시 토큰 (또는 .ics URL — 읽기 전용)
+- [ ] 아고다 Gmail 예약 메일 발신·제목 규칙 실메일로 확인
 - [x] 실제 객실 수/타입/기본가 확정 — 해밀스테이 디럭스 14 / 미니룸 2, 총 16실, 호실 번호는 실제(301~309·501~509, 4호 없음) (기본가는 임시값)
 - [ ] 가격 규칙 임계값/인상폭 사장 확정
+- [ ] 대실 요금 확정 (현재 대실은 `pricePerNight: null`, 총액 0원으로 저장됨)
 - [ ] 경쟁 모텔 목록/반경 확정 (현재 샘플 5곳, 반경 3km 기본값)
 - [ ] 예약 확정 전 사장 확인 워크플로우 (자동 확정 vs 수동 확인)
 
 ## 9. 가정 사항
 
 - 모텔 이름: 해밀스테이.
-- 객실: 16실, 2개 타입 (디럭스 14 / 미니룸 2). 호실 번호는 실제(3층 301~309, 5층 501~509, 4호 없음). 기본가는 임시값 (디럭스 85,000원 / 미니룸 45,000원, 사장 확정 전).
+- 객실: 16실, 2개 타입 (디럭스 14 / 미니룸 2). 호실 번호는 실제(3층 301~309, 5층 501~509, 4호 없음). 기본가는 임시값 (디럭스 85,000원 / 미니룸 45,000원, 사장 확정 전). 대실 요금은 미확정.
 - 날짜 기준: 프로토타입 샘플 예약은 2026-12-11 전후 2주.
 - 경쟁가: 샘플 5곳, 기본 반경 3km (사장/사용자가 반경·이름 아직 미제공).
 - 모든 가격·예약은 샘플이며, 실제 매출/예약과 무관하다.

@@ -48,6 +48,7 @@ test('status: 해밀스테이, 16실, 영속 저장 켜짐', async () => {
   assert.equal(body.roomsTotal, 16);
   assert.equal(body.persisted, true);
   assert.equal(body.stateFile, 'data/state.json');
+  assert.equal(body.overbookedCount, 0);
 });
 
 test('rooms: 디럭스 14실(301~303·305~308·501~503·505~508), 미니룸 2실(309·509)', async () => {
@@ -98,6 +99,7 @@ test('가격 시뮬레이션: 미니룸 잔여 1실이면 +15% + 주말 +10% (dr
   assert.equal(status, 200);
   assert.equal(body.dryRun, true);
   assert.equal(body.basePrice, 45000);
+  assert.equal(body.total, 2);
   assert.equal(body.price, 56925); // 45000 * 1.15 * 1.10
   assert.equal(body.remaining, 1);
   const agoda = body.channels.find(c => c.id === 'agoda');

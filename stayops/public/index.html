@@ -12,13 +12,20 @@
   <p id="motelName">모텔 이름 불러오는 중…</p>
   <p><span id="remainBadge" class="remain-badge">잔여 확인 중…</span></p>
   <p class="note">이 화면의 예약·가격·경쟁가 숫자는 모두 샘플/데모 데이터입니다. 실제 예약이 아닙니다.</p>
-  <nav>
+  <!-- 3단 메뉴 (링콩앱식): 예약관리 / 객실관리 / 설정. 프론트 다듬기는 콩 담당, 여기는 탭 전환 뼈대만. -->
+  <nav id="mainNav">
+    <button class="maintab active" data-main="bookings">예약관리</button>
+    <button class="maintab" data-main="rooms">객실관리</button>
+    <button class="maintab" data-main="settings">설정</button>
+  </nav>
+  <nav id="subNav">
     <button class="tab active" data-tab="calendar">통합 달력</button>
     <button class="tab" data-tab="pricing">가격 엔진</button>
     <button class="tab" data-tab="competitors">경쟁가 대시보드</button>
   </nav>
 </header>
 <main>
+  <div id="main-bookings" class="mainpage active">
   <section id="tab-calendar" class="tabpage active">
     <div class="controls">
       <label>보기 <select id="viewSel"><option value="day">일간</option><option value="week" selected>주간</option><option value="month">월간</option></select></label>
@@ -91,6 +98,26 @@
       <button type="submit">추가</button>
     </form>
   </section>
+  </div>
+  <div id="main-rooms" class="mainpage">
+    <section>
+      <h2>객실관리 (입실/퇴실/청소)</h2>
+      <p class="note">오늘 기준 객실 상태입니다. 입실/퇴실 버튼을 누르면 해당 객실의 예약 상태가 바뀝니다.</p>
+      <table id="roomControlTable"><thead><tr><th>객실</th><th>타입</th><th>상태</th><th>오늘 손님</th><th>관리</th></tr></thead><tbody></tbody></table>
+    </section>
+  </div>
+  <div id="main-settings" class="mainpage">
+    <section>
+      <h2>설정</h2>
+      <form id="settingsForm" class="form">
+        <label>객실 화면 외부 URL <input id="setRoomsScreen" placeholder="https://… (없으면 비워둠)"></label>
+        <label>대시보드 외부 URL <input id="setDashboard" placeholder="https://… (없으면 비워둠)"></label>
+        <label>경쟁 모텔 반경(km) <input type="number" id="setRadius" value="3" step="0.5"></label>
+        <button type="submit">설정 저장</button>
+        <span id="settingsMsg"></span>
+      </form>
+    </section>
+  </div>
 </main>
 <script src="app.js"></script>
 </body>
