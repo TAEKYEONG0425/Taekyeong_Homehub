@@ -731,6 +731,15 @@ async function pushCalendarWrites(writes) {
       w.attempts = Number(w.attempts || 0) + 1;
       w.lastAttemptAt = new Date().toISOString();
       w.transport = 'apps-script';
+      const newId = r.data && (r.data.eventId || (r.data.event && r.data.event.id));
+      // 새 일정을 만들었다는데 eventId를 안 돌려주면(옛 Apps Script) 만들어진 것을 장담할 수 없다
+      // → 성공으로 닫지 않고 pending으로 남겨 30분 백업이 마무리한다.
+      if (r.ok && w.kind === 'create' && !newId) {
+        w.lastError = 'no_event_id';
+        if (w.status !== 'cancelled') w.status = 'pending';
+        w.note = '새 일정 응답에 eventId가 없어 30분 백업이 마무리합니다.';
+        return { writeId: w.id, ok: false, status: r.status == null ? null : r.status, error: 'no_event_id' };
+      }
       if (r.ok) {
         w.status = 'done';
         w.completedAt = new Date().toISOString();

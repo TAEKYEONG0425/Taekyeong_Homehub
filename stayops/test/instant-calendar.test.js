@@ -40,6 +40,10 @@ async function startMock() {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         if (mockMode === 'fail') return res.end(JSON.stringify({ ok: false, error: 'event_not_found' }));
         if (body.secret !== SECRET) return res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+        if (mockMode === 'no_id' && body.action === 'create') {
+          // 옛 Apps Script처럼 {ok:true}만 돌려주고 eventId를 안 주는 경우
+          return res.end(JSON.stringify({ ok: true }));
+        }
         mockSeq += 1;
         // 실제 Apps Script처럼 만든/고친 일정의 eventId를 돌려준다.
         return res.end(JSON.stringify({
@@ -269,5 +273,20 @@ test('웹훅이 실패하면 pending으로 남겨 30분 백업에 맡긴다 (숨
   const w = await writeById(body.calendarUpdate.writeId);
   assert.equal(w.status, 'pending');
   assert.equal(w.lastError, 'event_not_found');
+  mockMode = 'ok';
+});
+
+// ---- 5) 옛 Apps Script(eventId를 안 돌려줌) — 성공으로 속지 않는다 ----
+test('create 응답에 eventId가 없으면 pending으로 남긴다 (옛 Apps Script)', async () => {
+  mockMode = 'no_id';
+  const b = await createBooking({
+    roomId: 'R508', typeId: 'DLX', channel: 'cash', guestName: '옛스크립트',
+    checkIn: '2027-08-22', checkOut: '2027-08-23',
+  });
+  assert.equal(b.calendarCreate.status, 'pending', JSON.stringify(b.calendarCreate));
+  assert.equal(b.calendarEventId, null, 'eventId를 못 받았으니 비워 둔다');
+  const w = await writeById(b.calendarCreate.writeId);
+  assert.equal(w.status, 'pending');
+  assert.equal(w.lastError, 'no_event_id');
   mockMode = 'ok';
 });
