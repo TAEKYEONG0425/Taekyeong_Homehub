@@ -2,8 +2,8 @@
 //
 // 1) typeLabel(예약, 방): 호실 번호 바로 옆에 붙일 상품 타입 라벨
 //    - 디럭스 예약 → '디럭스'
-//    - 미니룸 예약 → '미니' (디럭스 방에 배정된 업그레이드면 '미니↑')
-//    - 2박 이상(연박) → '디럭스-연박(2박)' / '미니-연박(3박)' / '미니↑-연박(2박)'
+//    - 미니룸 예약 → '미니룸' (디럭스 방에 배정된 업그레이드면 '미니룸↑')
+//    - 2박 이상(연박) → '디럭스-연박(2박)' / '미니룸-연박(3박)' / '미니룸↑-연박(2박)'
 //    - 대실        → '대실' (시간은 손님 이름 옆 dayHoursText()로)
 //    - 타입 미확인(예전 예약) → 라벨 없음 (연박이면 '연박(2박)'만)
 // 2) dayHoursText(예약): 손님 이름 옆에 붙일 대실 시간 '15-20'
@@ -15,7 +15,50 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.StayOpsBoardMeta = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const TYPE_LABEL = { DLX: '디럭스', MINI: '미니' };
+  const TYPE_LABEL = { DLX: '디럭스', MINI: '미니룸' };
+
+  // ---- 1박 기본 요금 (태경님 확정 2026-12-11) -----------------------------
+  // 일~목(평일) 50,000원 / 금요일 65,000원 / 토요일 90,000원.
+  // 예약 추가 모달이 체크인 요일을 보고 1박 요금을 자동으로 채운다.
+  // (여러 박이면 박마다 요일 요금을 더해 합계·1박 평균을 낸다.)
+  const WEEKDAY_RATES = [50000, 50000, 50000, 50000, 50000, 65000, 90000]; // 일 월 화 수 목 금 토
+  const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+
+  function ymdOk(v) {
+    const s = String(v == null ? '' : v).slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+  }
+  function weekdayIndex(dateStr) {
+    const s = ymdOk(dateStr);
+    if (!s) return null;
+    return new Date(s + 'T00:00:00Z').getUTCDay();
+  }
+  // 그 날 1박 요금 (날짜가 없으면 평일 50,000)
+  function nightlyRate(dateStr) {
+    const w = weekdayIndex(dateStr);
+    return WEEKDAY_RATES[w == null ? 1 : w];
+  }
+  // 체크인~체크아웃 숙박 요금: { nights, total, perNight, breakdown:[{date, weekday, rate}] }
+  // 1박이면 perNight===total. 여러 박이면 total 은 요일별 합계, perNight 는 반올림 평균.
+  function stayQuote(checkIn, checkOut) {
+    const a = ymdOk(checkIn), b = ymdOk(checkOut);
+    if (!a) return { nights: 0, total: 0, perNight: 0, breakdown: [] };
+    let nights = 1;
+    if (b) {
+      const n = Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);
+      nights = Number.isFinite(n) && n > 0 ? n : 1;
+    }
+    const breakdown = [];
+    let total = 0;
+    for (let i = 0; i < nights; i++) {
+      const d = new Date(Date.parse(a + 'T00:00:00Z') + i * 86400000).toISOString().slice(0, 10);
+      const w = new Date(d + 'T00:00:00Z').getUTCDay();
+      const rate = WEEKDAY_RATES[w];
+      total += rate;
+      breakdown.push({ date: d, weekday: WEEKDAY_NAMES[w], rate });
+    }
+    return { nights, total, perNight: Math.round(total / nights), breakdown };
+  }
 
   function isDayuse(b) {
     return !!b && (b.kind === 'dayuse' || b.stayType === '대실');
@@ -218,6 +261,10 @@
     dayCounts: dayCounts,
     countText: countText,
     monthBarText: monthBarText,
+    WEEKDAY_RATES: WEEKDAY_RATES,
+    WEEKDAY_NAMES: WEEKDAY_NAMES,
+    nightlyRate: nightlyRate,
+    stayQuote: stayQuote,
     toKoreanName: toKoreanName,
     formatGuestNameKo: formatGuestNameKo,
     isDayuse: isDayuse,

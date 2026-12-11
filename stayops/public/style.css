@@ -226,14 +226,15 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .undo-btn b{display:inline-flex;align-items:center;justify-content:center;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:var(--gold);color:#231a04;font-size:9px;font-weight:900}
 .cal-pending{font-size:9.5px;font-weight:800;color:#a5550d;background:var(--orange-bg);border:1px solid var(--orange-line);border-radius:999px;padding:1px 7px;white-space:nowrap}
 
-/* 주간 달력 월 표시 긴 바 — 밝은 샌드/베이지 */
+/* 주간 달력 월 표시 긴 바 — 전에 보기 좋았던 선명한 블루(태경님 2026-12-11:
+   "달력 색깔 왜 이래 전에 푸른색이 보기 좋았는데 갑자기 창이 어두워지노") */
 .cal-monthbar{
   display:flex;align-items:center;gap:8px;margin:-1px 0 7px;padding:6px 11px;border-radius:11px;
-  background:linear-gradient(95deg,#F7EEDA,#EFE5D2 62%,#E9DCC3);color:#4A3E2A;
+  background:linear-gradient(95deg,#1D4ED8,#2563EB 58%,#1E3A8A);color:#fff;
   font-size:15px;font-weight:900;letter-spacing:-.01em;line-height:1.25;
-  box-shadow:0 4px 12px -10px rgba(120,95,50,.55), inset 0 1px 0 rgba(255,255,255,.75);
+  box-shadow:0 6px 16px -10px rgba(29,78,216,.8), inset 0 1px 0 rgba(255,255,255,.24);
 }
-.cal-monthbar::before{content:'';width:4px;height:17px;border-radius:2px;background:var(--gold);flex:none}
+.cal-monthbar::before{content:'';width:4px;height:17px;border-radius:2px;background:#BFDBFE;flex:none}
 .cal-monthbar b{font-weight:900}
 .cal-monthbar.multi{font-size:13px}
 
@@ -284,6 +285,8 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .rc-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
 .rc-ch.ch-naver{background:#03C75A}
 .rc-ch.ch-direct{background:#607D8B}
+.rc-ch.ch-cash{background:#0E9F6E}
+.rc-ch.ch-card{background:#2563EB}
 .rc-ch.ch-google{background:#4285F4}
 /* 상품 타입 라벨 — 디럭스(파랑) / 미니(초록) / 미니↑(디럭스 방 업그레이드, 금색) / 대실(보라)
    클래스는 t- 접두사 — 전역 .mini(작은 버튼)와 겹치면 글자·여백이 커진다. */
@@ -323,6 +326,11 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .room-card.draggable-card{cursor:grab;touch-action:pan-y} /* 1초 꾹 누르기 전엔 페이지 스크롤에 양보 */
 .room-card.draggable-card:active{cursor:grabbing}
 .room-card.dragging{opacity:.45}
+/* 터치 기기에서는 보라우저 기본 드래그를 쓰지 않는다 — 1초 꾹 누르기 드래그는 app.js가 전담.
+   (안드로이드가 400~500ms 만에 dragstart를 먼저 쏘아 카드를 반투명으로 굳히던 문제) */
+@media (hover:none),(pointer:coarse){
+  .un-card,#roomBoard .room-card{-webkit-user-drag:none}
+}
 .room-card.just-moved{box-shadow:0 0 0 2px rgba(47,111,219,.45)}
 body.dragging-active{user-select:none}
 .drag-ghost{position:fixed;z-index:9999;pointer-events:none;opacity:.95;box-shadow:0 12px 28px rgba(16,24,40,.28);transform:translate(-50%,-50%);border-radius:12px;margin:0}
@@ -392,6 +400,12 @@ body.dragging-active{user-select:none}
 
 /* ---------- 미배정 예약 (카드판 안) ---------- */
 .un-block{margin-top:9px;border-top:1px dashed var(--line);padding-top:8px;min-width:0;max-width:100%}
+/* 미배정 0건이면 한 줄로 슬림하게 — 바로 아래 메모 카드가 스크롤 없이 보이게(태경님 2026-12-11) */
+.un-block.is-empty{margin-top:6px;padding-top:5px}
+.un-block.is-empty .un-head{margin-bottom:2px}
+.un-block.is-empty .un-head .hint{display:none}
+.unassigned-list.empty{display:block}
+.empty-note.one-line{font-size:11.5px;font-weight:700;color:var(--muted);padding:1px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
 .un-head{display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin-bottom:7px;font-size:12px}
 .un-head b,.un-head .un-day{white-space:nowrap}
 .un-head .hint{flex:1 1 100%;text-align:right;margin-top:1px}
@@ -424,6 +438,8 @@ body.dragging-active{user-select:none}
 .un-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
 .un-ch.ch-naver{background:#03C75A}
 .un-ch.ch-direct{background:#607D8B}
+.un-ch.ch-cash{background:#0E9F6E}
+.un-ch.ch-card{background:#2563EB}
 .un-ch.ch-google{background:#4285F4}
 .un-meta{font-size:10px;color:var(--ink-2);font-weight:700;line-height:1.35;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -562,6 +578,7 @@ h4{font-size:12px;font-weight:800}
 .modal-box{background:var(--surface);border-radius:20px;padding:18px;max-width:460px;width:100%;box-shadow:0 24px 60px -20px rgba(0,0,0,.5);max-height:88vh;overflow:auto}
 .modal-box h3{margin:0 0 8px;font-size:16px}
 .modal-box p{font-size:12.5px;color:var(--ink-2);line-height:1.55}
+.price-hint{font-size:11px;font-weight:700;color:#7A5B12;background:#FFF8E6;border:1px solid #F0DFB0;border-radius:9px;padding:5px 8px;line-height:1.35}
 .modal-box .form{flex-direction:column;align-items:stretch;margin-top:12px}
 .modal-box .form label{width:100%;display:flex;flex-direction:column;gap:4px}
 .modal-box .form input,.modal-box .form select{width:100%}

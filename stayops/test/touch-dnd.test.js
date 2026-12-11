@@ -48,3 +48,23 @@ test('10px 이상 움직였거나 손을 뗐으면 강조도 하지 않는다', 
   assert.equal(D.shouldArm({ heldMs: 300, movedPx: 0, released: true }), false);
   assert.equal(D.shouldArm({ heldMs: 150, movedPx: 0 }), false);
 });
+
+// 태경님 보고(2026-12-11): "1초 안에 누르다가 반투명 된 애들은 왜 원래대로 안 올라와?"
+// 안드로이드 크롬이 1초 전에 네이티브 dragstart를 쏘면서 .dragging(반투명)을 붙이고,
+// 손을 떼도 dragend가 오지 않아 반투명이 남는다. 터치 중에는 네이티브 드래그를 아예 썼으면 안 된다.
+test('터치·펜은 네이티브 HTML5 드래그를 쓰지 않는다(마우스만 쓴다)', () => {
+  assert.equal(D.isTouchLike('touch'), true);
+  assert.equal(D.isTouchLike('pen'), true);
+  assert.equal(D.isTouchLike('mouse'), false);
+  assert.equal(D.isTouchLike(''), false);
+  // 손가락이 카드에 닿아 있는 동안
+  assert.equal(D.shouldUseNativeDrag({ touchActive: true, pointerType: 'mouse' }), false);
+  assert.equal(D.shouldUseNativeDrag({ touchActive: true }), false);
+  // 터치로 발생한 dragstart (크롬 sourceCapabilities.firesTouchEvents)
+  assert.equal(D.shouldUseNativeDrag({ firesTouchEvents: true }), false);
+  assert.equal(D.shouldUseNativeDrag({ pointerType: 'touch' }), false);
+  assert.equal(D.shouldUseNativeDrag({ pointerType: 'pen' }), false);
+  // 순수 마우스만 허용
+  assert.equal(D.shouldUseNativeDrag({ pointerType: 'mouse' }), true);
+  assert.equal(D.shouldUseNativeDrag({}), true);
+});

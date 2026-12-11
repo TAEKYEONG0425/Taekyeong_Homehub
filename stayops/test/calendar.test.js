@@ -68,7 +68,7 @@ test('파서: 실 캘린더 변형 (분 단위 시간, 현장(현), 채널 없�
   assert.equal(a.channel, 'kkulstay');
   assert.deepEqual(a.timeRange, { startHour: 18, endHour: 23, startMin: 30, endMin: 30 });
   const b = parseCalendarTitle('508디럭스-박미래(현)도');
-  assert.equal(b.channel, 'manual');
+  assert.equal(b.channel, 'cash'); // (현)=현장결제 → 현금 (2026-12-11 현금/카드 분리)
   assert.equal(b.transport, 'walk');
   const c = parseCalendarTitle('303디럭스-카드5만');
   assert.equal(c.roomNumber, '303');

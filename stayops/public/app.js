@@ -23,20 +23,20 @@ async function api(path, opts) { const r = await fetch(path, opts); const t = aw
 function chColor(id) { const c = channels.find(x => x.id === id); return c ? c.color : '#999'; }
 function chName(id) { const c = channels.find(x => x.id === id); return c ? c.name : id; }
 // 채널 한 글자 배지 (주간 달력 칩: 야·때·아·꿀·네)
-const CH_SHORT = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', google: '구', manual: '직' };
+const CH_SHORT = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', google: '구', manual: '직', cash: '현', card: '카' };
 function chShort(id) { return CH_SHORT[id] || chName(id); }
 // 호실 카드용 채널 풀네임 배지 — 태경님 요청: 1글자 대신 '야놀자·여기어때…'와 실제 로고 색
 //   야놀자 #FF3478 · 여기어때 #FF3B5C · 아고다 #6C2FF2 · 꿀스테이 #FFB300 · 네이버 #03C75A · 직접 #607D8B
-const CH_FULL = { nol: '야놀자', yeogi: '여기어때', agoda: '아고다', kkulstay: '꿀스테이', naver: '네이버', manual: '직접', google: '구글' };
-const CH_CLASS = { nol: 'ch-nol', yeogi: 'ch-yeogi', agoda: 'ch-agoda', kkulstay: 'ch-kkulstay', naver: 'ch-naver', manual: 'ch-direct', google: 'ch-google' };
-const CH_BRAND = { nol: '#FF3478', yeogi: '#FF3B5C', agoda: '#6C2FF2', kkulstay: '#FFB300', naver: '#03C75A', manual: '#607D8B', google: '#4285F4' };
+const CH_FULL = { nol: '야놀자', yeogi: '여기어때', agoda: '아고다', kkulstay: '꿀스테이', naver: '네이버', manual: '직접', google: '구글', cash: '현금', card: '카드' };
+const CH_CLASS = { nol: 'ch-nol', yeogi: 'ch-yeogi', agoda: 'ch-agoda', kkulstay: 'ch-kkulstay', naver: 'ch-naver', manual: 'ch-direct', google: 'ch-google', cash: 'ch-cash', card: 'ch-card' };
+const CH_BRAND = { nol: '#FF3478', yeogi: '#FF3B5C', agoda: '#6C2FF2', kkulstay: '#FFB300', naver: '#03C75A', manual: '#607D8B', google: '#4285F4', cash: '#0E9F6E', card: '#2563EB' };
 function chFull(id) { return CH_FULL[id] || chName(id); }
 function chBrand(id) { return CH_BRAND[id] || chColor(id); }
 function chBadgeClass(id) { return CH_CLASS[id] || 'ch-direct'; }
 // 캘린더 제목에서 딸려온 채널·차량·메모(\"차유미(때)차 3257. 미리주\")를 카드용 이름으로 정리
 function guestShort(name) {
   if (!name) return '—';
-  const s = String(name).replace(/\s*\((때|야|아|꿀|네)\)[\s\S]*$/, '').trim();
+  const s = String(name).replace(/\s*\((때|야|아|꿀|네|현|카)\)[\s\S]*$/, '').trim();
   return s || String(name);
 }
 // 카드·목록에 보이는 이름: 영문 예약자면 옆에 괄호로 한글을 붙인다 — 'daeseop kim(김대섭)'
@@ -61,6 +61,7 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelector('.toolbar')?.classList.toggle('not-calendar', b.dataset.tab !== 'calendar');
   if ($('#viewSelect')) $('#viewSelect').value = b.dataset.tab;
   if (b.dataset.tab === 'competitors') renderComps(); // 숨김 상태에선 위치 계산이 0이 되므로 탭이 보인 뒤 다시 그린다
+  if (b.dataset.tab === 'settings') loadSettings();      // 웹 설정(채널·요금)도 서브 탭 안에서
 });
 // 모바일: 헤더의 서브탭 대신 툴바의 '보기' 선택으로 같은 전환
 $('#viewSelect').onchange = (e) => {
@@ -70,35 +71,10 @@ $('#viewSelect').onchange = (e) => {
   if (page) page.scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
 
-// 3단 메뉴: 예약관리 / 객실관리 / 설정
-document.querySelectorAll('.maintab').forEach(b => b.onclick = async () => {
-  document.querySelectorAll('.maintab').forEach(x => x.classList.remove('active'));
-  document.querySelectorAll('.mainpage').forEach(x => x.classList.remove('active'));
-  b.classList.add('active'); $('#main-' + b.dataset.main).classList.add('active');
-  $('#subNav').style.display = b.dataset.main === 'bookings' ? '' : 'none';
-  if (b.dataset.main === 'rooms') await loadRoomsTab();
-  if (b.dataset.main === 'settings') await loadSettings();
-});
-
+// 3단 메뉴(예약관리/객실관리/설정)는 헤밀 앱 하단 탭과 겹쳐서 웹에서는 없앴다.
+// 웹 상단 서브 탭 5개(통합 달력 · 가격 엔진 · 경쟁가 대시보드 · 예약 · 작업 · 설정)로만 쓴다.
 async function loadRoomsTab() {
-  let url = ROOMS_SCREEN_DEFAULT;
-  try {
-    const s = await api('/api/settings');
-    if (s.externalUrls?.roomsScreen) url = s.externalUrls.roomsScreen;
-  } catch (e) { /* 서버 설정 없으면 기본 주소 */ }
-  $('#roomsScreenUrl').textContent = url;
-  $('#roomsScreenLink').href = url;
-  await loadRoomsControl();
-}
-
-async function loadRoomsControl() {
-  const list = await api('/api/rooms-control');
-  const tb = document.querySelector('#roomControlTable tbody');
-  tb.innerHTML = list.map(r => `<tr><td>${r.number}호</td><td>${types.find(t => t.id === r.typeId)?.name || '미확인'}</td><td>${{ free: '빈 방', occupied: '입실 중', checkedin: '입실 완료', cleaning: '청소 중' }[r.status] || r.status}</td><td>${r.booking ? r.booking.guestName + (r.booking.kind === 'dayuse' ? ' (대실 ' + (r.booking.timeRange ? r.booking.timeRange.startHour + '-' + r.booking.timeRange.endHour + '시' : '') + ')' : '') : '—'}</td><td><button data-ctl="checkin" data-room="${r.id}">입실</button> <button data-ctl="checkout" data-room="${r.id}">퇴실</button> <button data-ctl="clean" data-room="${r.id}">청소</button></td></tr>`).join('');
-  tb.querySelectorAll('[data-ctl]').forEach(btn => btn.onclick = async () => {
-    await api('/api/rooms-control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomId: btn.dataset.room, action: btn.dataset.ctl }) });
-    await loadRoomsControl();
-  });
+  // (옛 웹 객실관리 탭은 헤밀 앱 하단 '객실관리'와 중복이라 화면에서 뺐다. 링크만 설정에 남긴다.)
 }
 
 async function loadSettings() {
@@ -258,10 +234,6 @@ $('#settingsForm').onsubmit = async e => {
   }
   await api('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ externalUrls: { roomsScreen: $('#setRoomsScreen').value, dashboard: $('#setDashboard').value }, competitorRadiusKm: Number($('#setRadius').value) || 3, autoCloseChannels: $('#setAutoClose') ? $('#setAutoClose').checked : false, channelAccounts: accounts }) });
   $('#settingsMsg').textContent = '저장됨';
-  // 객실관리 탭 임베드 주소도 바로 바꾼다
-  const url = $('#setRoomsScreen').value || ROOMS_SCREEN_DEFAULT;
-  $('#roomsScreenUrl').textContent = url;
-  $('#roomsScreenLink').href = url;
 };
 
 let memos = []; // 공용 메모 (예약 목록 위)
@@ -310,10 +282,19 @@ async function loadAll() {
   await loadChannelJobs();
   try { memos = ((await api('/api/memos')).memos) || []; } catch (_) { memos = []; }
   renderMemos();
-  $('#legend').innerHTML = channels.map(c => `<span class="lg"><i style="background:${c.color}"></i>${c.name.replace(' (NOL)', '')}</span>`).join('');
+  // 채널 목록: 현금·카드 분리(태경님 2026-12-11). 옛 '직접/전화'(manual) 예약이 남아 있으면
+  // 필터·범례에만 같이 보여 주고, 새 예약 선택지에서는 뺀다(데이터 호환).
+  const legacyManualUsed = bookings.some(b => b.channel === 'manual');
+  const visibleChannels = channels.filter(c => c.id !== 'manual' || legacyManualUsed);
+  const pickChannels = channels.filter(c => c.id !== 'manual');
+  $('#legend').innerHTML = visibleChannels.map(c => `<span class="lg"><i style="background:${c.color}"></i>${c.name.replace(' (NOL)', '')}</span>`).join('');
   const tf = $('#typeFilter'); tf.innerHTML = '<option value="">전체</option>' + types.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
-  const cf = $('#channelFilter'); cf.innerHTML = '<option value="">전체</option>' + channels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
-  $('#fChannel').innerHTML = channels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+  const prevCf = $('#channelFilter').value;
+  const cf = $('#channelFilter'); cf.innerHTML = '<option value="">전체</option>' + visibleChannels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+  if (prevCf && visibleChannels.some(c => c.id === prevCf)) cf.value = prevCf;
+  const prevFc = $('#fChannel').value;
+  $('#fChannel').innerHTML = pickChannels.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+  if (prevFc && pickChannels.some(c => c.id === prevFc)) $('#fChannel').value = prevFc;
   $('#simType').innerHTML = types.map(t => `<option value="${t.id}">${t.name} (${fmt(t.basePrice)})</option>`).join('');
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderBookings(); renderRules(); renderComps();
   $('#bookingCount').textContent = '확정 ' + bookings.length + '건';
@@ -398,11 +379,11 @@ $('#calendar').addEventListener('click', () => { if (!weekExpanded) setWeekExpan
 // 캘린더 제목 포맷: [호실][타입/대실]-[이름]([채널])([도/차]) [시간]
 // 예: "306디럭스-황선민(때)도" (배정됨) / "미니-윤승주(때)차" (미배정)
 // 채널 코드: (때)=여기어때 (야)=놀/야놀자 (아)=아고다 (꿀)=꿀스테이 (네)=네이버
-const CH_CODE = { '때': 'yeogi', '야': 'nol', '아': 'agoda', '꿀': 'kkulstay', '네': 'naver' };
-const TYPE_CODE = { '디럭스': 'DLX', '미니': 'MINI', '대실': null };
+const CH_CODE = { '때': 'yeogi', '야': 'nol', '아': 'agoda', '꿀': 'kkulstay', '네': 'naver', '현': 'cash', '카': 'card' };
+const TYPE_CODE = { '디럭스': 'DLX', '미니룸': 'MINI', '미니': 'MINI', '대실': null };
 function normalizeUnassigned(b) {
   const title = b.title || b.summary || b.guestName || '미배정 예약';
-  const m = title.match(/^(디럭스|미니|대실)-(.+?)\((때|야|아|꿀|네)\)(도|차)?(?:\s+(\d{1,2})-(\d{1,2}))?/);
+  const m = title.match(/^(디럭스|미니룸|미니|대실)-(.+?)\((때|야|아|꿀|네|현|카)\)(도|차)?(?:\s+(\d{1,2})-(\d{1,2}))?/);
   let typeId = b.typeId || null, channel = b.channel || 'manual', guestName = b.guestName || '';
   let stayType = '숙박', timeRange = b.timeRange || null, transport = null;
   if (m) {
@@ -467,14 +448,24 @@ function renderUnassigned() {
   const n = list.length, other = unassigned.length - n;
   const dayLabel = $('#unassignedDay');
   if (dayLabel) dayLabel.textContent = `${Number(day.slice(5, 7))}/${Number(day.slice(8))} (${weekdayOf(day)}) 기준`;
-  $('#unassignedCount').innerHTML = n + '건' + (other > 0 ? `<span class="un-other">다른 날 ${other}건</span>` : '');
+  const block = $('#unassignedCard');
+  const empty = n === 0;
+  // 미배정 0건이면 섹션을 슬림하게(태경님: "한 줄로, 칸을 작게 — 메모까지 너무 내려야 된다")
+  if (block) block.classList.toggle('is-empty', empty);
+  const bh = $('#boardHint');
+  if (bh) bh.hidden = empty;
+  $('#unassignedCount').innerHTML = empty
+    ? '0건'
+    : n + '건' + (other > 0 ? `<span class="un-other">다른 날 ${other}건</span>` : '');
   const wrap = $('#unassignedList');
-  if (!n) {
-    wrap.innerHTML = unassigned.length
-      ? `<div class="empty-note">${Number(day.slice(5, 7))}/${Number(day.slice(8))}에 걸린 미배정 예약이 없습니다. 다른 날짜 ${other}건은 그 날짜를 눌렀을 때 보입니다.</div>`
-      : '<div class="empty-note">미배정 예약이 없습니다.</div>';
+  if (empty) {
+    wrap.classList.add('empty');
+    wrap.innerHTML = other > 0
+      ? `<div class="empty-note one-line">미배정 없음 · 다른 날 ${other}건</div>`
+      : '<div class="empty-note one-line">미배정 없음</div>';
     return;
   }
+  wrap.classList.remove('empty');
   wrap.innerHTML = list.map(u => {
     const free = freeRoomsFor(u);
     const typeName = u.typeId ? (types.find(t => t.id === u.typeId)?.name || u.typeId) : '대실';
@@ -508,6 +499,7 @@ function renderUnassigned() {
       selectUnassigned(card.dataset.uid);
     };
     card.ondragstart = e => {
+      if (ignoreNativeDrag(e)) return; // 터치는 touch-dnd.js가 전담(반투명 방지)
       e.dataTransfer.setData('text/plain', 'u:' + card.dataset.uid);
       e.dataTransfer.effectAllowed = 'move';
       card.classList.add('dragging');
@@ -773,11 +765,12 @@ function setBookingsOpen(open) {
   if (txt) txt.textContent = open ? '예약 목록 접기' : '예약 목록 보기';
 }
 $('#bookingsToggle').onclick = () => setBookingsOpen(!bookingsOpen);
-setBookingsOpen(false);
+setBookingsOpen(true); // '예약 · 작업' 탭 안에서는 기본 펼침(바로 보기 좋게)
 $('#jobsToggle').onclick = () => {
   setJobsOpen(!jobsOpen);
   if (jobsOpen) loadChannelJobs();
 };
+setJobsOpen(true);
 $('#jobRefreshBtn').onclick = async () => { await loadChannelJobs(); };
 
 // ---- 주간 달력 (일자로 길게 7일) — 연박은 하나의 긴 바로 이어서 표시 --------
@@ -980,6 +973,7 @@ function renderBoard() {
   // 투숙 카드: 드래그 시작(방 이동) + 드롭 대상(두 방 맞바꾸기)
   document.querySelectorAll('#roomBoard .room-card[draggable="true"]').forEach(card => {
     card.ondragstart = e => {
+      if (ignoreNativeDrag(e)) return; // 터치는 touch-dnd.js가 전담(반투명 방지)
       e.dataTransfer.setData('text/plain', 'b:' + card.dataset.booking);
       e.dataTransfer.effectAllowed = 'move';
       card.classList.add('dragging');
@@ -1355,8 +1349,54 @@ $('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); };
 $('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); };
 $('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); };
 
-// 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니/대실)으로 받는다. 호실은 미배정으로 들어간다.
-function openAddModal() { $('#addModal').style.display = 'flex'; }
+// 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니룸/대실)으로 받는다. 호실은 미배정으로 들어간다.
+// 1박 요금은 체크인 요일로 자동 계산(일~목 50,000 · 금 65,000 · 토 90,000)하고,
+// 직접 고칠 때도 콤마(,)를 자동으로 붙인다. 서버에는 콤마를 빼고 숫자로 보낸다.
+function wonInt(v) { return Number(String(v == null ? '' : v).replace(/[^0-9]/g, '')) || 0; }
+function wonText(n) { return Number(n || 0).toLocaleString('ko-KR'); }
+// 입력 칸의 콤마를 다시 세팅하면서 커서 위치를 지킨다(숫자 개수 기준).
+function formatCommaInput(el) {
+  const raw = String(el.value || '');
+  const caret = el.selectionStart == null ? raw.length : el.selectionStart;
+  const digitsBefore = raw.slice(0, caret).replace(/[^0-9]/g, '').length;
+  const digits = raw.replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, '');
+  const out = digits ? Number(digits).toLocaleString('ko-KR') : '';
+  el.value = out;
+  let pos = 0, seen = 0;
+  for (let i = 0; i < out.length && seen < digitsBefore; i++) { if (/[0-9]/.test(out[i])) seen++; pos = i + 1; }
+  try { el.setSelectionRange(pos, pos); } catch (_) { /* 구형 WebView */ }
+}
+// 체크인~체크아웃 날짜로 1박 요금·합계를 자동으로 채운다.
+function syncAddPrice() {
+  const typeSel = $('#fType'), price = $('#fPrice'), hint = $('#fPriceHint');
+  if (!typeSel || !price) return;
+  const isDayuse = typeSel.value === 'DAYUSE';
+  const inD = $('#fIn') ? $('#fIn').value : '';
+  const outD = $('#fOut') ? $('#fOut').value : '';
+  if (isDayuse) {
+    price.value = '';
+    price.disabled = true;
+    if (hint) hint.textContent = '대실은 요금 미정(미정으로 저장) — 필요하면 나중에 넣을 수 있어요';
+    return;
+  }
+  price.disabled = false;
+  const q = BoardMeta && BoardMeta.stayQuote ? BoardMeta.stayQuote(inD, outD) : null;
+  if (!q || !q.nights) { if (hint) hint.textContent = '일~목 50,000 · 금 65,000 · 토 90,000 (체크인 날짜로 자동 계산)'; return; }
+  // 여러 박이어도 1박 요금 칸은 '박 평균'으로 채운다 → 저장 합계가 요일별 합계와 같아진다.
+  price.value = wonText(q.perNight);
+  const parts = q.breakdown.map(b => `${b.weekday} ${wonText(b.rate)}`).join(' + ');
+  if (hint) hint.textContent = q.nights === 1 || q.total === q.perNight * q.nights
+    ? `${q.nights}박 합계 ${wonText(q.total)}원`
+    : `${q.nights}박 합계 ${wonText(q.total)}원 (${parts}) · 1박 평균 ${wonText(q.perNight)}원`;
+}
+function openAddModal() {
+  // 비어 있으면 오늘/내일로 채워 두고 요금을 바로 계산한다.
+  const today = todayStr || todayLocal();
+  if ($('#fIn') && !$('#fIn').value) $('#fIn').value = baseDate || today;
+  if ($('#fOut') && !$('#fOut').value) $('#fOut').value = addDays($('#fIn').value || today, 1);
+  syncAddPrice();
+  $('#addModal').style.display = 'flex';
+}
 $('#addOpenBtn').onclick = openAddModal;
 $('#fabAdd').onclick = openAddModal;
 $('#kpiUnassigned').onclick = () => {
@@ -1365,19 +1405,31 @@ $('#kpiUnassigned').onclick = () => {
 };
 $('#addCloseBtn').onclick = () => { $('#addModal').style.display = 'none'; };
 $('#addModal').onclick = (e) => { if (e.target.id === 'addModal') $('#addModal').style.display = 'none'; };
-$('#fType').onchange = () => { $('#fTimeWrap').style.display = $('#fType').value === 'DAYUSE' ? '' : 'none'; };
+$('#fType').onchange = () => {
+  $('#fTimeWrap').style.display = $('#fType').value === 'DAYUSE' ? '' : 'none';
+  if ($('#fType').value === 'DAYUSE' && $('#fIn').value) $('#fOut').value = $('#fIn').value;
+  syncAddPrice();
+};
+// 날짜를 바꾸면 그 요일 기준으로 1박 요금을 다시 채운다.
+['#fIn', '#fOut'].forEach(sel => { const el = $(sel); if (el) el.onchange = syncAddPrice; });
+if ($('#fPrice')) $('#fPrice').oninput = () => formatCommaInput($('#fPrice'));
+if ($('#fPrice')) $('#fPrice').onblur = () => formatCommaInput($('#fPrice'));
 
 $('#addForm').onsubmit = async e => {
   e.preventDefault();
   const type = $('#fType').value;
   const isDayuse = type === 'DAYUSE';
   const checkIn = $('#fIn').value, checkOut = isDayuse ? checkIn : $('#fOut').value;
-  const body = { typeId: isDayuse ? null : type, kind: isDayuse ? 'dayuse' : 'stay', channel: $('#fChannel').value, guestName: $('#fGuest').value, checkIn, checkOut, pricePerNight: isDayuse ? null : Number($('#fPrice').value) };
+  const typedPrice = wonInt($('#fPrice').value);
+  const body = { typeId: isDayuse ? null : type, kind: isDayuse ? 'dayuse' : 'stay', channel: $('#fChannel').value, guestName: $('#fGuest').value, checkIn, checkOut, pricePerNight: isDayuse ? null : typedPrice };
+  if (!isDayuse && (!checkOut || checkOut <= checkIn)) { $('#addMsg').textContent = '체크아웃이 체크인보다 빠릅니다.'; return; }
+  if (!isDayuse && !typedPrice) { $('#addMsg').textContent = '1박 요금을 넣어 주세요.'; return; }
   if (isDayuse) body.timeRange = { startHour: Number($('#fStartHour').value), endHour: Number($('#fEndHour').value) };
   try {
     await api('/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     $('#addMsg').textContent = '예약 추가됨 (미배정으로 들어갔어요)';
     $('#addModal').style.display = 'none';
+    $('#fGuest').value = '';
     await loadAll();
   } catch (err) { $('#addMsg').textContent = '실패: ' + err.message; }
 };
@@ -1528,6 +1580,62 @@ function cancelTouchDrag() {
   dragPayload = null;
   suppressClickUntil = Date.now() + 500;
 }
+// ---- 반투명(.dragging)이 굳지 않게 하는 안전망 ----
+// 태경님 보고(2026-12-11): "1초 안에 누르다가 반투명 된 애들은 왜 원래대로 안 올라와?"
+// 원인: 카드에 draggable="true"를 걸어 두어서, 안드로이드 크롬/WebView가 1초 규칙보다
+//   먼저(약 400~500ms) 네이티브 dragstart를 쏘고 .dragging(반투명)을 붙인다. 손을 떼면
+//   터치 제스처가 취소되어 dragend가 오지 않아 반투명이 그대로 남는다.
+// 대응: ① 터치 중에는 카드의 draggable을 꺼 두고 ② 그래도 들어온 dragstart는
+//   preventDefault로 막고 ③ 손을 떼는 모든 경로에서 .dragging/.press-arming을 지운다.
+let touchHoldActive = false;
+let touchHoldEl = null;
+let touchHoldTimer = 0;
+function markTouchHold(el) {
+  touchHoldActive = true;
+  if (touchHoldTimer) clearTimeout(touchHoldTimer);
+  if (el && el.getAttribute && el.getAttribute('draggable') === 'true') {
+    touchHoldEl = el;
+    try { el.draggable = false; } catch (_) { /* 구형 WebView */ }
+  }
+  // touchend를 놓쳐도 마우스 드래그가 영영 막히지 않도록 스스로 풀린다.
+  touchHoldTimer = setTimeout(releaseTouchHold, 15000);
+}
+function releaseTouchHold() {
+  touchHoldActive = false;
+  if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = 0; }
+  if (touchHoldEl) {
+    try { touchHoldEl.draggable = true; } catch (_) { /* 이미 사라진 카드 */ }
+    touchHoldEl = null;
+  }
+}
+function isTouchDrivenDrag(e) {
+  if (touchHoldActive) return true;
+  const pt = (e && (e.pointerType || (e.nativeEvent && e.nativeEvent.pointerType))) || '';
+  if (TouchDnd && TouchDnd.isTouchLike) return TouchDnd.isTouchLike(pt) || false;
+  return pt === 'touch' || pt === 'pen';
+}
+// 터치로 시작된 네이티브 드래그인가 → 시작 자체를 막는다(반투명이 생기지 않는다).
+function ignoreNativeDrag(e) {
+  const firesTouch = !!(e && e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents);
+  const useNative = TouchDnd && TouchDnd.shouldUseNativeDrag
+    ? TouchDnd.shouldUseNativeDrag({ touchActive: touchHoldActive, pointerType: (e && e.pointerType) || '', firesTouchEvents: firesTouch })
+    : !isTouchDrivenDrag(e);
+  if (useNative) return false;
+  if (e && e.preventDefault) e.preventDefault();
+  resetDragArtifacts();
+  return true;
+}
+// 반투명·"인식 중" 테두리·드롭 하이라이트를 한 번에 원래대로 되돌린다.
+function resetDragArtifacts() {
+  document.querySelectorAll('.dragging').forEach(el => {
+    el.classList.remove('dragging');
+    if (el.style && el.style.opacity) el.style.opacity = '';
+  });
+  document.querySelectorAll('.press-arming').forEach(el => el.classList.remove('press-arming'));
+  if (document.body) document.body.classList.remove('dragging-active');
+  try { clearDropHighlight(); } catch (_) { /* 아직 방판이 없을 때 */ }
+  dragPayload = null;
+}
 // 길게 누르기·드래그는 **문서(document)** 에 한 번만 붙인다.
 //   예전에는 카드마다 붙였는데, 그리다 보면 목록이 다시 그려지면서 카드가 통째로
 //   바뀌어 손가락 이벤트를 놓치는 일이 있었다(특히 안드로이드 WebView).
@@ -1550,6 +1658,7 @@ function onTouchStart(e) {
   if (e.target.closest('select,button,a')) return; // 카드 안 버튼은 그 버튼 몫
   const t = e.touches[0];
   cancelPress();
+  markTouchHold(el); // 이 카드는 손을 뗄 때까지 네이티브 드래그 금지
   press = { el, x: t.clientX, y: t.clientY, startedAt: Date.now(), moved: 0, armTimer: 0, dragTimer: 0 };
   // 250ms부터 "인식 중" 테두리 강조 — 1초를 기다리는 동안 뭔가 되고 있다는 걸 보여 준다.
   press.armTimer = setTimeout(() => {
@@ -1591,12 +1700,24 @@ function onTouchMove(e) {
 function onTouchEnd() {
   cancelPress();
   if (touchDrag) endTouchDrag();
+  releaseTouchHold();
+  // 네이티브 dragstart가 먼저 붙여 둔 반투명(.dragging)까지 확실히 되돌린다
+  resetDragArtifacts();
 }
 function onTouchCancel() {
   cancelPress();
-  if (!touchDrag) return;
-  // 브라우저가 제스처를 가져갔을 때(스크롤 등)는 조용히 되돌린다 — 엉뚱한 방에 넣지 않는다.
-  cancelTouchDrag();
+  // 보라우저가 제스처를 가져갔을 때(스크롤 등)는 조용히 되돌린다 — 엉뚱한 방에 넣지 않는다.
+  if (touchDrag) cancelTouchDrag();
+  releaseTouchHold();
+  resetDragArtifacts();
+}
+// 터치 말고도 끝나는 경로는 많다: 포인터 취소, 앱 전환(blur), 화면 꺼짐.
+// 여기서 놓치면 카드가 반투명으로 굳는다.
+function finishTouchGesture() {
+  cancelPress();
+  if (touchDrag) cancelTouchDrag();
+  releaseTouchHold();
+  resetDragArtifacts();
 }
 function initTouchDnD() {
   if (document.body.dataset.touchDndBound) return;
@@ -1605,6 +1726,27 @@ function initTouchDnD() {
   document.addEventListener('touchmove', onTouchMove, { passive: false });
   document.addEventListener('touchend', onTouchEnd);
   document.addEventListener('touchcancel', onTouchCancel);
+  // 손가락이 떨어졌는데 touchend가 오지 않는 경우(제스처를 보라우저가 가져간 때) 대비
+  document.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'mouse') return; // 마우스는 HTML5 DnD 몫
+    cancelPress();
+    if (!touchDrag) { releaseTouchHold(); resetDragArtifacts(); return; }
+    // touchend가 곷 이어서 오면 그때 정상 종료된다. 안 오면 400ms 뒤에 스스로 되돌린다.
+    setTimeout(() => {
+      if (touchDrag) cancelTouchDrag();
+      releaseTouchHold();
+      resetDragArtifacts();
+    }, 400);
+  });
+  document.addEventListener('pointercancel', (e) => {
+    if (e.pointerType === 'mouse') return; // 마우스 드래그 시작 시에도 오므로 놔둔다
+    finishTouchGesture();
+  });
+  // 네이티브 드래그가 끝나는 모든 경우에 반투명을 지운다(카드가 다시 그려져도 안전)
+  document.addEventListener('dragend', () => { releaseTouchHold(); resetDragArtifacts(); endDragSession(); });
+  document.addEventListener('drop', () => { releaseTouchHold(); resetDragArtifacts(); });
+  window.addEventListener('blur', finishTouchGesture);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) finishTouchGesture(); });
   // 안드로이드 WebView·크롬은 1초 꾹 누르면 글자 선택/컨텍스트 메뉴를 띄우면서
   // 터치 제스처를 취소해 버린다(그래서 드래그가 "사라진" 것처럼 보였다).
   // 카드 위에서는 선택·메뉴를 막아 길게 누르기가 드래그로 이어지게 한다.
