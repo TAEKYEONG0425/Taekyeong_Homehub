@@ -35,6 +35,30 @@
 <main>
   <div id="main-bookings" class="mainpage active">
   <section id="tab-calendar" class="tabpage active">
+    <h3>채널 연동</h3>
+    <div id="channelBadges" class="ch-badges"><span class="hint">채널 상태 확인 중…</span></div>
+    <div class="ch-actions">
+      <button id="closeTodayBtn" type="button">오늘 전체 만실 마감</button>
+      <button id="openOneBtn" type="button">1실 열기</button>
+      <button id="syncBtn" type="button">채널 동기화</button>
+      <span id="channelActionMsg" class="hint"></span>
+    </div>
+    <div id="closeConfirmModal" class="modal" style="display:none">
+      <div class="modal-box">
+        <h3>오늘 전체 만실 마감</h3>
+        <p id="closeConfirmText">오늘 날짜의 5개 채널을 모두 만실 마감할까요? 실제 외부 사이트에 반영됩니다.</p>
+        <div class="form">
+          <button type="button" id="closeDryRunBtn">모의 실행으로 먼저 보기</button>
+          <button type="button" id="closeConfirmBtn">확인 — 실제 마감</button>
+          <button type="button" id="closeCancelBtn">취소</button>
+          <span id="closeConfirmMsg"></span>
+        </div>
+      </div>
+    </div>
+    <h3>채널 실행 작업 <span id="jobCount" class="badge">확인 중</span></h3>
+    <p class="hint">최근 실행 작업입니다. 실제 백엔드 작업 큐에서 가져옵니다. API가 아직 없으면 "확인 중"으로만 표시합니다.</p>
+    <div id="jobList" class="job-list"><div class="summary">작업 목록 확인 중…</div></div>
+    <button id="jobRefreshBtn" type="button">작업 목록 새로고침</button>
     <div class="controls">
       <label>객실 타입 <select id="typeFilter"><option value="">전체</option></select></label>
       <label>채널 <select id="channelFilter"><option value="">전체</option></select></label>
@@ -143,6 +167,15 @@
         <label>객실 화면 외부 URL <input id="setRoomsScreen" placeholder="https://williams-dive-contributing-aspects.trycloudflare.com/"></label>
         <label>대시보드 외부 URL <input id="setDashboard" placeholder="https://… (없으면 비워둠)"></label>
         <label>경쟁 모텔 반경(km) <input type="number" id="setRadius" value="3" step="0.5"></label>
+        <label><input type="checkbox" id="setAutoClose"> 15실 차면 채널 자동 마감 (autoCloseChannels) — 기본 꺼짐</label>
+        <div id="bridgeStatus" class="summary">브리지 연결 상태: 확인 중…</div>
+        <h3>채널 파트너 계정</h3>
+        <p class="hint">파트너 사이트 계정 아이디만 저장합니다. 비밀번호는 여기에 입력하지 않습니다. 비워두면 현행 유지됩니다.</p>
+        <label>아고다 파트너 계정 <input id="setAcct-agoda" placeholder="현행 유지"></label>
+        <label>여기어때 파트너 계정 <input id="setAcct-yeogi" placeholder="현행 유지"></label>
+        <label>놀 파트너 계정 <input id="setAcct-nol" placeholder="현행 유지"></label>
+        <label>꿀스테이 파트너 계정 <input id="setAcct-kkulstay" placeholder="현행 유지"></label>
+        <label>네이버 파트너 계정 <input id="setAcct-naver" placeholder="현행 유지"></label>
         <button type="submit">설정 저장</button>
         <span id="settingsMsg"></span>
       </form>
