@@ -117,7 +117,35 @@ node scripts/push-calendar.js --file events.json --window 2026-12-01,2027-02-01 
   (자동 거부하지 않음). `GET /api/status`의 `overbookedCount`와 예약 목록의 배지로 확인.
 - 미배정 예약은 `POST /api/bookings/:id/assign-room { roomId }`로 호실을 지정한다.
   지정하면 캘린더 제목 앞에 호실이 붙는다 (예: `301미니-윤승주(때)차`).
-  실제 구글 캘린더 제목 업데이트는 Calendar API 토큰이 필요해서 아직 스텁이다.
+- **제목은 앞 3자리 호실만 바꾼다.** `305미니-차유미(때)차 3257. 미리주차` → `509미니-차유미(때)차 3257. 미리주차`
+  처럼 손님이 덧붙인 뒷부분은 한 글자도 건드리지 않는다 (`lib/calendar.js` `titleForRoom`).
+  제목 전체를 파싱값으로 재조립하면 뒷부분이 변형되므로(실제 사고: `...미리주(현)차`) 쓰지 않는다.
+
+### 캘린더 제목 쓰기 — 실시간(Apps Script) + 30분 백업
+
+호실 배정·이동·맞바꾸기로 제목이 바뀌면 `calendarWrites` 큐에 쌓고, 두 갈래로 실제 캘린더에 반영한다.
+
+1. **실시간** — `lib/calwebhook.js`가 사장님 계정으로 배포한 Google Apps Script 웹앱에
+   `{ secret, eventId, newSummary }`를 POST한다(Apps Script는 302로 응답하므로 `redirect: 'follow'`).
+   응답이 `{ ok: true }`면 그 자리에서 `status: 'done'`, `resultNote: 'apps-script-realtime'`.
+   실패·시간초과·`eventId` 없음은 `status: 'pending'`으로 남겨 30분 백업이 처리한다.
+2. **백업(30분)** — 워크스페이스 `scripts/stayops/flush-calendar-writes.py`가 pending을 읽어
+   `gog calendar update <calendarId> <eventId> --summary '<새 제목>'`로 고친다.
+
+웹훅 설정(위가 우선, 파일은 `chmod 600` · git 커밋 금지):
+
+```
+STAYOPS_CAL_WEBHOOK_URL / STAYOPS_CAL_WEBHOOK_SECRET   환경변수
+STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
+<state.json 폴더>/data/.cal-webhook.json                { "url": "...", "secret": "..." }
+~/.config/stayops-cal.json                             { "url": "...", "secret": "..." }
+```
+
+- 설정이 없으면 실시간 단계를 건너뛰고 예전처럼 30분 백업만 돈다. `STAYOPS_CAL_WEBHOOK_DISABLED=1`이면 끈다.
+- `GET /api/status`의 `calendarWebhook`에 `enabled`·`source`·`host`만 노출한다(secret은 절대 응답·로그에 나가지 않는다).
+- Apps Script는 `doPost(e)` → secret 확인 → `CalendarApp.getCalendarById(해밀스테이 캘린더)` →
+  `getEventById(id)` → `setTitle(newSummary)` → `{ ok: true }` / `{ ok: false, error: 'event_not_found' }`.
+  동작 확인은 실제 예약을 건드리지 않는 `python3 scripts/stayops/probe-webhook.py`(존재하지 않는 `test_nonexistent`).
 
 ## 파트너 계정 + 채널 열기/닫기 (설정 탭)
 

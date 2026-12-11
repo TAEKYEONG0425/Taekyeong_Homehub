@@ -59,6 +59,33 @@ function parseCalendarTitle(title) {
   };
 }
 
+// 앞자리 호실 3자리만 새 호실 번호로 바꾼다. 나머지 문자열은 한 글자도 바꾸지 않는다.
+// 캘린더 제목에는 손님이 덧붙인 말이 붙어 있어("305미니-차유미(때)차 3257. 미리주차")
+// 파싱값으로 제목을 통째로 재조립하면 뒷부분이 변형된다(실제 사고: "...미리주(현)차").
+//  - 앞에 우리 호실 3자리가 있으면 그 3글자만 교체
+//  - 호실이 없으면(미배정) 맨 앞에 새 호실 3자리만 붙인다
+const LEADING_ROOM_RE = /^(30[1-9]|50[1-9])/;
+function replaceRoomNumber(rawTitle, roomNumber) {
+  const t = String(rawTitle == null ? '' : rawTitle);
+  const num = String(roomNumber == null ? '' : roomNumber).trim();
+  if (!num) return t;
+  if (!t) return num;
+  if (LEADING_ROOM_RE.test(t)) return num + t.slice(3);
+  return num + t;
+}
+
+// 예약의 원본 제목(calendarTitle/rawTitle)에서 호실만 바꾼 제목을 만든다.
+// 원본이 우리 예약 제목 형식이 아니면(수기·이상 제목) 기존처럼 필드로 새로 만든다.
+function titleForRoom(booking, roomNumber) {
+  const b = booking || {};
+  const raw = String(b.rawTitle != null && b.rawTitle !== '' ? b.rawTitle : (b.calendarTitle || ''));
+  if (raw && (LEADING_ROOM_RE.test(raw) || parseCalendarTitle(raw))) return replaceRoomNumber(raw, roomNumber);
+  return buildCalendarTitle({
+    roomNumber, typeId: b.typeId, kind: b.kind, guestName: b.guestName,
+    channel: b.channel, transport: b.transport, timeRange: b.timeRange,
+  });
+}
+
 // 예약 정보에서 캘린더 제목을 만든다 (assign-room 시 제목 업데이트용).
 // 예: {roomNumber:'301', typeId:'DLX', guestName:'정효진', channel:'yeogi', transport:'walk'}
 //   → "301디럭스-정효진(때)도"
@@ -77,4 +104,5 @@ function buildCalendarTitle(b) {
 module.exports = {
   CHANNEL_BY_CODE, CODE_BY_CHANNEL, TRANSPORT_BY_CHAR, CHAR_BY_TRANSPORT,
   isOurRoomNumber, parseCalendarTitle, buildCalendarTitle, VALID_ROOM_NUMBERS,
+  replaceRoomNumber, titleForRoom, LEADING_ROOM_RE,
 };

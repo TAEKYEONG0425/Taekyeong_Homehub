@@ -22,7 +22,8 @@ async function waitUp() {
 }
 function startServer() {
   proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), STATE_FILE },
+    // 실시간 웹훅은 끈다 — 이 테스트는 '큐에 pending으로 쌓인다'를 보는 테스트다.
+    env: { ...process.env, PORT: String(PORT), STATE_FILE, STAYOPS_CAL_WEBHOOK_DISABLED: '1' },
     stdio: 'pipe',
   });
   return waitUp();

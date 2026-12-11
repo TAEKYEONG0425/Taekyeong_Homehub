@@ -11,8 +11,9 @@ const path = require('path');
 const { loadState, saveState } = require('./lib/store');
 const { parseIcs, SAMPLE_ICS } = require('./lib/ics');
 const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
-const { parseCalendarTitle, buildCalendarTitle, isOurRoomNumber } = require('./lib/calendar');
+const { parseCalendarTitle, buildCalendarTitle, titleForRoom, isOurRoomNumber } = require('./lib/calendar');
 const calsync = require('./lib/calsync');
+const calwebhook = require('./lib/calwebhook');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const PUBLIC = path.join(__dirname, 'public');
@@ -293,10 +294,17 @@ function withOverbooked(list) {
 
 // ---- 호실 변경 → 구글 캘린더 제목 쓰기 큐 ----------------------------------
 // haemil 서버에는 구글 OAuth가 없다. 여기서는 "어떤 일정(eventId)의 제목을
-// 무엇으로 바꿀지"만 큐에 쌓고, OAuth를 가진 쪽(워크스페이스의
-// scripts/stayops/flush-calendar-writes.py → `gog calendar update`)이
-// pending을 읽어 실제 캘린더 제목을 고친 뒤 complete로 닫는다.
+// 무엇으로 바꿀지"만 큐에 쌓는다. 실제 제목 쓰기는 두 갈래로 처리된다.
+//  1) 실시간(lib/calwebhook.js): 사장님 계정으로 배포한 Apps Script 웹앱에
+//     바로 POST해서 몇 초 안에 반영하고, {ok:true}면 즉시 done.
+//  2) 백업(30분 주기): 워크스페이스의 scripts/stayops/flush-calendar-writes.py →
+//     `gog calendar update`가 남은 pending을 읽어 고친다.
+// 웹훅 설정(STAYOPS_CAL_WEBHOOK_URL/SECRET 또는 data/.cal-webhook.json)이 없으면
+// 예전처럼 1)을 건너뛰고 2)만 돈다.
 const CALENDAR_WRITE_KEEP = 300;
+const CAL_WEBHOOK = calwebhook.loadConfig({ stateFile: STATE_FILE });
+const CAL_WEBHOOK_TIMEOUT_MS = Number(process.env.STAYOPS_CAL_WEBHOOK_TIMEOUT_MS) || calwebhook.DEFAULT_TIMEOUT_MS;
+const calWebhookInFlight = new Set();
 function roomById(id) { return CONFIG.rooms.find(r => r.id === id) || null; }
 
 // ---- 연박 우선 배정 (태경님 확정 스펙) ----------------------------------------
@@ -354,12 +362,10 @@ function planLongStayAssign(b, targetRoomId) {
   }
   return { error: '지정된 연박 배정으로 인해 변경 불가', code: 'long_stay_blocked', blockedRoomId: null };
 }
+// 호실이 바뀐 예약의 새 제목. 원본 제목의 앞 3자리 호실만 바꾸고
+// 손님이 덧붙인 뒷부분("차 3257. 미리주차" 등)은 한 글자도 바꾸지 않는다.
 function bookingTitleFor(b, room) {
-  return buildCalendarTitle({
-    roomNumber: room ? room.number : null,
-    typeId: b.typeId, kind: b.kind, guestName: b.guestName,
-    channel: b.channel, transport: b.transport, timeRange: b.timeRange,
-  });
+  return titleForRoom(b, room ? room.number : null);
 }
 function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
   if (!b) return null;
@@ -384,6 +390,38 @@ function enqueueCalendarWrite(b, oldSummary, newSummary, reason) {
   return write;
 }
 function pendingCalendarWrites() { return calendarWrites.filter(w => w.status === 'pending'); }
+// 보류 중인 쓰기를 Apps Script 웹앱으로 바로 보낸다(실시간 반영).
+// {ok:true}면 그 자리에서 done으로 닫고, 실패·시간초과·eventId 없음은
+// pending으로 남겨 30분 주기 백업이 처리하게 둔다. 절대 throw하지 않는다.
+async function flushCalendarWritesRealtime(writes) {
+  const list = (Array.isArray(writes) ? writes : [writes])
+    .filter(w => w && w.status === 'pending' && w.eventId && !calWebhookInFlight.has(w.id));
+  if (!list.length || !CAL_WEBHOOK.enabled) return [];
+  for (const w of list) calWebhookInFlight.add(w.id);
+  try {
+    const results = await Promise.all(list.map(async (w) => {
+      const r = await calwebhook.pushWrite(CAL_WEBHOOK, w, { timeoutMs: CAL_WEBHOOK_TIMEOUT_MS });
+      w.attempts = Number(w.attempts || 0) + 1;
+      w.lastAttemptAt = new Date().toISOString();
+      w.transport = 'apps-script';
+      if (r.ok) {
+        w.status = 'done';
+        w.completedAt = new Date().toISOString();
+        w.resultNote = 'apps-script-realtime';
+        const b = bookings.find(x => x.id === w.bookingId);
+        if (b) { b.calendarTitleSyncedAt = w.completedAt; b.calendarTitleSynced = w.newSummary || null; }
+      } else {
+        w.lastError = String(r.error || 'unknown').slice(0, 300);
+        if (w.note == null) w.note = '실시간 반영 실패 — 30분 백업이 처리합니다.';
+      }
+      return { writeId: w.id, ok: Boolean(r.ok), status: r.status == null ? null : r.status, error: r.ok ? null : (r.error || null) };
+    }));
+    persist();
+    return results;
+  } finally {
+    for (const w of list) calWebhookInFlight.delete(w.id);
+  }
+}
 // 두 예약을 room만 바꿔치기할 수 있는지 검사: 상품 타입(미니→디럭스는 가능,
 // 디럭스→미니는 불가)과 바뀐 뒤 같은 방에 다른 예약이 겹치는지.
 function swapBlockers(a, b) {
@@ -563,7 +601,7 @@ const server = http.createServer(async (req, res) => {
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length });
+      return send(res, 200, { motelName: CONFIG.motelName, today, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWebhook: calwebhook.describe(CAL_WEBHOOK) });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
@@ -896,6 +934,7 @@ const server = http.createServer(async (req, res) => {
       // 연박(2박 이상)은 우선 방(302·303·305·306·307·308) → 1박 손님을 501~508로
       // 연쇄 이동 → 그래도 막히면 "지정된 연박 배정으로 인해 변경 불가".
       const movedStays = [];
+      const shiftWrites = [];
       const nNights = stayNights(b);
       if (nNights >= 2 && (wantsAuto || (room && room.id !== b.roomId))) {
         const plan = planLongStayAssign(b, wantsAuto ? null : room.id);
@@ -908,8 +947,9 @@ const server = http.createServer(async (req, res) => {
           const from = x.roomId;
           x.roomId = to.id;
           x.assignment = 'assigned';
-          x.calendarTitle = buildCalendarTitle({ roomNumber: to.number, typeId: x.typeId, kind: x.kind, guestName: x.guestName, channel: x.channel, transport: x.transport, timeRange: x.timeRange });
-          enqueueCalendarWrite(x, xOld, x.calendarTitle, 'long-stay-shift');
+          x.calendarTitle = titleForRoom(x, to.number);
+          const shiftWrite = enqueueCalendarWrite(x, xOld, x.calendarTitle, 'long-stay-shift');
+          if (shiftWrite) shiftWrites.push(shiftWrite);
           movedStays.push({ id: x.id, guestName: x.guestName, from, to: to.id, note: '1박 손님을 빈 방으로 옮김' });
         }
         room = roomById(plan.roomId);
@@ -924,20 +964,24 @@ const server = http.createServer(async (req, res) => {
       // 상품 타입이 비어 있는 예약만 호실 타입으로 채운다.
       if (!b.typeId && room.typeId) b.typeId = room.typeId;
       // 캘린더 이벤트 제목 앞에 호실 붙이기: "미니-윤승주(때)차" → "301미니-윤승주(때)차"
-      const newTitle = buildCalendarTitle({
-        roomNumber: room.number, typeId: b.typeId, kind: b.kind,
-        guestName: b.guestName, channel: b.channel, transport: b.transport, timeRange: b.timeRange,
-      });
+      // 이미 호실이 붙은 제목은 앞 3자리만 새 호실로 바꾼다(뒷부분 원본 보존).
+      const newTitle = titleForRoom(b, room.number);
       b.calendarTitle = newTitle;
-      // 실제 구글 캘린더 제목 수정은 OAuth를 가진 쪽이 큐를 읽어 처리한다.
+      // 실제 구글 캘린더 제목 수정: 웹훅이 있으면 바로, 없으면 30분 백업이 큐를 처리한다.
       const write = enqueueCalendarWrite(b, oldTitle, newTitle, 'assign-room');
       persist();
+      const realtime = await flushCalendarWritesRealtime([...shiftWrites, write].filter(Boolean));
+      const liveOk = Boolean(write && write.status === 'done');
       const calendarUpdate = {
-        status: 'queued', writeId: write ? write.id : null, eventId: b.calendarEventId || null,
+        status: !write ? 'none' : (liveOk ? 'done' : 'queued'),
+        writeId: write ? write.id : null, eventId: b.calendarEventId || null,
         oldTitle, newTitle,
-        note: b.calendarEventId
-          ? '제목 쓰기 큐에 넣었습니다. OAuth를 가진 쪽(flush-calendar-writes)이 실제 캘린더에 반영합니다.'
-          : '캘린더 이벤트 연결 없음(수기 예약) — 제목은 로컬에만 반영',
+        realtime: write ? (realtime.find(r => r.writeId === write.id) || null) : null,
+        note: !b.calendarEventId
+          ? '캘린더 이벤트 연결 없음(수기 예약) — 제목은 로컬에만 반영'
+          : liveOk
+            ? 'Apps Script로 구글 캘린더에 즉시 반영했습니다.'
+            : '구글 캘린더 실시간 반영에 실패해 대기열에 두었습니다. 30분 주기 백업이 처리합니다.',
       };
       return send(res, 200, {
         booking: { ...b, overbooked: overbookedIds().has(b.id) },
@@ -986,6 +1030,7 @@ const server = http.createServer(async (req, res) => {
         enqueueCalendarWrite(b, bOldTitle, b.calendarTitle, 'swap-rooms'),
       ].filter(Boolean);
       persist();
+      const realtime = await flushCalendarWritesRealtime(writes);
       const over = overbookedIds();
       return send(res, 200, {
         ok: true,
@@ -993,7 +1038,8 @@ const server = http.createServer(async (req, res) => {
           { id: a.id, guestName: a.guestName, fromRoomId: bRoom.id, roomId: a.roomId, calendarTitle: a.calendarTitle },
           { id: b.id, guestName: b.guestName, fromRoomId: aRoom.id, roomId: b.roomId, calendarTitle: b.calendarTitle },
         ],
-        calendarWrites: writes.map(w => ({ id: w.id, bookingId: w.bookingId, eventId: w.eventId, oldSummary: w.oldSummary, newSummary: w.newSummary })),
+        calendarWrites: writes.map(w => ({ id: w.id, bookingId: w.bookingId, eventId: w.eventId, oldSummary: w.oldSummary, newSummary: w.newSummary, status: w.status })),
+        realtime,
         overbooked: [a.id, b.id].filter(id => over.has(id)),
       });
     }
