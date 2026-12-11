@@ -135,14 +135,15 @@ const SCENES = {
 
 /* ------------------------------------------------------- 육아 타이머 정의 */
 
-// 서버(lib/timers.mjs)의 TIMER_DEFS와 같은 id·기본 간격을 씁니다.
+// 서버(lib/timers.mjs)의 TIMER_DEFS와 같은 id·라벨·기본 간격을 씁니다.
+// 순서는 실제 사용 빈도순(수유 → 수면 → 기저귀 → 유축·이유식 → 목욕)이고,
 // amounts 가 있는 타이머만 기록 시트에 분량(ml) 칩을 보여 줍니다.
 const TIMER_DEFS = [
-  { id: 'feeding', label: '수유·분유', short: '수유', icon: '🍼', intervalMinutes: 180, amounts: [40, 60, 80, 100, 120, 160] },
-  { id: 'sleep', label: '수면·낮잠', short: '수면', icon: '😴', intervalMinutes: 150 },
+  { id: 'feeding', label: '수유', short: '수유', icon: '🍼', intervalMinutes: 180, amounts: [40, 60, 80, 100, 120, 160] },
+  { id: 'sleep', label: '수면', short: '수면', icon: '😴', intervalMinutes: 150 },
   { id: 'diaper', label: '기저귀', short: '기저귀', icon: '🧷', intervalMinutes: 120 },
+  { id: 'solid', label: '유축·이유식', short: '유축', icon: '🥛', intervalMinutes: 180, amounts: [30, 50, 80, 100, 120] },
   { id: 'bath', label: '목욕', short: '목욕', icon: '🛁', intervalMinutes: 1440 },
-  { id: 'solid', label: '이유식·유축', short: '이유식', icon: '🥣', intervalMinutes: 240, amounts: [30, 50, 80, 100, 120] },
 ];
 const MINUTE_MS = 60000;
 
@@ -197,6 +198,8 @@ const state = {
   car: { engine: false, locked: true, climate: false, temp: 22 },
   timers: emptyTimers(),
   timerAlerts: [],
+  /** 오늘 포함 앞으로 7일 일정 — 서버 upcomingEvents 또는 화면 계산(state.events와 합친다). */
+  upcomingEvents: [],
   baby: null,
   nightOverride: null,
   relayPendingCount: 0,
@@ -1996,7 +1999,8 @@ function openLogSheet(id) {
   }
 
   const feedMode = $('#log-feed-mode');
-  if (feedMode) feedMode.hidden = !(id === 'feeding' || id === 'solid');
+  // 모유·분유는 수유 카드에서만 고른다. 유축·이유식은 분량만 남기면 유축으로 기록된다.
+  if (feedMode) feedMode.hidden = id !== 'feeding';
   const feedSide = $('#log-feed-side');
   if (feedSide) feedSide.hidden = id !== 'feeding';
   const diaperKind = $('#log-diaper-kind');
@@ -2095,9 +2099,14 @@ function initLogSheet() {
       note: noteInput && noteInput.value.trim() ? noteInput.value.trim() : null,
     };
     if (!def || !Number.isFinite(payload.amountMl)) payload.amountMl = null;
-    if (id === 'feeding' || id === 'solid') {
+    if (id === 'feeding') {
       payload.mode = logMode;
       payload.side = logMode === 'breast' ? logSide : null;
+    }
+    if (id === 'solid') {
+      // 유축은 분량만 남긴다 — 모드를 붙이면 이름이 '유축 유축'처럼 겹친다.
+      payload.mode = null;
+      payload.side = null;
     }
     if (id === 'diaper') payload.diaper = logDiaper;
     if (logBackdate > 0) payload.backdateMinutes = logBackdate;
@@ -2584,10 +2593,15 @@ let idleReturnTimer = null;
 let frameTimer = null;
 let standbyForm = { kind: null, id: null };
 
-const DEMO_DDAY = [{ title: '가족 여행', daysFromNow: 51, note: '샘플' }];
+const DEMO_DDAY = [
+  { title: '금콩이 만나는 날', date: '2027-05-31', note: '2027년 5월 31일' },
+  { title: '가족 여행', daysFromNow: 51, note: '샘플' },
+];
 const DEMO_EVENTS = [
   { title: '디지털 리뷰 미팅', time: '16:00' },
   { title: '저녁 약속', time: '19:00' },
+  { title: '산부인과 정기검진', daysFromNow: 2, time: '10:30' },
+  { title: '금콩이 방 정리', daysFromNow: 4, time: null },
 ];
 
 function isoDateLocal(date = new Date()) {
@@ -2740,6 +2754,79 @@ function todayEvents(now = Date.now()) {
   });
 }
 
+/* --------------------------------------------- 이번 주(오늘 포함 앞으로 7일) */
+
+const WEEK_DAYS = 7;
+const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토'];
+
+/** 'YYYY-MM-DD'에 일수를 더한다(달력 날짜 계산). */
+function addDaysLocal(dateOnly, days = 0) {
+  const at = Date.parse(`${dateOnly}T00:00:00Z`);
+  if (!Number.isFinite(at)) return null;
+  const n = Number.isFinite(Number(days)) ? Math.round(Number(days)) : 0;
+  return new Date(at + n * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** 두 날짜(YYYY-MM-DD)의 차이 — a - b (일). */
+function daysBetweenLocal(a, b) {
+  const left = Date.parse(`${a}T00:00:00Z`);
+  const right = Date.parse(`${b}T00:00:00Z`);
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return null;
+  return Math.round((left - right) / DAY_MS);
+}
+
+/** 날짜 배지 — '오늘' · '내일' · '12/13(일)'. */
+function weekDayLabelLocal(dateOnly, today) {
+  const diff = daysBetweenLocal(dateOnly, today);
+  if (diff === null) return '';
+  if (diff === 0) return '오늘';
+  if (diff === 1) return '내일';
+  const [, month, day] = String(dateOnly).split('-').map(Number);
+  const weekday = WEEKDAY_KO[new Date(`${dateOnly}T00:00:00Z`).getUTCDay()] || '';
+  return `${month}/${day}(${weekday})`;
+}
+
+/** 서버가 준 이번 주 목록과 화면이 들고 있는 오늘치를 id로 합친다(화면에서 방금 고친 것 우선). */
+function knownWeekEvents() {
+  const byId = new Map();
+  for (const event of Array.isArray(state.upcomingEvents) ? state.upcomingEvents : []) {
+    if (event && event.id) byId.set(event.id, event);
+  }
+  for (const event of Array.isArray(state.events) ? state.events : []) {
+    if (!event) continue;
+    byId.set(event.id || `${event.date}|${event.title}`, event);
+  }
+  return [...byId.values()];
+}
+
+/**
+ * 오늘(D+0)부터 앞으로 7일(D+6) 일정 — 날짜순, 같은 날은 시각순(종일 뒤).
+ * 서버(/api/status·/api/schedule)의 upcomingEvents와 같은 규칙이고, 오프라인·데모에서는 화면이 직접 계산한다.
+ * 각 항목에 dayDate·dayOffset(0~6)·dayLabel을 붙인다.
+ */
+function upcomingEvents(now = Date.now(), days = WEEK_DAYS) {
+  const today = isoDateLocal(new Date(now));
+  const last = addDaysLocal(today, days - 1);
+  if (!last) return [];
+  const list = knownWeekEvents().filter((event) => {
+    if (!event || !event.date) return false;
+    const end = event.endDate && event.endDate > event.date ? event.endDate : event.date;
+    return end >= today && event.date <= last;
+  });
+  const items = list.map((event) => {
+    const dayDate = event.date < today ? today : event.date;
+    const dayOffset = daysBetweenLocal(dayDate, today) ?? 0;
+    // 서버가 붙인 날짜 배지가 같은 날이면 그대로 쓴다(기기 시간대와 달라도 서버 기준 유지).
+    const dayLabel = event.dayDate === dayDate && event.dayLabel ? event.dayLabel : weekDayLabelLocal(dayDate, today);
+    return { ...event, dayDate, dayOffset, dayLabel };
+  });
+  const timeKey = (event) => event.time || '99:99';
+  items.sort((a, b) => a.dayOffset - b.dayOffset
+    || timeKey(a).localeCompare(timeKey(b))
+    || String(a.title).localeCompare(String(b.title), 'ko'));
+  return items;
+}
+
 function isTimetreeEvent(event) {
   return Boolean(event && event.source === 'timetree');
 }
@@ -2773,6 +2860,34 @@ function renderToday(now = Date.now()) {
   const count = $('#today-count');
   if (count) count.textContent = String(events.length);
   renderTodaySource();
+}
+
+/** 이번 주 일정 — 내일부터 D+6까지, 날짜 배지와 함께. 오늘치는 위 '오늘의 일정'에 이미 있다. */
+function renderWeek(now = Date.now()) {
+  const block = $('#week-block');
+  const list = $('#week-list');
+  if (!block || !list) return;
+  const events = upcomingEvents(now).filter((event) => event.dayOffset > 0);
+  block.hidden = events.length === 0;
+  const count = $('#week-count');
+  if (count) count.textContent = String(events.length);
+  list.innerHTML = events.map((event) => {
+    const range = eventRangeText(event);
+    const badge = isTimetreeEvent(event) ? '<span class="today-tag" title="타임트리에서 가져온 일정">TimeTree</span>' : '';
+    const when = event.time ? `${event.dayLabel} ${event.time}` : `${event.dayLabel} · 종일`;
+    return `
+    <li class="today-item week-item" data-act="event:edit" data-id="${esc(event.id)}" data-day="${event.dayOffset}" data-source="${isTimetreeEvent(event) ? 'timetree' : 'manual'}">
+      <span class="today-day" data-allday="${event.time ? 'false' : 'true'}">${esc(when)}</span>
+      <span class="today-title">${esc(event.title)}${range ? `<small class="today-range">${esc(range)}</small>` : ''}</span>
+      ${badge}
+    </li>`;
+  }).join('');
+}
+
+/** 오늘치와 이번 주를 함께 다시 그린다. */
+function renderSchedule(now = Date.now()) {
+  renderToday(now);
+  renderWeek(now);
 }
 
 /** 오늘 일정 카드 머리에 타임트리 동기화 상태를 조용히 한 줄로. */
@@ -3324,7 +3439,7 @@ function renderStandby(now = Date.now()) {
   updateStandbyClock(new Date(now));
   renderStandbyWeather();
   renderDday(now);
-  renderToday(now);
+  renderSchedule(now);
   renderTimetree();
   renderStandbyTimers(now, { rebuild: true });
   renderFrame();
@@ -3524,12 +3639,13 @@ async function saveTimetreeSettings() {
       state.events = body.events;
       state.standbyDate = body.date || state.standbyDate;
     }
+    if (Array.isArray(body.upcomingEvents)) state.upcomingEvents = body.upcomingEvents;
     pendingIcsText = '';
     timetreeDirty = false;
     const fileInput = $('#timetree-ics-file');
     if (fileInput) fileInput.value = '';
     renderTimetree();
-    renderToday();
+    renderSchedule();
     toast(body.message || '타임트리 설정을 저장했어요');
     if (body.warning) toast(body.warning, 'warn');
     if (body.sync && body.sync.ok === false) toast(body.sync.message || '타임트리 동기화에 실패했어요. 기존 일정은 그대로예요.', 'warn');
@@ -3554,8 +3670,9 @@ async function syncTimetreeNow() {
       state.events = body.events;
       state.standbyDate = body.date || state.standbyDate;
     }
+    if (Array.isArray(body.upcomingEvents)) state.upcomingEvents = body.upcomingEvents;
     renderTimetree();
-    renderToday();
+    renderSchedule();
     if (res.ok && body.ok) toast(body.warning || body.message || '타임트리 일정을 맞췄어요');
     else toast(body.message || '타임트리 동기화에 실패했어요. 기존 일정은 그대로예요.', 'warn');
   } catch (_) {
@@ -4780,14 +4897,20 @@ function ensureDemoStandby() {
     state.dday = DEMO_DDAY.map((item, index) => ({
       id: `demo_dday_${index + 1}`,
       title: item.title,
-      date: isoDateLocal(new Date(Date.now() + item.daysFromNow * DAY_MS)),
+      date: item.date || isoDateLocal(new Date(Date.now() + item.daysFromNow * DAY_MS)),
       note: item.note,
       icon: null,
     }));
   }
   if (!Array.isArray(state.events) || !state.events.length) {
-    const today = isoDateLocal(new Date());
-    state.events = DEMO_EVENTS.map((item, index) => ({ id: `demo_evt_${index + 1}`, date: today, time: item.time, title: item.title, note: null, icon: null }));
+    state.events = DEMO_EVENTS.map((item, index) => ({
+      id: `demo_evt_${index + 1}`,
+      date: isoDateLocal(new Date(Date.now() + (item.daysFromNow || 0) * DAY_MS)),
+      time: item.time || null,
+      title: item.title,
+      note: null,
+      icon: null,
+    }));
   }
 }
 
@@ -4797,9 +4920,13 @@ function applyStandby(payload) {
   if (payload.schedule && Array.isArray(payload.schedule.events)) {
     state.events = payload.schedule.events;
     state.standbyDate = payload.schedule.date || null;
+    state.upcomingEvents = Array.isArray(payload.schedule.upcomingEvents) ? payload.schedule.upcomingEvents : [];
   } else if (Array.isArray(payload.events)) {
     state.events = payload.events;
+    if (Array.isArray(payload.upcomingEvents)) state.upcomingEvents = payload.upcomingEvents;
   }
+  // /api/status처럼 이번 주 목록을 바깥에 한 번 더 주는 응답도 받는다.
+  if (Array.isArray(payload.upcomingEvents)) state.upcomingEvents = payload.upcomingEvents;
   if (Array.isArray(payload.photos)) state.photos = payload.photos;
   if (payload.weather && typeof payload.weather === 'object') applyWeather(payload.weather);
   if (payload.timetree && typeof payload.timetree === 'object') state.timetree = payload.timetree;
@@ -4897,7 +5024,8 @@ async function saveEvent(payload, id = null) {
         state.events = body.events;
         state.standbyDate = body.date || state.standbyDate;
       }
-      renderToday();
+      if (Array.isArray(body.upcomingEvents)) state.upcomingEvents = body.upcomingEvents;
+      renderSchedule();
       renderStandbyTimers(Date.now(), { rebuild: true });
       toast(body.message || '일정을 저장했어요');
       if (body.warning) toast(body.warning, 'warn');
@@ -4908,7 +5036,8 @@ async function saveEvent(payload, id = null) {
     } else {
       state.events = state.events.concat([{ id: `demo_evt_${Date.now()}`, date: isoDateLocal(new Date()), ...payload, createdAt: new Date().toISOString() }]);
     }
-    renderToday();
+    state.upcomingEvents = [];
+    renderSchedule();
     toast(id ? '일정을 고쳤어요 · 데모' : '일정을 담았어요 · 데모');
     return { ok: true };
   } catch (_) {
@@ -4928,10 +5057,12 @@ async function removeEventItem(id) {
         return;
       }
       if (Array.isArray(body.events)) state.events = body.events;
+      if (Array.isArray(body.upcomingEvents)) state.upcomingEvents = body.upcomingEvents;
     } else {
       state.events = state.events.filter((item) => item.id !== id);
+      state.upcomingEvents = [];
     }
-    renderToday();
+    renderSchedule();
     toast('일정을 지웠어요');
   } catch (_) {
     toast('일정을 지우지 못했어요. 연결을 확인해 주세요.', 'warn');
@@ -4944,7 +5075,8 @@ function openStandbyForm(kind, id = null) {
   const sheet = $('#standby-sheet');
   if (!sheet) return undefined;
   const isDday = kind === 'dday';
-  const source = isDday ? state.dday : state.events;
+  // 오늘치뿐 아니라 이번 주(앞으로 7일) 목록에 있는 일정도 고칠 수 있어야 한다.
+  const source = isDday ? state.dday : knownWeekEvents();
   const item = id ? (Array.isArray(source) ? source.find((entry) => entry.id === id) : null) : null;
   if (item && item.source === 'timetree') {
     toast('타임트리에서 가져온 일정이에요. 타임트리 앱에서 고쳐 주세요.', 'warn');
@@ -7184,6 +7316,10 @@ window.HomeHub = {
   diffDaysLocal,
   standbyTimerBadges,
   todayEvents,
+  upcomingEvents,
+  weekDayLabelLocal,
+  renderWeek,
+  renderSchedule,
   isTimetreeEvent,
   renderTimetree,
   renderTodaySource,
