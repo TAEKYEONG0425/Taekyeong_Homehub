@@ -233,13 +233,16 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 /* 주간 달력 월 표시 긴 바 — 전에 보기 좋았던 선명한 블루(태경님 2026-12-11:
    "달력 색깔 왜 이래 전에 푸른색이 보기 좋았는데 갑자기 창이 어두워지노") */
 .cal-monthbar{
-  display:flex;align-items:center;gap:8px;margin:-1px 0 7px;padding:6px 11px;border-radius:11px;
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;row-gap:2px;margin:-1px 0 7px;padding:6px 11px;border-radius:11px;
   background:linear-gradient(95deg,#1D4ED8,#2563EB 58%,#1E3A8A);color:#fff;
   font-size:15px;font-weight:900;letter-spacing:-.01em;line-height:1.25;
   box-shadow:0 6px 16px -10px rgba(29,78,216,.8), inset 0 1px 0 rgba(255,255,255,.24);
 }
 .cal-monthbar::before{content:'';width:4px;height:17px;border-radius:2px;background:#BFDBFE;flex:none}
 .cal-monthbar b{font-weight:900}
+/* 월 바 오른쪽 주간 범위 — '2026년 12월 (12.08 ~ 12.14)'. 스크롤하면 하루씩 따라 움직인다 */
+.cal-weekrange{font-size:11.5px;font-weight:800;opacity:.92;letter-spacing:0;white-space:nowrap}
+.cal-weekrange:empty{display:none}
 .cal-monthbar.multi{font-size:13px}
 
 /* 타입별 잔여 칩 */
@@ -252,18 +255,37 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .assign-msg{background:#fffaef;border:1px solid #edd7a5;border-radius:12px;padding:8px 10px;font-size:11.5px;font-weight:700;color:#6c5314;margin-bottom:9px}
 
 /* ---------- 호실 카드판 ---------- */
+/* 카드판 머리의 선택 날짜 채널별 유입 건수 — 1건 이상인 채널만 보인다 */
+.board-ch-counts{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 6px}
+.board-ch-counts[hidden]{display:none}
+.bcc{
+  display:inline-flex;align-items:center;gap:4px;background:#fff;border:1px solid var(--line);
+  border-radius:999px;padding:2px 8px;font-size:10.5px;font-weight:800;color:var(--ink-2);white-space:nowrap;
+}
+.bcc-dot{width:7px;height:7px;border-radius:50%;background:var(--ch,#999);flex:none}
+.bcc b{font-weight:900;color:var(--ink)}
+.channel-admin-card{margin-bottom:12px}
+.channel-admin-card .chbar{margin-top:0}
 .floor + .floor{margin-top:10px}
 .floor-head{display:flex;align-items:baseline;justify-content:space-between;margin:0 2px 6px;font-size:10.5px;color:var(--muted);font-weight:700}
 .floor-head b{font-size:12px;font-weight:800;color:var(--ink)}
-.board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;align-items:start}
-/* --rc-slot = 1단 카드 한 칸의 높이. 2단 카드는 이 값을 두 배로 쓴다(아래 .two-tier). */
+.board{--rc-slot:56px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;align-items:center}
+/* --rc-slot = 1단 카드 한 칸의 높이. 2단(칸 두 장)은 이 값의 두 배를 기본 높이로 쓴다.
+   같은 행의 1단 카드는 세로 가운데로 맞춘다 — 2단 묶음이 위 반틈·아래 반틈씩 자리 잡고,
+   행 높이는 가장 높은 카드가 정하므로 아래 행과 겹치지 않는다 (태경님 2026-12-12). */
 .room-card{
-  --rc-slot:56px;
   position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:2px;
-  min-height:var(--rc-slot);padding:6px 7px;border-radius:12px;background:#fff;
+  min-height:var(--rc-slot,56px);padding:6px 7px;border-radius:12px;background:#fff;
   border:1px solid var(--line);box-shadow:var(--shadow-sm);min-width:0;
   transition:transform .12s ease, box-shadow .12s ease;
 }
+/* 호실 하나 = 칸 묶음. 대실 칸과 숙박 칸이 각각 독립된 카드로 위아래에 선다. */
+.room-group{
+  position:relative;display:flex;flex-direction:column;justify-content:center;gap:4px;
+  min-width:0;min-height:var(--rc-slot,56px);border-radius:13px;
+}
+.room-group.two-tier{min-height:calc(var(--rc-slot,56px) * 2 + 4px)}
+.room-group.two-tier .room-card{flex:1 1 auto}
 .room-card.free{
   align-items:center;justify-content:center;text-align:center;cursor:pointer;
   background:linear-gradient(180deg,#f4fcf8,#e9f8f0);border:1.5px dashed var(--green-line);
@@ -315,31 +337,24 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .rc-tag.day{background:var(--purple-bg);color:var(--purple)}
 .rc-tag.move{background:var(--orange-bg);color:#a5550d}
 .rc-line .rc-tag{flex:none}
-/* ---- 위·아래 2단 카드 (태경님 2026-12-12) ----
-   한 방에 대실이나 연장이 함께 있으면 카드 안을 두 단으로 나눈다.
-   윗단 = 대실(보라) / 연장(머스타드 강조), 아랫단 = 본 숙박 손님. */
-.rc-tier{width:100%;min-width:0}
-.rc-tier-top{margin-top:2px;display:flex;flex-direction:column;gap:1px}
-.rc-tier-main{margin-top:2px}
-.rc-tier-top + .rc-tier-main{border-top:1px dashed rgba(120,100,60,.28);padding-top:2px}
-/* ---- 2단 카드는 카드 높이 자체를 두 칸으로 늘린다 (태경님 2026-12-12) ----
-   "한 칸을 늘리라는 거지, 기존 칸에서 반반을 하라는 말이 아니야."
-   기존 1단 슬롯(--rc-slot)에 우겨넣지 않고 카드를 두 배로 키운 뒤,
-   윗단(대실·연장)과 아랫단(숙박)이 flex 1:1로 같은 높이를 나눠 갖는다.
-   같은 줄의 1단 카드는 .board{align-items:start}라 늘어나지 않는다. */
-.room-card.occupied.two-tier{min-height:calc(var(--rc-slot) * 2)}
-.room-card.two-tier .rc-top{flex:0 0 auto}
-.room-card.two-tier .rc-tier{flex:1 1 0;min-height:0;display:flex;flex-direction:column;justify-content:center;overflow:hidden}
-.room-card.two-tier .rc-tier-top{margin-top:3px}
-.room-card.two-tier .rc-tier-main{margin-top:0}
-.rc-sub{display:block;min-width:0;font-size:9px;font-weight:900;line-height:1.22;letter-spacing:-.03em;word-break:break-word;overflow-wrap:anywhere}
-.rc-sub.day{color:var(--purple)}
-.rc-sub.ext{color:#6B4A00;background:rgba(255,255,255,.5);border-radius:5px;padding:0 3px}
-.rc-sub.ext.paid{color:#1F5C3A}
-@media (min-width:720px){.rc-sub{font-size:9.5px}}
+/* ---- 개별 칸 (태경님 2026-12-12) ----
+   예약 한 건이 카드 한 장 — 윗칸 = 대실(배지·채널·시간·이름), 아랫칸 = 숙박(상품 배지·채널·이름).
+   두 칸은 각자 data-booking-id로 따로 끌린다. 연장 바만 숙박 칸 안에 붙는다. */
+.rc-ext{
+  margin-top:2px;min-width:0;font-size:9px;font-weight:900;line-height:1.22;letter-spacing:-.03em;
+  color:#6B4A00;background:rgba(255,255,255,.55);border-radius:5px;padding:0 3px;overflow-wrap:anywhere;
+}
+.rc-ext.paid{color:#1F5C3A}
+@media (min-width:720px){.rc-ext{font-size:9.5px}}
 #roomBoard.assigning .room-card.free{border-color:var(--gold);background:#fffaef;box-shadow:0 0 0 2px rgba(201,162,74,.25)}
 #roomBoard.assigning .room-card.free .rc-empty{color:#a9822f}
 .room-card.drop-ok{border-color:var(--gold);background:#fff6e3;box-shadow:0 0 0 3px rgba(201,162,74,.3)}
+/* 칸 묶음(방 하나)에 놓을 때 — 방 전체에 테두리를 그린다 */
+.room-group.drop-ok{outline:2px solid var(--gold);outline-offset:2px;background:#fff6e3}
+.room-group.drop-swap{outline:2px solid #2f6fdb;outline-offset:2px;background:#eef4ff}
+.room-group.drop-no{outline:2px solid #e57373;outline-offset:2px;background:#fdecec}
+.room-group.drop-chain{outline:2px solid #7aa7ff;outline-offset:2px;background:#eef4ff}
+.room-group.drop-ext{outline:2px solid #C99A18;outline-offset:2px;background:#FFF7DA}
 /* 드롭 불가한 방: 타입이 안 맞거나 그 기간에 이미 예약이 있음 → 끄는 동안 미리 빨갛게 */
 .room-card.drop-no{border-color:#e57373;background:#fdecec;box-shadow:0 0 0 2px rgba(183,28,28,.22)}
 .room-card.drop-no::after{content:'배정 불가';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#b71c1c}
@@ -389,13 +404,26 @@ body.dragging-active{user-select:none}
 .weekcal.collapsed .wday-head .wc-count{display:block;width:100%;text-align:center;font-size:8.5px;font-weight:900;color:var(--ink-2);line-height:1.35;letter-spacing:-.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .weekcal.collapsed .wday-head .wc-count.empty{color:#b9bfca;font-weight:700}
 .weekcal.collapsed .wday-head .ob-badge{top:-2px;right:-2px}
-.weekcal{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.weekcal{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin;scroll-snap-type:x mandatory}
+/* 날짜 스트립 + 가운데 고정 선택 프레임 — 스크롤이 멈추면 프레임 안 날짜가 선택된다 */
+.weekstrip{position:relative;--wcal-cell:84px}
+.wcal-frame{
+  position:absolute;top:0;bottom:0;left:50%;width:var(--wcal-cell);transform:translateX(-50%);
+  border:2px solid var(--gold);border-radius:12px;background:rgba(201,162,74,.10);
+  box-shadow:0 0 0 3px rgba(201,162,74,.20);pointer-events:none;z-index:3;
+}
+/* 펼친 상태에서는 아래에 가로 스크롤바(8px)가 생기므로 프레임을 그만큼 띄운다 */
+.weekcal:not(.collapsed) + .wcal-frame{bottom:8px}
 .weekcal::-webkit-scrollbar{height:8px}
 .weekcal::-webkit-scrollbar-thumb{background:#d7d2c6;border-radius:999px}
 .weekcal::-webkit-scrollbar-track{background:transparent}
 .weekcal.collapsed{scrollbar-width:none}
 .weekcal.collapsed::-webkit-scrollbar{height:0}
-.weekgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}
+.weekgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;width:max-content;
+  /* 첫날·마지막 날도 가운데 프레임에 올 수 있게 양쪽에 반 폭 패딩
+     (width:max-content라야 마지막 칸 뒤에도 패딩이 남는다) */
+  padding-inline:calc(50% - var(--wcal-cell,84px) / 2)}
+.wday{scroll-snap-align:center}
 .wday{display:flex;flex-direction:column;min-height:150px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2);overflow:hidden;cursor:pointer}
 .wday:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 .wday:hover{border-color:#d9d2c2}
@@ -432,6 +460,11 @@ body.dragging-active{user-select:none}
    주간 달력 칸(.wchip)은 좁아 '…'로 잘리지만, 여기서는 한 글자도 잘리지 않는다
    (word-break·overflow-wrap, 말줄임 없음). */
 .daily-card{padding:0;overflow:hidden}
+/* 주간 달력 카드 하단의 접이식 [오늘 일정] 바 — 기본은 접힘이라 호실 카드판을 밀지 않는다.
+   누를 때만 날짜 스트립 바로 아래로 펼쳐진다 (태경님 2026-12-12). */
+.week-card .daily-card{margin-top:9px;border-top:1px dashed var(--line);border-radius:0;background:transparent;box-shadow:none}
+.week-card .daily-toggle{padding:9px 2px 3px;font-size:12.5px}
+.week-card .daily-body{padding:0 2px 3px;border-top:0}
 .daily-toggle{
   width:100%;display:flex;align-items:center;gap:8px;background:transparent;border:0;
   padding:13px 14px;font-size:13px;font-weight:800;color:var(--ink);text-align:left;cursor:pointer;
@@ -515,9 +548,9 @@ body.dragging-active{user-select:none}
 /* 연장 칩을 투숙 카드 위로 끌고 왔을 때 */
 #roomBoard .room-card.drop-ext{border-color:#C99A18;box-shadow:0 0 0 3px rgba(233,190,66,.45);background:#FFF7DA}
 #roomBoard .room-card.drop-ext::after{content:'연장';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#8A6410}
-/* 연장 모드(칩을 먼저 누름) — 투숙 카드만 눌 수 있게 */
-#roomBoard.extend-mode .room-card.occupied{cursor:pointer;border-color:#E9BE42}
-#roomBoard.extend-mode .room-card.occupied::after{content:'연장';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#8A6410}
+/* 연장 모드(칩을 먼저 누름) — 숙박 칸만 눌 수 있게 */
+#roomBoard.extend-mode .room-card.occupied:not(.dayuse){cursor:pointer;border-color:#E9BE42}
+#roomBoard.extend-mode .room-card.occupied:not(.dayuse)::after{content:'연장';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#8A6410}
 
 .un-block{margin-top:9px;border-top:1px dashed var(--line);padding-top:8px;min-width:0;max-width:100%}
 /* 미배정 0건이면 한 줄로 슬림하게 — 바로 아래 메모 카드가 스크롤 없이 보이게(태경님 2026-12-11) */
@@ -528,6 +561,8 @@ body.dragging-active{user-select:none}
 .empty-note.one-line{font-size:11.5px;font-weight:700;color:var(--muted);padding:1px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
 .un-head{display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin-bottom:7px;font-size:12px}
 .un-head b,.un-head .un-day{white-space:nowrap}
+/* ＋예약 추가는 미배정 줄 오른쪽 — 좁은 화면(390px)에서도 줄바꿈·겹칩 없이 한 줄에 */
+.un-head .un-add{margin-left:auto;flex:none;white-space:nowrap;padding:4px 10px;font-size:11.5px;line-height:1.35}
 .un-head .hint{flex:1 1 100%;text-align:right;margin-top:1px}
 .un-head b{font-size:12px;font-weight:800;display:inline-flex;align-items:center;gap:5px}
 .unassigned-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:6px;max-width:100%}
@@ -842,8 +877,8 @@ body.large-text-mode .card-head .sub{font-size:14px}
 body.large-text-mode .hint{font-size:14px;line-height:1.55}
 /* 큰글씨 모드에서는 호실 카드판의 열 수는 그대로 4열 — 글자·카드 높이·여백만 키운다.
    480px 이하(폴드 접힘)만 2열로 내려 읽기 편하게 한다. */
-body.large-text-mode .board{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
-body.large-text-mode .room-card{--rc-slot:86px;min-height:var(--rc-slot);padding:10px 11px;border-radius:15px;gap:5px}
+body.large-text-mode .board{--rc-slot:86px;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+body.large-text-mode .room-card{min-height:var(--rc-slot,86px);padding:10px 11px;border-radius:15px;gap:5px}
 body.large-text-mode .rc-no{font-size:21px}
 body.large-text-mode .rc-type{font-size:13px;padding:1px 7px;border-radius:7px;line-height:1.5}
 body.large-text-mode .rc-ch{font-size:11.5px;padding:2px 8px;border-radius:7px}

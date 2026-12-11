@@ -123,3 +123,45 @@ test('대실은 방 이동 판정에서 아예 제외된다', () => {
   assert.equal(R.moveConflict([dayuse(), stay()]), false);
   assert.equal(R.moveConflict([stay(), stay({ id: 'B2' })]), true);
 });
+
+// ---- 개별 칸 (태경님 2026-12-12) ----------------------------------------------
+// 윗단(대실)·아랫단(숙박)을 한 카드에 넣지 않고, 예약 한 건 = 칸 한 장으로 나눈다.
+// 각 칸은 자기 bookingId로 따로 끌려 대실만·숙박만 다른 방으로 옮길 수 있다.
+test('대실+숙박은 칸 두 장 — 위 대실, 아래 숙박, 각자 자기 id', () => {
+  const card = R.buildCard({ room: ROOM, hits: [stay(), dayuse()] });
+  assert.equal(card.cellCount, 2);
+  assert.deepEqual(card.cells.map(c => c.kind), ['dayuse', 'stay']);
+  assert.deepEqual(card.cells.map(c => c.bookingId), ['D1', 'B1']);
+  assert.equal(card.cells[0].isDayuse, true);
+  assert.equal(card.cells[1].isDayuse, false);
+  // 칸은 자기 예약만 들고 있다 — 숙박 배지가 대실 칸에 섞이지 않는다
+  assert.equal(card.cells[0].booking.id, 'D1');
+  assert.equal(card.cells[1].booking.id, 'B1');
+});
+
+test('연장은 숙박 칸에만 붙는다 (대실 칸에는 붙지 않는다)', () => {
+  const withExt = stay({ extension: { minutes: 90, payment: 'needed' } });
+  const card = R.buildCard({ room: ROOM, hits: [withExt, dayuse()] });
+  assert.equal(card.cells[0].extension, null);
+  assert.equal(card.cells[0].extText, '');
+  assert.equal(card.cells[1].extension.minutes, 90);
+  assert.equal(card.cells[1].extText, '연장 1시간 30분 (12:30) · 결제필요');
+});
+
+test('대실만 여러 건이면 칸도 여러 장 — 숙박 없이도 각각 따로 옮길 수 있다', () => {
+  const a = dayuse({ id: 'D1' });
+  const b = dayuse({ id: 'D2', guestName: '이*영', timeRange: { startHour: 20, endHour: 23 } });
+  const card = R.buildCard({ room: ROOM, hits: [a, b] });
+  assert.equal(card.cellCount, 2);
+  assert.deepEqual(card.cells.map(c => c.bookingId), ['D1', 'D2']);
+  // 한 건짜리 방은 칸도 한 장
+  assert.equal(R.buildCard({ room: ROOM, hits: [a] }).cellCount, 1);
+  assert.equal(R.buildCard({ room: ROOM, hits: [stay()] }).cellCount, 1);
+  assert.equal(R.buildCard({ room: ROOM, hits: [] }).cellCount, 0);
+});
+
+test('취소된 예약은 칸도 만들지 않는다', () => {
+  const card = R.buildCard({ room: ROOM, hits: [stay(), dayuse({ status: 'cancelled' })] });
+  assert.deepEqual(card.cells.map(c => c.bookingId), ['B1']);
+  assert.equal(card.cellCount, 1);
+});

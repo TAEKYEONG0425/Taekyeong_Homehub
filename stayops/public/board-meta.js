@@ -282,9 +282,33 @@
     return `${raw}(${ko})`;
   }
 
+  // ---- 잔여 객실 상태 문구 (태경님 2026-12-12) -----------------------------
+  //  - 0실 이하 → '마감' (예: '미니룸 0/2실 · 마감', '잔여 0/16실 · 마감')
+  //  - 1실 → '마감 임박'
+  //  - 타입별 잔여 칩은 2실 → '주의', 머리말 잔여 배지는 2실까지 '마감 임박'(3~4실 '거의 만실')
+  //  kind: 'chip'(타입별 잔여 칩) | 'badge'(머리말 잔여 배지, 기본)
+  function remainStatus(remaining, total, opts) {
+    const rem = Number(remaining), tot = Number(total);
+    const r = Number.isFinite(rem) ? rem : 0;
+    const t = Number.isFinite(tot) ? tot : 0;
+    const kind = (opts && opts.kind) === 'chip' ? 'chip' : 'badge';
+    const head = '잔여 ' + r + '/' + t + '실';
+    const at = (tone, label) => ({ remaining: r, total: t, tone: tone, label: label, badgeText: label ? head + ' · ' + label : head });
+    if (r <= 0) return at('danger', '마감');
+    if (kind === 'chip') {
+      if (r === 1) return at('danger', '마감 임박');
+      if (r === 2) return at('warn', '주의');
+      return at('', '');
+    }
+    if (r <= 2) return at('danger', '마감 임박');
+    if (r <= 4) return at('warn', '거의 만실');
+    return at('', '');
+  }
+
   return {
     typeLabel: typeLabel,
     typeBadge: typeBadge,
+    remainStatus: remainStatus,
     dayHours: dayHours,
     dayHoursText: dayHoursText,
     nightsOf: nightsOf,

@@ -154,3 +154,36 @@ test('카드 연장 문구: 호실번호와 손님 이름 사이에 연장 시�
   // 서버가 until을 같이 저장하면 그 값을 그대로 쓴다
   assert.equal(B.extensionText({ minutes: 90, until: '13:00', payment: 'paid' }), '연장 1시간 30분 (13:00) · 결제완료');
 });
+
+// ---- 잔여 객실 상태 문구 (태경님 2026-12-12) -----------------------------------
+//  - 0실 이하 → '마감' (예: '미니룸 0/2실 · 마감', '잔여 0/16실 · 마감')
+//  - 1실 → '마감 임박'
+test('잔여 0실은 마감, 1실은 마감 임박 — 타입별 잔여 칩', () => {
+  const zero = B.remainStatus(0, 2, { kind: 'chip' });
+  assert.equal(zero.label, '마감');
+  assert.equal(zero.tone, 'danger');
+  assert.equal(zero.badgeText, '잔여 0/2실 · 마감');
+
+  const one = B.remainStatus(1, 2, { kind: 'chip' });
+  assert.equal(one.label, '마감 임박');
+  assert.equal(one.tone, 'danger');
+
+  const two = B.remainStatus(2, 14, { kind: 'chip' });
+  assert.equal(two.label, '주의');
+  assert.equal(two.tone, 'warn');
+
+  const many = B.remainStatus(5, 14, { kind: 'chip' });
+  assert.equal(many.label, '');
+  assert.equal(many.tone, '');
+});
+
+test('머리말 잔여 배지도 0실은 마감, 1실은 마감 임박', () => {
+  assert.equal(B.remainStatus(0, 16).badgeText, '잔여 0/16실 · 마감');
+  assert.equal(B.remainStatus(0, 16).label, '마감');
+  assert.equal(B.remainStatus(1, 16).badgeText, '잔여 1/16실 · 마감 임박');
+  assert.equal(B.remainStatus(1, 16).label, '마감 임박');
+  assert.equal(B.remainStatus(2, 16).label, '마감 임박');
+  assert.equal(B.remainStatus(4, 16).label, '거의 만실');
+  assert.equal(B.remainStatus(5, 16).label, '');
+  assert.equal(B.remainStatus(-1, 16).label, '마감', '음수도 마감');
+});
