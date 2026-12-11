@@ -231,7 +231,7 @@ test('연장은 노란 일정(colorId 5)을 즉시 만들고 eventId를 기억�
   const sent = received.find(x => x.action === 'upsertExtension');
   assert.ok(sent, 'upsertExtension이 즉시 나가야 함');
   assert.equal(sent.colorId, '5');
-  assert.equal(sent.date, '2027-08-17');
+  assert.equal(sent.date, '2027-08-16'); // 연장 일정은 입실일(예전엔 퇴실일 08-17)
   const saved = await bookingById(b.id);
   assert.equal(saved.extension.calendarEventId, sent.eventId || body.calendar.eventId);
   assert.ok(saved.extension.calendarEventId, '연장 일정 eventId가 저장돼야 함');

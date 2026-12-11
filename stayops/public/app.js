@@ -725,10 +725,29 @@ function applyExtension(bookingId, sel) {
   const msg = $('#extendMsg'); if (msg) msg.textContent = '';
   $('#extendModal').style.display = 'flex';
 }
+// 연장이 적힐 날 = 지금 보고 있는 기준일(baseDate). 단 그 예약이 그 날 실제로 묵는 경우만
+//   숙박: 입실일 <= baseDate < 퇴실일, 대실: baseDate === 입실일.
+//   기간 밖이면 null을 돌려 서버가 입실일로 정하게 둔다(엉뚱한 날에 적히지 않게).
+function extensionBoardDate(b) {
+  const day = String(baseDate || '').slice(0, 10);
+  if (!b || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const checkIn = String(b.checkIn || '').slice(0, 10);
+  const checkOut = String(b.checkOut || '').slice(0, 10);
+  if (b.kind === 'dayuse') return checkIn && day === checkIn ? day : null;
+  if (checkIn && day < checkIn) return null;
+  if (checkOut && day >= checkOut) return null;
+  return day;
+}
 async function postExtension(bookingId, payload) {
   const b = bookings.find(x => x.id === bookingId);
+  // 연장은 '보고 있던 그 영업일'의 일이다(태경님 2026-12-12) — 금요일(12/11)을 보며 연장하면
+  // 토요일(12/12 퇴실일)이 아니라 금요일에 적힌다. 그래서 지금 화면 기준일(baseDate)을 함께 보낸다.
+  // (기준일이 그 예약의 숙박 기간 밖이면 보내지 않는다 — 서버가 입실일로 정한다.)
+  const body = payload && !payload.cancel
+    ? { ...payload, date: payload.date || extensionBoardDate(b) }
+    : payload;
   try {
-    await api('/api/bookings/' + bookingId + '/extension', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    await api('/api/bookings/' + bookingId + '/extension', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     setExtendSelection(null);
     $('#extendModal').style.display = 'none';
     pendingExtension = null;
