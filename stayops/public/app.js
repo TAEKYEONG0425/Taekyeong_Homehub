@@ -330,8 +330,15 @@ function setBaseDate(d) {
   if (!d) return;
   baseDate = d;
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis();
-  const sel = document.querySelector('#calendar .wday.selected');
-  if (sel) sel.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+}
+// 선택한 날짜 칸이 가로 스크롤 안 가운데에 오게 한다(페이지 세로 스크롤은 건드리지 않는다).
+function centerSelectedDay() {
+  const cal = $('#calendar');
+  const sel = cal && cal.querySelector('.wday.selected');
+  if (!cal || !sel) return;
+  const cr = cal.getBoundingClientRect(), sr = sel.getBoundingClientRect();
+  const target = cal.scrollLeft + (sr.left - cr.left) - (cal.clientWidth - sr.width) / 2;
+  cal.scrollLeft = Math.max(0, target);
 }
 
 // ---- 주간 달력 펼침/접힘 ------------------------------------------------------
@@ -350,6 +357,13 @@ function scrollBoardIntoView() {
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 $('#weekToggle').onclick = (e) => { e.stopPropagation(); setWeekExpanded(!weekExpanded); };
+// 이번주: 오늘 기준으로 바로 돌아가고 달력 스크롤도 오늘 칸 가운데로
+$('#weekTodayBtn').onclick = (e) => {
+  e.stopPropagation();
+  if (!todayStr) return;
+  setBaseDate(todayStr);
+  setTimeout(centerSelectedDay, 60);
+};
 // 달력 안 어디를 눌러도(날짜 칸 포함) 접혀 있으면 먼저 펼린다
 $('#calendar').addEventListener('click', () => { if (!weekExpanded) setWeekExpanded(true); });
 
@@ -750,8 +764,12 @@ function bookingsOn(d, roomId) {
     && (b.kind === 'dayuse' ? b.checkIn === d : (b.checkIn <= d && d < b.checkOut))
     && (!cf || b.channel === cf));
 }
+// 주간 달력은 앞 1주 ~ 뒤 3주(29일)를 그려 두고 좌우로 넘겨 본다.
+// (예전엔 7일만 그려서 다음 주로 넘어가면 뒤 날짜를 볼 수 없었다)
+const WEEK_DAYS_BEFORE = 7;
+const WEEK_DAYS_TOTAL = 29;
 function renderWeekly() {
-  const dates = dateList(baseDate, 7);
+  const dates = dateList(addDays(baseDate, -WEEK_DAYS_BEFORE), WEEK_DAYS_TOTAL);
   const tf = $('#typeFilter').value;
   const cf = $('#channelFilter').value;
   const roomById = Object.fromEntries(rooms.map(r => [r.id, r]));
@@ -765,7 +783,7 @@ function renderWeekly() {
     list: bookings.filter(b => match(b) && occupiesOn(b, d))
       .sort((a, b) => String(a.roomId || '').localeCompare(String(b.roomId || '')) || String(a.id).localeCompare(String(b.id))),
   }));
-  let html = '<div class="weekgrid weekgrid-days">';
+  let html = `<div class="weekgrid weekgrid-days" style="grid-template-columns:repeat(${dates.length},minmax(84px,1fr))">`;
   for (const { d, list } of cols) {
     const used = new Set(list.map(b => b.roomId).filter(Boolean)).size;
     html += `<div class="wday${d === todayStr ? ' today' : ''}${d === baseDate ? ' selected' : ''}" data-day="${d}" role="button" tabindex="0" aria-label="${d} 일간 객실판 보기">
@@ -795,7 +813,9 @@ function renderWeekly() {
     w.onclick = () => pickDay(w.dataset.day);
     w.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickDay(w.dataset.day); } };
   });
-  const end = dates[dates.length - 1];
+  centerSelectedDay();
+  // 요약은 기준일부터 7일 창 기준(그려진 전체 29일이 아니라)
+  const end = addDays(baseDate, 6);
   const inRange = bookings.filter(b => b.status === 'confirmed' && b.checkIn <= end && baseDate < b.checkOut).length;
   const obList = [...obDates].map(d => `${d} 숙박 ${overnightCount(d)}건`).join(', ');
   $('#summary').innerHTML = `<b>${baseDate} ~ ${end} (7일)</b> · 예약 ${inRange}건 · 표시 객실 ${rooms.length}개${isSampleData ? ' (샘플)' : ''}${obList ? ` · <b style="color:red">오버부킹: ${obList}</b>` : ''}`;

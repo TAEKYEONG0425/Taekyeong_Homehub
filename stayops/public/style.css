@@ -280,7 +280,9 @@ body.dragging-active{user-select:none}
 /* ---------- 주간 달력 (기본 접힘 → 누르면 펼침) ---------- */
 .week-card .card-head{justify-content:flex-start}
 .week-card .card-head #legend{margin-left:auto}
-.week-toggle{margin-left:8px;width:28px;height:28px;flex:none;border-radius:50%;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:transform .18s ease}
+.week-today{margin-left:8px;flex:none;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap}
+.week-today:hover{background:var(--surface-2)}
+.week-toggle{margin-left:6px;width:28px;height:28px;flex:none;border-radius:50%;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:transform .18s ease}
 /* 화살표는 글자 대신 CSS 쉐브론(폰트에 따라 ▾가 네모로 보이는 문제 방지) */
 .week-toggle::before{content:'';width:8px;height:8px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(45deg);border-radius:1px}
 .week-toggle:hover{background:var(--surface-2)}
@@ -291,7 +293,12 @@ body.dragging-active{user-select:none}
 .weekcal.collapsed .wday-head{border-bottom:0;flex-direction:column;align-items:center;gap:0;padding:7px 3px}
 .weekcal.collapsed .wday-head .wcount{display:none}
 .weekcal.collapsed .wday-head .ob-badge{top:-2px;right:-2px}
-.weekcal{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.weekcal{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.weekcal::-webkit-scrollbar{height:8px}
+.weekcal::-webkit-scrollbar-thumb{background:#d7d2c6;border-radius:999px}
+.weekcal::-webkit-scrollbar-track{background:transparent}
+.weekcal.collapsed{scrollbar-width:none}
+.weekcal.collapsed::-webkit-scrollbar{height:0}
 .weekgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}
 .wday{display:flex;flex-direction:column;min-height:150px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2);overflow:hidden;cursor:pointer}
 .wday:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
