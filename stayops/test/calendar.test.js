@@ -45,9 +45,10 @@ after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, for
 // --- 파서 단위 테스트 (태경이 준 예시 제목) ---
 test('파서: 태경 예시 5개 제목', () => {
   const a = parseCalendarTitle('306디럭스-황선민(때)도');
-  assert.deepEqual({ ...a, raw: undefined }, {
+  assert.deepEqual({ ...a, raw: undefined, typo: undefined, spaceSeparated: undefined }, {
     raw: undefined, roomNumber: '306', validRoom: true, typeId: 'DLX', kind: 'stay',
     guestName: '황선민', channel: 'yeogi', transport: 'walk', timeRange: null,
+    typo: undefined, spaceSeparated: undefined,
   });
   const b = parseCalendarTitle('307대실-전혜수(야)도 15-20');
   assert.equal(b.roomNumber, '307'); assert.equal(b.typeId, null); assert.equal(b.kind, 'dayuse');
@@ -158,6 +159,33 @@ test('가져오기: 예시 5개 + 미배정 2개 저장, 개인 일정 1개 제�
   const again = await api('/api/import/calendar', json({ events: SAMPLE_EVENTS }));
   assert.equal(again.body.imported, 0);
   assert.equal(again.body.duplicateCount, 7);
+});
+
+test('가져오기: 오타·띄어쓰기 제목도 예약으로 저장된다 (조용히 빠지지 않음)', async () => {
+  const events = [
+    { id: 'typo-1', title: '302디릭스-홍길동(때)도', start: '2026-12-28', end: '2026-12-29' },
+    { id: 'typo-2', title: '503미니륨-김철수(야)차', start: '2026-12-28', end: '2026-12-29' },
+    { id: 'typo-3', title: '505대쉴-이영희(꿀)도 15-20', start: '2026-12-28', end: '2026-12-28' },
+    { id: 'typo-4', title: '306디럭스 박민수(때)도', start: '2026-12-28', end: '2026-12-29' },
+    { id: 'typo-5', title: '노르 회의', start: '2026-12-28', end: '2026-12-28' },
+  ];
+  const { status, body } = await api('/api/import/calendar', json({ events }));
+  assert.equal(status, 200);
+  assert.equal(body.imported, 4, '오타 4건이 저장돼야 함');
+  assert.equal(body.excluded.length, 1, '개인 일정만 제외');
+  const byId = Object.fromEntries(body.bookings.map(b => [b.calendarEventId, b]));
+  assert.equal(byId['typo-1'].typeId, 'DLX');
+  assert.equal(byId['typo-1'].roomId, 'R302');
+  assert.equal(byId['typo-1'].channel, 'yeogi');
+  assert.equal(byId['typo-2'].typeId, 'MINI');
+  assert.equal(byId['typo-2'].roomId, 'R503');
+  assert.equal(byId['typo-2'].channel, 'nol');
+  assert.equal(byId['typo-3'].kind, 'dayuse');
+  assert.equal(byId['typo-3'].timeRange.startHour, 15);
+  assert.equal(byId['typo-4'].roomId, 'R306');
+  assert.equal(byId['typo-4'].guestName, '박민수');
+  // 원문 제목은 한 글자도 바꾸지 않고 보존(화면에서 '뭐가 어떻게 들어왔는지' 보여 준다)
+  assert.equal(byId['typo-1'].calendarTitle, '302디릭스-홍길동(때)도');
 });
 
 test('가져오기: 우리 호실이 아닌 제목은 제외', async () => {
