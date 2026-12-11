@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>해밀 — 모텔 통합 예약/가격/경쟁가</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icon-512.png">
+<link rel="apple-touch-icon" href="icon-512.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1><span class="logo">H</span> 해밀 <span class="badge" id="dataBadge">샘플 데이터</span></h1>
+  <p id="motelName">모텔 이름 불러오는 중…</p>
+  <div class="datenav">
+    <button id="prevBtn" type="button">◀</button>
+    <span id="dateLabel">—</span>
+    <span id="remainBadge" class="remain-badge">잔여 확인 중…</span>
+    <button id="nextBtn" type="button">▶</button>
+  </div>
+  <p class="note" id="dataNote">이 화면의 예약·가격·경쟁가 숫자는 모두 샘플/데모 데이터입니다. 실제 예약이 아닙니다.</p>
+  <!-- 3단 메뉴 (링콩앱식): 예약관리 / 객실관리 / 설정 -->
+  <nav id="mainNav">
+    <button class="maintab active" data-main="bookings">예약관리</button>
+    <button class="maintab" data-main="rooms">객실관리</button>
+    <button class="maintab" data-main="settings">설정</button>
+  </nav>
+  <nav id="subNav">
+    <button class="tab active" data-tab="calendar">통합 달력</button>
+    <button class="tab" data-tab="pricing">가격 엔진</button>
+    <button class="tab" data-tab="competitors">경쟁가 대시보드</button>
+  </nav>
+</header>
+<main>
+  <div id="main-bookings" class="mainpage active">
+  <section id="tab-calendar" class="tabpage active">
+    <h3>채널 연동</h3>
+    <div id="channelBadges" class="ch-badges"><span class="hint">채널 상태 확인 중…</span></div>
+    <div class="ch-actions">
+      <button id="closeTodayBtn" type="button">오늘 전체 만실 마감</button>
+      <button id="openOneBtn" type="button">1실 열기</button>
+      <button id="syncBtn" type="button">채널 동기화</button>
+      <span id="channelActionMsg" class="hint"></span>
+    </div>
+    <div id="closeConfirmModal" class="modal" style="display:none">
+      <div class="modal-box">
+        <h3>오늘 전체 만실 마감</h3>
+        <p id="closeConfirmText">오늘 날짜의 5개 채널을 모두 만실 마감할까요? 실제 외부 사이트에 반영됩니다.</p>
+        <div class="form">
+          <button type="button" id="closeDryRunBtn">모의 실행으로 먼저 보기</button>
+          <button type="button" id="closeConfirmBtn">확인 — 실제 마감</button>
+          <button type="button" id="closeCancelBtn">취소</button>
+          <span id="closeConfirmMsg"></span>
+        </div>
+      </div>
+    </div>
+    <h3>채널 실행 작업 <span id="jobCount" class="badge">확인 중</span></h3>
+    <p class="hint">최근 실행 작업입니다. 실제 백엔드 작업 큐에서 가져옵니다. API가 아직 없으면 "확인 중"으로만 표시합니다.</p>
+    <div id="jobList" class="job-list"><div class="summary">작업 목록 확인 중…</div></div>
+    <button id="jobRefreshBtn" type="button">작업 목록 새로고침</button>
+    <div class="controls">
+      <label>객실 타입 <select id="typeFilter"><option value="">전체</option></select></label>
+      <label>채널 <select id="channelFilter"><option value="">전체</option></select></label>
+    </div>
+    <div id="closeBar" style="display:none"><button id="extraOpenBtn" type="button">15/15 마감 (조기퇴실 +1실 열기)</button><span id="closeMsg" class="hint"></span></div>
+    <div id="legend" class="legend"></div>
+    <div id="summary" class="summary"></div>
+    <div id="typeRemain" class="type-remain"></div>
+    <h3>주간 달력 (7일)</h3>
+    <div id="calendar" class="weekcal"></div>
+    <h3>호실 카드판</h3>
+    <p class="hint">배정된 방은 채널 배지 + 손님 이름, 빈 방은 점선 카드입니다. 미배정 손님을 빈 방 카드로 끌어다 놓거나, 손님을 눌러 선택한 뒤 빈 방 카드를 누르면 바로 배정됩니다.</p>
+    <div id="roomBoard"></div>
+    <h3>미배정 예약 <span id="unassignedCount" class="badge">0건</span></h3>
+    <p class="hint">호실이 정해지지 않은 예약입니다 (캘린더 제목이 "디럭스-·미니-·대실-"로 시작). 카드를 빈 방 카드로 끌어다 놓거나, 카드를 눌러 선택한 뒤 빈 방 카드를 누르세요. 모바일에서는 선택 후 방 누르기를 쓰세요.</p>
+    <div id="unassignedList" class="unassigned-list"></div>
+    <div id="assignMsg" class="summary" style="display:none"></div>
+    <h3>예약 추가</h3>
+    <button id="addOpenBtn" type="button">+ 예약 추가 (디럭스 / 미니 / 대실)</button>
+    <p class="hint">호실을 정하지 않고 상품 타입으로 먼저 받습니다. 추가된 예약은 미배정 목록에 들어가 빈 방 카드로 배정합니다.</p>
+    <div id="addModal" class="modal" style="display:none">
+      <div class="modal-box">
+        <h3>예약 추가</h3>
+        <form id="addForm" class="form">
+          <label>상품 타입 <select id="fType" required><option value="DLX">디럭스</option><option value="MINI">미니</option><option value="DAYUSE">대실</option></select></label>
+          <label>채널 <select id="fChannel" required></select></label>
+          <label>손님 <input id="fGuest" placeholder="홍길동" required></label>
+          <label>체크인 <input type="date" id="fIn" required></label>
+          <label>체크아웃 <input type="date" id="fOut" required></label>
+          <label id="fTimeWrap" style="display:none">대실 시간 <input type="number" id="fStartHour" min="0" max="23" value="15" style="width:64px"> 시 ~ <input type="number" id="fEndHour" min="0" max="23" value="20" style="width:64px"> 시</label>
+          <label>1박 요금 <input type="number" id="fPrice" value="55000"></label>
+          <button type="submit">예약 추가</button>
+          <button type="button" id="addCloseBtn">닫기</button>
+          <span id="addMsg"></span>
+        </form>
+      </div>
+    </div>
+    <h3>예약 목록</h3>
+    <div class="tablewrap"><table id="bookingTable"><thead><tr><th>예약</th><th>객실</th><th>채널</th><th>손님</th><th>기간</th><th>요금</th><th>상태</th><th></th></tr></thead><tbody></tbody></table></div>
+    <h3>Google Calendar 가져오기 (.ics)</h3>
+    <p><a href="/api/calendar/sample.ics" download>샘플 .ics 다운로드</a> — Google Calendar에서 내보낸 .ics를 아래에 붙여넣으면 파싱 결과(후보)를 보여줍니다. 실제 예약으로 확정하지 않습니다.</p>
+    <textarea id="icsText" rows="4" placeholder="BEGIN:VCALENDAR …"></textarea><br>
+    <button id="icsBtn">.ics 파싱 (dry-run)</button>
+    <div id="icsOut"></div>
+  </section>
+
+  <section id="tab-pricing" class="tabpage">
+    <h2>가격 규칙</h2>
+    <div id="rules"></div>
+    <h3>규칙 추가</h3>
+    <form id="ruleForm" class="form">
+      <label>이름 <input id="rName" placeholder="예: 잔여 1실 이하 +20%" required></label>
+      <label>임계값(잔여실) <input type="number" id="rThreshold" value="2"></label>
+      <label>비교 <select id="rCompare"><option value="<=">&lt;=</option><option value=">=">&gt;=</option></select></label>
+      <label>범위 <select id="rScope"><option value="type">객실 타입별</option><option value="all">전체</option></select></label>
+      <label>인상 % <input type="number" id="rRaise" value="15"></label>
+      <label>할인 % <input type="number" id="rLower" value="0"></label>
+      <button type="submit">규칙 추가</button>
+    </form>
+    <h2>시뮬레이션 (dry-run — 실제 가격을 바꾸지 않음)</h2>
+    <div class="form">
+      <label>날짜 <input type="date" id="simDate" value="2026-12-12"></label>
+      <label>객실 타입 <select id="simType"></select></label>
+      <button id="simBtn">시뮬레이션 실행</button>
+    </div>
+    <div id="simOut"></div>
+  </section>
+
+  <section id="tab-competitors" class="tabpage">
+    <h2>경쟁가 대시보드</h2>
+    <div class="form">
+      <label>반경 <input type="number" id="radiusInput" value="3" min="1" max="20" step="0.5"> km</label>
+      <button id="radiusBtn">반경 적용</button>
+    </div>
+    <div class="tablewrap"><table id="compTable"><thead><tr><th>모텔</th><th>거리</th><th>평일</th><th>주말</th><th>당일</th><th>내 평일가와 차이</th><th>추천 평일가</th></tr></thead><tbody></tbody></table></div>
+    <div id="compChart" class="chart"></div>
+    <h3>경쟁 모텔 추가</h3>
+    <form id="compForm" class="form">
+      <label>이름 <input id="cName" placeholder="○○모텔" required></label>
+      <label>거리(km) <input type="number" id="cDist" value="1" step="0.1"></label>
+      <label>평일 <input type="number" id="cWeekday" value="50000"></label>
+      <label>주말 <input type="number" id="cWeekend" value="65000"></label>
+      <label>당일 <input type="number" id="cSame" value="55000"></label>
+      <button type="submit">추가</button>
+    </form>
+  </section>
+  </div>
+  <div id="main-rooms" class="mainpage">
+    <section>
+      <h2>객실관리</h2>
+      <div class="embed">
+        <b>해밀스테이 · 객실 화면</b>
+        <span class="url" id="roomsScreenUrl">https://williams-dive-contributing-aspects.trycloudflare.com/</span>
+        <a class="go" id="roomsScreenLink" href="https://williams-dive-contributing-aspects.trycloudflare.com/" target="_blank" rel="noopener">객실 화면 열기</a>
+        <p class="embed-note">직접 가져오면 403이라 화면을 안에 넣지 못하고 링크로 연결합니다. 주소는 설정 탭에서 바꿀 수 있습니다.</p>
+      </div>
+      <h3>객실 상태 (입실/퇴실/청소)</h3>
+      <p class="note">오늘 기준 객실 상태입니다. 입실/퇴실 버튼을 누르면 해당 객실의 예약 상태가 바뀝니다.</p>
+      <table id="roomControlTable"><thead><tr><th>객실</th><th>타입</th><th>상태</th><th>오늘 손님</th><th>관리</th></tr></thead><tbody></tbody></table>
+    </section>
+  </div>
+  <div id="main-settings" class="mainpage">
+    <section>
+      <h2>설정</h2>
+      <form id="settingsForm" class="form">
+        <label>객실 화면 외부 URL <input id="setRoomsScreen" placeholder="https://williams-dive-contributing-aspects.trycloudflare.com/"></label>
+        <label>대시보드 외부 URL <input id="setDashboard" placeholder="https://… (없으면 비워둠)"></label>
+        <label>경쟁 모텔 반경(km) <input type="number" id="setRadius" value="3" step="0.5"></label>
+        <label><input type="checkbox" id="setAutoClose"> 15실 차면 채널 자동 마감 (autoCloseChannels) — 기본 꺼짐</label>
+        <div id="bridgeStatus" class="summary">브리지 연결 상태: 확인 중…</div>
+        <h3>채널 파트너 계정</h3>
+        <p class="hint">파트너 사이트 계정 아이디만 저장합니다. 비밀번호는 여기에 입력하지 않습니다. 비워두면 현행 유지됩니다.</p>
+        <label>아고다 파트너 계정 <input id="setAcct-agoda" placeholder="현행 유지"></label>
+        <label>여기어때 파트너 계정 <input id="setAcct-yeogi" placeholder="현행 유지"></label>
+        <label>놀 파트너 계정 <input id="setAcct-nol" placeholder="현행 유지"></label>
+        <label>꿀스테이 파트너 계정 <input id="setAcct-kkulstay" placeholder="현행 유지"></label>
+        <label>네이버 파트너 계정 <input id="setAcct-naver" placeholder="현행 유지"></label>
+        <button type="submit">설정 저장</button>
+        <span id="settingsMsg"></span>
+      </form>
+    </section>
+  </div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
