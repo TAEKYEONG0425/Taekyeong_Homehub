@@ -137,6 +137,54 @@ test('상시 호출 — 서버가 /lib/wake.mjs를 자바스크립트로 내보�
   assert.equal((await fetch(`${s.base}/server.mjs`)).status, 404);
 });
 
+test('상시 호출 — index.html의 app.js는 defer(또는 module)로 실려 모듈보다 먼저 실행되지 않는다', () => {
+  const tag = html.match(/<script\b[^>]*\bsrc="app\.js[^"]*"[^>]*>/);
+  assert.ok(tag, 'index.html에 app.js 스크립트 태그가 없습니다.');
+  const attrs = tag[0];
+  // type="module"은 표준상 항상 defer로 실행되므로, 동기 app.js가 먼저 돌면
+  // window.HomehubWake가 아직 없어 supported()가 모든 브라우저에서 false가 된다.
+  assert.ok(
+    /\bdefer\b/.test(attrs) || /type="module"/.test(attrs),
+    `app.js에 defer(또는 type="module")가 없습니다: ${attrs}`,
+  );
+  // 호출어 모듈도 여전히 module로 실려야 둘 다 "파싱 후" 순서(문서 순서)로 실행된다.
+  assert.match(html, /<script\s+type="module"\s+src="lib\/wake\.mjs/);
+});
+
+test('상시 호출 — app.js·호출어 모듈·스타일의 캐시 버전이 같이 올라간다', () => {
+  const version = (pattern) => {
+    const found = html.match(pattern);
+    assert.ok(found, `index.html에서 버전을 찾지 못했습니다: ${pattern}`);
+    return found[1];
+  };
+  const app = version(/src="app\.js\?v=([^"]+)"/);
+  const wake = version(/src="lib\/wake\.mjs\?v=([^"]+)"/);
+  const style = version(/href="style\.css\?v=([^"]+)"/);
+  assert.equal(new Set([app, wake, style]).size, 1, `버전이 다릅니다: app=${app} wake=${wake} style=${style}`);
+  assert.equal(app, '2026-12-11b');
+});
+
+test('상시 호출 — app.js가 먼저 실행돼도 나중에 붙은 모듈을 알아본다(옛 캐시 대비)', () => {
+  const FakeRec = fakeRecognition();
+  // 일부러 HomehubWake 없이 app.js를 먼저 실행한다 — 옛 index.html이 캐시에 남은 상황.
+  const { sandbox } = createHarness(html, { globals: { SpeechRecognition: FakeRec } });
+  const engine = sandbox.HomeHub.Wake;
+  assert.equal(engine.supported, false);
+  assert.equal(engine.enable(), false, '모듈이 없는데 상시 호출을 켰다고 했어요');
+  assert.equal(engine.state, 'unsupported');
+
+  sandbox.HomehubWake = wakeApi; // 모듈이 늦게 도착 — 한 번 잡아 둔 core가 아니라 지금 값을 봐야 한다.
+  assert.equal(engine.supported, true, '늦게 붙은 호출어 모듈(window.HomehubWake)을 못 알아봤어요');
+  assert.equal(engine.enable(), true, '모듈이 붙었는데도 상시 호출을 켜지 못했어요');
+  assert.equal(engine.on, true);
+  const rec = FakeRec.instances.find((item) => item.continuous === true);
+  assert.ok(rec, '모듈이 늦게 붙었을 때 인식기를 만들지 않았어요');
+
+  heard(rec, '금콩아');
+  assert.equal(engine.state, 'awake');
+  assert.equal(engine.awaiting, true);
+});
+
 /* ------------------------------------------------- 화면 안에서의 동작(가짜 마이크) */
 
 function fakeRecognition() {

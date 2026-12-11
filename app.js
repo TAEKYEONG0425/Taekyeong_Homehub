@@ -5944,13 +5944,21 @@ function stopListening() {
  * 호출어 판별은 lib/wake.mjs(window.HomehubWake)가 맡는다 — 단위 테스트하는 그 규칙 그대로.
  */
 const Wake = (() => {
-  const core = (typeof window !== 'undefined' && window.HomehubWake) || null;
+  /**
+   * 호출어 모듈(window.HomehubWake)은 그때그때 찾는다.
+   * app.js가 defer로 실려 정상이라면 늘 있지만, 옛 index.html이 캐시에 남아 있거나
+   * 모듈 로딩이 늦는 경우 app.js가 먼저 돌 수 있다. 그때 한 번만 캡처하면 core가
+   * null로 굳어 supported()가 모든 브라우저에서 false가 된다("지원하지 않음" 버그).
+   */
+  function getCore() {
+    return (typeof window !== 'undefined' && window.HomehubWake) || null;
+  }
   const Rec = typeof window !== 'undefined'
     ? (window.SpeechRecognition || window.webkitSpeechRecognition)
     : null;
   const STORE_KEY = 'homehub.wake';
-  const ANSWER = (core && core.WAKE_ANSWER) || '네, 말씀하세요.';
-  const TIMEOUT_MS = (core && core.WAKE_TIMEOUT_MS) || 11000;
+  const ANSWER_FALLBACK = '네, 말씀하세요.';
+  const TIMEOUT_FALLBACK_MS = 11000;
   const RESTART_MS = 700;
   const MAX_RESTART_MS = 15000;
   /** TTS가 끝났다는 신호를 못 받아도 이 시간이 지나면 다시 듣는다. */
@@ -5996,7 +6004,20 @@ const Wake = (() => {
   let lastCommand = '';
 
   function supported() {
+    const core = getCore();
     return Boolean(Rec && core);
+  }
+
+  /** 모듈이 주는 대답 문구("네, 말씀하세요.") — 모듈이 아직 없으면 같은 기본값. */
+  function wakeAnswer() {
+    const core = getCore();
+    return (core && core.WAKE_ANSWER) || ANSWER_FALLBACK;
+  }
+
+  /** 호출어만 들은 뒤 명령을 기다리는 시간 — 모듈값(11초)과 같게 둔다. */
+  function wakeTimeoutMs() {
+    const core = getCore();
+    return (core && core.WAKE_TIMEOUT_MS) || TIMEOUT_FALLBACK_MS;
   }
 
   function readStoredOn() {
@@ -6178,6 +6199,7 @@ const Wake = (() => {
   }
 
   function decide(text) {
+    const core = getCore();
     const found = core ? core.detectWake(text) : { woken: false, command: '' };
     if (awaiting) {
       // 명령 대기 중 — 다음 말은 호출어 없이도 그대로 명령으로 본다.
@@ -6241,7 +6263,7 @@ const Wake = (() => {
       hideVoiceLive(1200);
       setState(on ? 'idle' : 'off');
       setBubble('idle', '"금콩아"라고 부르면 바로 받을게요', 5000);
-    }, TIMEOUT_MS);
+    }, wakeTimeoutMs());
   }
 
   /**
@@ -6251,7 +6273,7 @@ const Wake = (() => {
   function sayAnswer(after) {
     pause('answer');
     pendingAfterSpeech = typeof after === 'function' ? after : null;
-    const spoke = TTS.speak(ANSWER);
+    const spoke = TTS.speak(wakeAnswer());
     if (!spoke) {
       // 음소거·미지원이면 소리 없이 바로 다음 말을 듣는다.
       resume('answer');
@@ -6290,13 +6312,37 @@ const Wake = (() => {
     if (typeof after === 'function') after();
   }
 
+  /**
+   * 인식기를 만든다. init()이 모듈보다 먼저 돌아 건너뛰었어도,
+   * enable()을 누르는 시점에 모듈이 붙어 있으면 여기서 다시 연다.
+   */
+  function openRec() {
+    if (rec) return true;
+    if (!supported()) return false;
+    try {
+      rec = new Rec();
+      rec.lang = 'ko-KR';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.onstart = onStart;
+      rec.onresult = onResult;
+      rec.onerror = onError;
+      rec.onend = onEnd;
+    } catch (_) {
+      rec = null;
+      return false;
+    }
+    return true;
+  }
+
   function enable() {
-    if (!supported()) {
+    if (!supported() || !openRec()) {
       on = false;
       blocked = true;
       store(false);
       setState('unsupported');
-      toast(core
+      toast(getCore()
         ? '이 브라우저는 음성 인식을 지원하지 않아 "금콩아" 상시 호출을 켤 수 없어요'
         : '상시 호출 준비를 못 했어요. 화면을 새로 고친 뒤 다시 시도해 주세요', 'warn');
       return false;
@@ -6381,18 +6427,7 @@ const Wake = (() => {
       setState('unsupported');
       return;
     }
-    try {
-      rec = new Rec();
-      rec.lang = 'ko-KR';
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-      rec.onstart = onStart;
-      rec.onresult = onResult;
-      rec.onerror = onError;
-      rec.onend = onEnd;
-    } catch (_) {
-      rec = null;
+    if (!openRec()) {
       blocked = true;
       on = false;
       setState('unsupported');
