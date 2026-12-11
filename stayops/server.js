@@ -130,6 +130,12 @@ const datesInRange = D.datesInRange;
   for (const b of channelBlocks) {
     if (b.active && b.date < today) { b.active = false; b.retiredAt = new Date().toISOString(); changed = true; }
   }
+  // 지난 날짜에 남은 승인 대기·브리지 대기 작업도 정리한다(오늘 화면에 과거 작업이 쌓이지 않게).
+  for (const j of state.channelJobs || []) {
+    if (['needs_approval', 'pending_bridge'].includes(j.status) && j.date && j.date < today) {
+      j.status = 'expired'; j.note = '지난 날짜 작업 자동 정리'; j.updatedAt = new Date().toISOString(); changed = true;
+    }
+  }
   if (changed) persist();
 })();
 // 해당 날짜에 확정된 숙박 예약(미배정 포함, 대실 제외) — 수요 건수 기준.
@@ -144,7 +150,9 @@ const PARTNER_CHANNELS = ['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'];
 // channelControlLog에도 auto-close/auto-reopen으로 남긴다.
 function refreshAutoBlocks(dates) {
   const changes = [];
+  const todayStr = fmt(new Date());
   for (const dateStr of [...new Set(dates)]) {
+    if (dateStr < todayStr) continue; // 지난 날짜는 채널을 닫을 필요가 없다
     const count = bookingsOnDate(dateStr).length;
     const active = channelBlocks.find(b => b.date === dateStr && b.active);
     if (count >= 15 && !active) {

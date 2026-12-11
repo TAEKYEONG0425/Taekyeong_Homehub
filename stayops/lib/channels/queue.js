@@ -11,7 +11,7 @@
 const crypto = require('crypto');
 
 const ACTIONS = ['close-today', 'open-today', 'sync'];
-const STATUSES = ['needs_approval', 'pending_bridge', 'claimed', 'running', 'done', 'failed'];
+const STATUSES = ['needs_approval', 'pending_bridge', 'claimed', 'running', 'done', 'failed', 'expired'];
 const LEASE_MS = 120000;
 
 let counter = 0;
