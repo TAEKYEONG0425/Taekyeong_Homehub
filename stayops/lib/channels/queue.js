@@ -82,6 +82,9 @@ function listJobs(state, { status, channel, limit = 20 } = {}) {
   if (status) {
     const want = String(status).split(',').map((s) => s.trim()).filter(Boolean);
     list = list.filter((j) => want.includes(j.status));
+  } else {
+    // 상태를 지정하지 않은 기본 목록(화면·브리지 폴링)에는 정리된 지난 작업을 넣지 않는다.
+    list = list.filter((j) => j.status !== 'expired');
   }
   if (channel) list = list.filter((j) => j.channel === channel);
   list.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
