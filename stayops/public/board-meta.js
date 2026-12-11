@@ -17,7 +17,37 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const TYPE_LABEL = { DLX: '디럭스', MINI: '미니룸' };
 
-  // ---- 1박 기본 요금 (태경님 확정 2026-12-11) -----------------------------
+  // ---- 호실 연장 (태경님 2026-12-11) ---------------------------------------
+  // 퇴실 11시 기준으로 1시간 30분(12:30) · 3시간(14:00) · 5시간(16:00) 연장.
+  // 카드에는 '연장 1시간 30분 (12:30) · 결제필요'처럼 보여 준다.
+  const CHECKOUT_HOUR = 11;
+  const EXTENSION_OPTIONS = [
+    { minutes: 90, label: '1시간 30분' },
+    { minutes: 180, label: '3시간' },
+    { minutes: 300, label: '5시간' },
+  ];
+  function extensionOption(minutes) {
+    const m = Number(minutes);
+    return EXTENSION_OPTIONS.find(o => o.minutes === m) || null;
+  }
+  function extensionLabel(minutes) {
+    const o = extensionOption(minutes);
+    return o ? o.label : (Number(minutes) || 0) + '분';
+  }
+  // 11:00 + 분 → 'HH:MM'
+  function extensionUntil(minutes) {
+    const total = CHECKOUT_HOUR * 60 + (Number(minutes) || 0);
+    const h = Math.floor(total / 60) % 24, m = total % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+  }
+  function extensionPayment(payment) { return payment === 'paid' ? '결제완료' : '결제필요'; }
+  // '연장 1시간 30분 (12:30) · 결제필요'
+  function extensionText(ext) {
+    if (!ext || !ext.minutes) return '';
+    const until = ext.until || extensionUntil(ext.minutes);
+    return `연장 ${extensionLabel(ext.minutes)} (${until}) · ${extensionPayment(ext.payment)}`;
+  }
+
   // 일~목(평일) 50,000원 / 금요일 65,000원 / 토요일 90,000원.
   // 예약 추가 모달이 체크인 요일을 보고 1박 요금을 자동으로 채운다.
   // (여러 박이면 박마다 요일 요금을 더해 합계·1박 평균을 낸다.)
@@ -265,6 +295,13 @@
     WEEKDAY_NAMES: WEEKDAY_NAMES,
     nightlyRate: nightlyRate,
     stayQuote: stayQuote,
+    CHECKOUT_HOUR: CHECKOUT_HOUR,
+    EXTENSION_OPTIONS: EXTENSION_OPTIONS,
+    extensionOption: extensionOption,
+    extensionLabel: extensionLabel,
+    extensionUntil: extensionUntil,
+    extensionPayment: extensionPayment,
+    extensionText: extensionText,
     toKoreanName: toKoreanName,
     formatGuestNameKo: formatGuestNameKo,
     isDayuse: isDayuse,

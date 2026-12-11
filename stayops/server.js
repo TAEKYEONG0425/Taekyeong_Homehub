@@ -12,6 +12,8 @@ const { loadState, saveState } = require('./lib/store');
 const { parseIcs, SAMPLE_ICS } = require('./lib/ics');
 const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
 const { parseCalendarTitle, buildCalendarTitle, titleForRoom, isOurRoomNumber } = require('./lib/calendar');
+const boardMeta = require('./public/board-meta');
+const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boardMeta;
 const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
 
@@ -504,7 +506,7 @@ async function pushCalendarWrites(writes) {
 //  - 이미 반영된 쓰기는 같은 scheduleat로 되돌림 쓰기를 새로 넣어 1분 뒤 원위치한다.
 const UNDO_KEEP = 20;
 function snapshotBooking(b) {
-  return { id: b.id, roomId: b.roomId || null, assignment: b.assignment || null, calendarTitle: b.calendarTitle || null };
+  return { id: b.id, roomId: b.roomId || null, assignment: b.assignment || null, calendarTitle: b.calendarTitle || null, extension: b.extension ? { ...b.extension } : null };
 }
 function newUndoCollector() {
   const map = new Map();
@@ -564,7 +566,9 @@ function undoLastChange() {
     // assignment는 호실에서 다시 정한다 — 미배정으로 돌아가면 반드시 unassigned다.
     b.assignment = snap.roomId ? (snap.assignment || 'assigned') : 'unassigned';
     b.calendarTitle = snap.calendarTitle;
-    restored.push({ id: b.id, guestName: b.guestName, roomId: b.roomId, assignment: b.assignment, calendarTitle: b.calendarTitle });
+    // 호실 연장도 스냅샷이 담고 있으면 함께 되돌린다(연장·연장취소 실행취소)
+    if ('extension' in snap) b.extension = snap.extension ? { ...snap.extension } : null;
+    restored.push({ id: b.id, guestName: b.guestName, roomId: b.roomId, assignment: b.assignment, calendarTitle: b.calendarTitle, extension: b.extension || null });
   }
   // 이 변경이 만든(또는 이 변경에 딸린) 캘린더 쓰기 정리
   const cancelled = [], reverts = [], settled = [];
@@ -1235,6 +1239,47 @@ const server = http.createServer(async (req, res) => {
         calendarDelaySec: Math.round(CAL_DELAY_MS / 1000),
         undo: { count: undoHistory.length, summary: `${aRoom.number}호 ↔ ${bRoom.number}호 맞바꾸기` },
         overbooked: [a.id, b.id].filter(id => over.has(id)),
+      });
+    }
+    // ---- 호실 연장 (태경님 2026-12-11) ------------------------------------
+    // POST /api/bookings/:id/extension  {minutes:90|180|300, payment:'needed'|'paid'}
+    //   → 그 예약에 연장 상태 저장(호실 바탕 머스타드, 카드에 '연장 1시간 30분 (12:30) · 결제필요')
+    // POST /api/bookings/:id/extension  {cancel:true} → 연장 해제
+    // 둘 다 state.json에 남아 가족 모든 폰에서 같이 보이고, 실행취소 스택에도 쌓인다.
+    if (p.startsWith('/api/bookings/') && p.endsWith('/extension') && req.method === 'POST') {
+      const id = p.split('/')[3];
+      const b = bookings.find(x => x.id === id);
+      if (!b) return send(res, 404, { error: '예약이 없습니다.' });
+      if (b.status !== 'confirmed') return send(res, 409, { error: '취소된 예약은 연장할 수 없습니다.', code: 'not_confirmed' });
+      if (!b.roomId) return send(res, 400, { error: '미배정 예약은 연장할 수 없습니다. 먼저 호실을 배정해 주세요.', code: 'unassigned' });
+      const body = await readJson(req);
+      const before = newUndoCollector();
+      before.snap(b);
+      const room = roomById(b.roomId);
+      const roomLabel = room ? room.number + '호' : b.roomId;
+      let summary;
+      if (body.cancel === true || body.cancel === 'true') {
+        if (!b.extension) return send(res, 400, { error: '이 호실에는 걸린 연장이 없습니다.', code: 'no_extension' });
+        summary = `${roomLabel} ${b.guestName} 연장 취소`;
+        b.extension = null;
+      } else {
+        const minutes = Number(body.minutes);
+        if (![90, 180, 300].includes(minutes)) {
+          return send(res, 400, { error: '연장 시간은 90(1시간 30분) · 180(3시간) · 300(5시간)분만 됩니다.', code: 'bad_minutes' });
+        }
+        const payment = body.payment === 'paid' ? 'paid' : 'needed';
+        const until = extensionUntil(minutes);
+        b.extension = { minutes, until, payment, at: new Date().toISOString() };
+        summary = `${roomLabel} ${b.guestName} 연장 ${extensionLabel(minutes)} (${until}) · ${payment === 'paid' ? '결제완료' : '결제필요'}`;
+      }
+      const entry = pushUndoEntry('extension', summary, before.list, []);
+      persist();
+      return send(res, 200, {
+        ok: true,
+        booking: { id: b.id, roomId: b.roomId, guestName: b.guestName, extension: b.extension || null },
+        extension: b.extension || null,
+        extensionText: b.extension ? extensionText(b.extension) : '',
+        undo: { count: undoHistory.length, summary: entry.summary },
       });
     }
     // ---- 실행취소 (직전 배정·이동·맞바꾸기·연쇄이동을 즉시 원상 복구) ----------
