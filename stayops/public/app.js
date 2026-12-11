@@ -49,9 +49,17 @@ $('#settingsForm').onsubmit = async e => {
 };
 
 let isSampleData = true;
+let dateDefaultsApplied = false;
 async function loadAll() {
   const st = await api('/api/status');
   isSampleData = !!st.sampleData;
+  // 첫 로드에서 '오늘' 기준으로 달력·수기 예약 날짜를 맞춘다 (하드코딩 날짜 방지).
+  if (!dateDefaultsApplied) {
+    dateDefaultsApplied = true;
+    if ($('#baseDate')) $('#baseDate').value = st.today;
+    if ($('#fIn')) $('#fIn').value = st.today;
+    if ($('#fOut')) $('#fOut').value = addDays(st.today, 1);
+  }
   $('#motelName').textContent = st.motelName + ' · 오늘 ' + st.today + ' · 잔여 ' + st.remainingToday + '/' + st.roomsTotal + '실'
     + (st.overbookedCount ? ' · 오버부킹 ' + st.overbookedCount + '건' : '') + (st.unassignedCount ? ' · 미배정 ' + st.unassignedCount + '건' : '');
   // 실제 캘린더 데이터면 머리말의 '샘플 데이터' 표기를 바꾼다.
@@ -88,7 +96,7 @@ async function loadAll() {
 function renderCalendar() {
   const view = $('#viewSel').value;
   const days = view === 'day' ? 1 : view === 'week' ? 7 : 14;
-  const base = $('#baseDate').value || '2026-12-11';
+  const base = $('#baseDate').value || new Date().toISOString().slice(0, 10);
   const dates = dateList(base, days);
   const tf = $('#typeFilter').value, cf = $('#channelFilter').value;
   // 타입 미확인 객실(null)은 어떤 타입 필터에서도 함께 보여준다 (호실별 타입 확정 전).
