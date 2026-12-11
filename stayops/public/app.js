@@ -302,7 +302,7 @@ function renderCloseBar() {
   }
 }
 
-// ---- 주간 달력 (일자로 길게 7일) --------------------------------------------
+// ---- 주간 달력 (일자로 길게 7일) — 연박은 하나의 긴 바로 이어서 표시 --------
 function bookingsOn(d, roomId) {
   const cf = $('#channelFilter').value;
   return bookings.filter(b => b.status === 'confirmed'
@@ -310,32 +310,70 @@ function bookingsOn(d, roomId) {
     && (b.kind === 'dayuse' ? b.checkIn === d : (b.checkIn <= d && d < b.checkOut))
     && (!cf || b.channel === cf));
 }
+// 예약은 날짜 칸마다 따로 그리지 않고, 체크인~체크아웃-1박을 하나의 바로
+// 날짜 칸에 걸쳐 한 번만 그린다. 대실은 당일 1칸.
+function dayIdx(dates, d) {
+  return Math.round((new Date(d + 'T00:00:00') - new Date(dates[0] + 'T00:00:00')) / 86400000);
+}
+function visibleInWeek(b, dates) {
+  const start = dates[0], end = dates[dates.length - 1];
+  if (b.kind === 'dayuse') return b.checkIn >= start && b.checkIn <= end;
+  return b.checkIn <= end && b.checkOut > start;
+}
+function barSpan(b, dates) {
+  const n = dates.length;
+  if (b.kind === 'dayuse') {
+    const i = Math.max(0, Math.min(n - 1, dayIdx(dates, b.checkIn)));
+    return { start: i, span: 1, contL: false, contR: false };
+  }
+  const start = Math.max(0, dayIdx(dates, b.checkIn));
+  const end = Math.min(n - 1, dayIdx(dates, b.checkOut) - 1);
+  return { start, span: Math.max(1, end - start + 1), contL: b.checkIn < dates[0], contR: dayIdx(dates, b.checkOut) > n };
+}
+function assignLanes(bars) {
+  const lanes = [];
+  for (const bar of bars) {
+    let li = lanes.findIndex(lane => !lane.some(o => o.start <= bar.end && bar.start <= o.end));
+    if (li === -1) { lanes.push([bar]); li = lanes.length - 1; }
+    else lanes[li].push(bar);
+    bar.lane = li;
+  }
+  return lanes.length;
+}
 function renderWeekly() {
   const dates = dateList(baseDate, 7);
   const tf = $('#typeFilter').value;
+  const cf = $('#channelFilter').value;
   const roomById = Object.fromEntries(rooms.map(r => [r.id, r]));
   const obDates = overbookedDates(dates);
-  let html = '';
-  for (const d of dates) {
-    const dayBookings = bookingsOn(d).filter(b => {
-      const r = roomById[b.roomId];
-      return !tf || !r || !r.typeId || r.typeId === tf;
-    });
-    // 같은 호실에 2건 이상이면 "방 이동"으로만 표시 (오버부킹 아님)
-    const roomCount = {};
-    dayBookings.forEach(b => { if (b.roomId) roomCount[b.roomId] = (roomCount[b.roomId] || 0) + 1; });
-    html += `<div class="weekday"><div class="weekday-head">${d.slice(5, 7)}/${d.slice(8)} (${weekdayOf(d)})${d === todayStr ? ' · 오늘' : ''}${obDates.has(d) ? '<span class="ob-badge">오버부킹!</span>' : ''}</div>`;
-    if (dayBookings.length) {
-      html += dayBookings.map(b => {
-        const tag = b.kind === 'dayuse' && b.timeRange ? ` 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : '';
-        const moveTag = b.roomId && roomCount[b.roomId] > 1 ? `<br><span class="wbk-tag move">방 이동</span>` : '';
-        return `<div class="wbk" style="background:${chColor(b.channel)}"><span class="wbk-room">${b.roomId ? roomNo(b.roomId) : '미배정'}</span> <span class="wbk-ch">${chName(b.channel)}</span>${b.guestName ? `<br><span class="wbk-name">${b.guestName}</span>` : ''}${tag ? `<br><span class="wbk-tag">${tag}</span>` : ''}${moveTag}</div>`;
-      }).join('');
-    } else {
-      html += '<div class="wempty">예약 없음</div>';
+  const visible = bookings.filter(b => b.status === 'confirmed'
+    && (!cf || b.channel === cf)
+    && (!tf || !b.roomId || !roomById[b.roomId] || !roomById[b.roomId].typeId || roomById[b.roomId].typeId === tf)
+    && visibleInWeek(b, dates));
+  // 체크인 순, 긴 연박 먼저 (레인이 예쁘게 쌓이게)
+  visible.sort((a, b) => a.checkIn.localeCompare(b.checkIn) || b.checkOut.localeCompare(a.checkOut) || (a.id < b.id ? -1 : 1));
+  const bars = visible.map(b => {
+    const s = barSpan(b, dates);
+    return { b, ...s, end: s.start + s.span - 1, lane: 0 };
+  });
+  assignLanes(bars);
+  let html = '<div class="weekgrid">';
+  dates.forEach((d, i) => {
+    html += `<div class="weekday-head" style="grid-column:${i + 1};grid-row:1">${d.slice(5, 7)}/${d.slice(8)} (${weekdayOf(d)})${d === todayStr ? ' · 오늘' : ''}${obDates.has(d) ? '<span class="ob-badge">오버부킹!</span>' : ''}</div>`;
+  });
+  if (!bars.length) {
+    html += '<div class="wempty" style="grid-column:1 / -1;grid-row:2">예약 없음</div>';
+  } else {
+    for (const bar of bars) {
+      const b = bar.b;
+      const tag = b.kind === 'dayuse' && b.timeRange ? ` 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : '';
+      const moveTag = bookingHasMove(b) ? '<span class="wbk-tag move">방 이동</span>' : '';
+      const contL = bar.contL ? '<span class="wbk-cont">◀</span>' : '';
+      const contR = bar.contR ? '<span class="wbk-cont">▶</span>' : '';
+      html += `<div class="wbk-bar" data-bid="${b.id}" data-start="${b.checkIn}" data-nights="${bar.span}" style="grid-column:${bar.start + 1} / span ${bar.span};grid-row:${bar.lane + 2};background:${chColor(b.channel)}">${contL}<span class="wbk-ch">${chShort(b.channel)}</span> <span class="wbk-name">${b.guestName || ''}</span> <span class="wbk-room">${b.roomId ? roomNo(b.roomId) : '미배정'}</span>${tag ? `<span class="wbk-tag">${tag}</span>` : ''}${moveTag}${contR}</div>`;
     }
-    html += '</div>';
   }
+  html += '</div>';
   $('#calendar').innerHTML = html;
   const end = dates[dates.length - 1];
   const inRange = bookings.filter(b => b.status === 'confirmed' && b.checkIn <= end && baseDate < b.checkOut).length;
