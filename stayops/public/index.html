@@ -10,6 +10,7 @@
 <header>
   <h1>StayOps <span class="badge">샘플 데이터</span></h1>
   <p id="motelName">모텔 이름 불러오는 중…</p>
+  <p><span id="remainBadge" class="remain-badge">잔여 확인 중…</span></p>
   <p class="note">이 화면의 예약·가격·경쟁가 숫자는 모두 샘플/데모 데이터입니다. 실제 예약이 아닙니다.</p>
   <nav>
     <button class="tab active" data-tab="calendar">통합 달력</button>
@@ -28,6 +29,7 @@
     </div>
     <div id="legend" class="legend"></div>
     <div id="summary" class="summary"></div>
+    <div id="typeRemain" class="type-remain"></div>
     <div id="calendar" class="calendar"></div>
     <h3>예약 추가 (수기)</h3>
     <form id="addForm" class="form">
@@ -41,7 +43,7 @@
       <span id="addMsg"></span>
     </form>
     <h3>예약 목록</h3>
-    <table id="bookingTable"><thead><tr><th>예약</th><th>객실</th><th>채널</th><th>손님</th><th>기간</th><th>요금</th><th>상태</th><th></th></tr></thead><tbody></tbody></table>
+    <div class="tablewrap"><table id="bookingTable"><thead><tr><th>예약</th><th>객실</th><th>채널</th><th>손님</th><th>기간</th><th>요금</th><th>상태</th><th></th></tr></thead><tbody></tbody></table></div>
     <h3>Google Calendar 가져오기 (.ics)</h3>
     <p><a href="/api/calendar/sample.ics" download>샘플 .ics 다운로드</a> — Google Calendar에서 내보낸 .ics를 아래에 붙여넣으면 파싱 결과(후보)를 보여줍니다. 실제 예약으로 확정하지 않습니다.</p>
     <textarea id="icsText" rows="4" placeholder="BEGIN:VCALENDAR …"></textarea><br>
@@ -77,7 +79,7 @@
       <label>반경 <input type="number" id="radiusInput" value="3" min="1" max="20" step="0.5"> km</label>
       <button id="radiusBtn">반경 적용</button>
     </div>
-    <table id="compTable"><thead><tr><th>모텔</th><th>거리</th><th>평일</th><th>주말</th><th>당일</th><th>내 평일가와 차이</th><th>추천 평일가</th></tr></thead><tbody></tbody></table>
+    <div class="tablewrap"><table id="compTable"><thead><tr><th>모텔</th><th>거리</th><th>평일</th><th>주말</th><th>당일</th><th>내 평일가와 차이</th><th>추천 평일가</th></tr></thead><tbody></tbody></table></div>
     <div id="compChart" class="chart"></div>
     <h3>경쟁 모텔 추가</h3>
     <form id="compForm" class="form">

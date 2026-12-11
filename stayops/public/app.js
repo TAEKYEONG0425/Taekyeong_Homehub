@@ -19,6 +19,12 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
 async function loadAll() {
   const st = await api('/api/status');
   $('#motelName').textContent = st.motelName + ' · 오늘 ' + st.today + ' · 잔여 ' + st.remainingToday + '/' + st.roomsTotal + '실';
+  const rb = $('#remainBadge');
+  const rem = st.remainingToday, tot = st.roomsTotal;
+  if (rem <= 0) { rb.className = 'remain-badge danger'; rb.textContent = '만실 — 잔여 0실'; }
+  else if (rem <= 2) { rb.className = 'remain-badge danger'; rb.textContent = '잔여 ' + rem + '실 — 마감 임박!'; }
+  else if (rem <= 4) { rb.className = 'remain-badge warn'; rb.textContent = '잔여 ' + rem + '실 — 얼마 안 남음'; }
+  else { rb.className = 'remain-badge'; rb.textContent = '잔여 ' + rem + '실 / 총 ' + tot + '실'; }
   ({ rooms, roomTypes: types } = await api('/api/rooms'));
   channels = await api('/api/channels');
   bookings = await api('/api/bookings');
@@ -53,6 +59,17 @@ function renderCalendar() {
   }
   $('#calendar').innerHTML = html;
   $('#summary').innerHTML = `<b>${base} ~ ${dates[dates.length - 1]}</b> · 표시 객실 ${list.length}개 · 빈 방 셀 ${remTotal} · 예약 셀 ${occTotal} · 점유율 ${Math.round(occTotal / Math.max(1, occTotal + remTotal) * 100)}% (샘플)`;
+  // 타입별 잔여 (기준일 기준): 1실 이하 빨강, 2실 이하 주황
+  const typeChips = types.map(t => {
+    const tRooms = list.filter(r => r.typeId === t.id);
+    if (!tRooms.length) return '';
+    const tRem = tRooms.filter(r => !bookings.some(x => x.roomId === r.id && x.status === 'confirmed' && x.checkIn <= base && base < x.checkOut)).length;
+    const low = tRem < tRooms.length; // 전실이 비어 있으면 경고 아님
+    const cls = low && tRem <= 1 ? 'chip danger' : low && tRem <= 2 ? 'chip warn' : 'chip';
+    const warn = low && tRem <= 1 ? ' — 얼마 안 남음!' : low && tRem <= 2 ? ' — 주의' : '';
+    return `<span class="${cls}">${t.name} 잔여 ${tRem}/${tRooms.length}실${warn}</span>`;
+  }).join('');
+  $('#typeRemain').innerHTML = typeChips;
 }
 
 function renderBookings() {
@@ -75,8 +92,27 @@ function renderComps() {
     const diff = c.prices.weekday - ours;
     return `<tr><td>${c.name}${c.inRadius ? '' : ' (반경 밖)'}</td><td>${c.distanceKm}km</td><td>${fmt(c.prices.weekday)}</td><td>${fmt(c.prices.weekend)}</td><td>${fmt(c.prices.sameDay)}</td><td>${diff > 0 ? '+' : ''}${fmt(diff)}</td><td>${c.inRadius ? fmt(rec) : '—'}</td></tr>`;
   }).join('');
-  const max = Math.max(ours, ...comps.map(c => c.prices.weekday));
-  $('#compChart').innerHTML = `<div class="bar ours"><i style="height:${ours / max * 120}px"></i>우리(디럭스)<br>${fmt(ours)}</div>` + comps.filter(c => c.inRadius).map(c => `<div class="bar"><i style="height:${c.prices.weekday / max * 120}px"></i>${c.name}<br>${fmt(c.prices.weekday)}</div>`).join('') + `<div class="summary">반경 ${radiusKm}km 내 경쟁가 평일 평균 ${fmt(avg)} · 추천 평일가 ${fmt(rec)} (평균 기준, 최종 가격은 사장 결정)</div>`;
+  const max = Math.max(1, ours, ...comps.map(c => c.prices.weekday));
+  const inSorted = [...inR].sort((a, b) => b.prices.weekday - a.prices.weekday);
+  const minP = inR.length ? Math.min(...inR.map(c => c.prices.weekday)) : 0;
+  const maxP = inR.length ? Math.max(...inR.map(c => c.prices.weekday)) : 0;
+  const barHtml = (price, label, sub, cls) =>
+    `<div class="bar ${cls}"><span class="val">${fmt(price)}</span><div class="barwrap"><i style="height:${Math.max(2, Math.round(price / max * 100))}px"></i></div><span class="lbl">${label}<br>${sub}</span></div>`;
+  $('#compChart').innerHTML =
+    barHtml(ours, '우리(디럭스)', '기준', 'ours') +
+    inSorted.map(c => barHtml(c.prices.weekday, c.name, c.distanceKm + 'km', '')).join('') +
+    (avg > 0 ? `<div class="avg-line" id="avgLine"><span>평균 ${fmt(avg)}</span></div>` : '') +
+    `<div class="summary">반경 ${radiusKm}km 내 ${inR.length}곳 · 평일 최저 ${fmt(minP)} · 최고 ${fmt(maxP)} · 평균 ${fmt(avg)} · 추천 평일가 ${fmt(rec)} (평균 기준, 최종 가격은 사장 결정)</div>`;
+  // 평균선 위치: 실제 렌더된 막대 영역 기준으로 측정해 배치 (반응형 대응)
+  const avgEl = document.getElementById('avgLine');
+  if (avgEl) {
+    const chartEl = $('#compChart');
+    const wrap = chartEl.querySelector('.barwrap');
+    if (wrap) {
+      const cr = chartEl.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      avgEl.style.top = (wr.bottom - cr.top - avg / max * 100) + 'px';
+    }
+  }
 }
 
 $('#viewSel').onchange = renderCalendar; $('#typeFilter').onchange = renderCalendar; $('#channelFilter').onchange = renderCalendar; $('#baseDate').onchange = renderCalendar;

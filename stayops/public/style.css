@@ -1,16 +1,17 @@
+*{box-sizing:border-box}
 body{font-family:system-ui,-apple-system,'Malgun Gothic',sans-serif;margin:0;background:#f4f6f8;color:#222}
 header{background:#1a2a3a;color:#fff;padding:16px 20px}
 header h1{margin:0;font-size:22px}
 .badge{background:#ffb300;color:#222;border-radius:4px;padding:2px 8px;font-size:12px;vertical-align:middle}
 .note{color:#ffd54f;font-size:13px}
-nav{margin-top:10px}
-.tab{background:#2c4a63;color:#fff;border:0;padding:8px 14px;margin-right:6px;border-radius:6px;cursor:pointer}
+nav{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
+.tab{background:#2c4a63;color:#fff;border:0;padding:8px 14px;border-radius:6px;cursor:pointer}
 .tab.active{background:#ffb300;color:#222;font-weight:700}
-main{padding:16px 20px;max-width:1100px}
+main{padding:16px 20px;max-width:1100px;margin:0 auto}
 .tabpage{display:none}.tabpage.active{display:block}
 .controls,.form{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}
 label{font-size:14px}
-input,select,textarea{padding:6px;border:1px solid #bbb;border-radius:4px}
+input,select,textarea{padding:6px;border:1px solid #bbb;border-radius:4px;max-width:100%}
 button{padding:7px 12px;border:0;border-radius:6px;background:#1a7f4b;color:#fff;cursor:pointer}
 button:hover{opacity:.9}
 .legend{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
@@ -19,14 +20,69 @@ button:hover{opacity:.9}
 .calendar{display:grid;gap:6px;overflow-x:auto}
 .cal-row{display:grid;grid-template-columns:110px repeat(14,90px);gap:4px;align-items:center}
 .cal-head{font-weight:700;font-size:12px}
+.cal-row>div:first-child{position:sticky;left:0;background:#f4f6f8;z-index:2;padding:4px;border-radius:4px}
+.cal-head>div:first-child{background:#f4f6f8}
 .cell{border:1px solid #ddd;border-radius:4px;padding:4px;min-height:34px;font-size:12px;background:#fff}
 .cell.free{background:#e8f5e9}
 .cell.booked{color:#fff;font-weight:600}
+.tablewrap{overflow-x:auto;margin:10px 0}
+.tablewrap table{min-width:640px}
 table{border-collapse:collapse;width:100%;background:#fff}
 th,td{border:1px solid #ddd;padding:6px 8px;font-size:13px;text-align:left}
 th{background:#eef2f5}
-.chart{display:flex;align-items:flex-end;gap:12px;height:160px;background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;margin:12px 0}
-.bar{flex:1;text-align:center;font-size:12px}
-.bar i{display:block;background:#1a7f4b;border-radius:4px 4px 0 0;margin:0 auto;width:60%}
+.chart{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;min-height:170px;background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px 12px 8px;margin:12px 0;overflow-x:auto}
+.chart .summary{flex:1 1 100%;margin:8px 0 0}
+.bar{flex:1 0 64px;min-width:64px;text-align:center;font-size:12px;display:flex;flex-direction:column;justify-content:flex-end}
+.bar .val{font-weight:700;font-size:12px}
+.barwrap{height:110px;display:flex;align-items:flex-end;justify-content:center}
+.bar i{display:block;background:#1a7f4b;border-radius:4px 4px 0 0;width:60%;min-height:2px}
 .bar.ours i{background:#ffb300}
+.bar .lbl{font-size:11px;color:#555;line-height:1.35;margin-top:4px}
+.bar.ours .lbl{font-weight:700;color:#222}
+.avg-line{position:absolute;left:12px;right:12px;border-top:2px dashed #c62828;pointer-events:none}
+.avg-line span{position:absolute;right:0;top:-18px;font-size:11px;color:#c62828;background:#fff;padding:0 4px;white-space:nowrap}
 textarea{width:100%}
+/* 잔여 객실 경고 배지 */
+.remain-badge{display:inline-block;margin:8px 0 0;padding:5px 12px;border-radius:20px;font-size:14px;font-weight:700;background:#e8f5e9;color:#1b5e20;border:1px solid #a5d6a7}
+.remain-badge.warn{background:#fff3e0;color:#e65100;border-color:#ffcc80}
+.remain-badge.danger{background:#fdecea;color:#b71c1c;border-color:#ef9a9a;animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(183,28,28,.35)}50%{box-shadow:0 0 0 6px rgba(183,28,28,0)}}
+/* 타입별 잔여 칩 */
+.type-remain{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.type-remain .chip{background:#fff;border:1px solid #ddd;border-radius:16px;padding:4px 10px;font-size:13px}
+.type-remain .chip.warn{background:#fff3e0;border-color:#ffcc80;color:#e65100;font-weight:700}
+.type-remain .chip.danger{background:#fdecea;border-color:#ef9a9a;color:#b71c1c;font-weight:700}
+/* 폴드 펼친 화면·태블릿 (900px 이하) */
+@media (max-width:900px){
+  header{padding:14px 16px}
+  main{padding:12px 16px}
+  header h1{font-size:20px}
+  .cal-row{grid-template-columns:96px repeat(14,76px)}
+}
+/* 모바일·폴드 접은 화면 (640px 이하) */
+@media (max-width:640px){
+  header{padding:12px}
+  header h1{font-size:18px}
+  .note{font-size:12px}
+  main{padding:12px}
+  .tab{padding:8px 10px;font-size:13px}
+  .controls,.form{flex-direction:column;align-items:stretch}
+  .controls label,.form label{width:100%}
+  .controls input,.controls select,.form input,.form select{width:100%}
+  .controls button,.form button{width:100%}
+  .cal-row{grid-template-columns:84px repeat(14,64px)}
+  .cell{font-size:11px;min-height:30px;padding:3px}
+  .cal-head{font-size:11px}
+  th,td{font-size:12px;padding:5px 6px}
+  .chart{padding:10px 10px 6px}
+  .barwrap{height:100px}
+  .bar{flex-basis:56px;min-width:56px;font-size:11px}
+  .summary{font-size:13px}
+  h2{font-size:18px}
+  h3{font-size:16px}
+}
+/* 아주 작은 화면 (480px 이하) */
+@media (max-width:480px){
+  .cal-row{grid-template-columns:72px repeat(14,56px)}
+  .cell{font-size:10px}
+}
