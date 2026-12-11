@@ -1589,26 +1589,41 @@ function renderRules() {
   });
 }
 
+// 경쟁가 대시보드 표시 — 서버(lib/competitors.js)는 확인되지 않은 값을 null로 내려 준다
+// (가격 미확인 3곳, 좌표 미확인 7곳 → inRadius: null '판정 불가').
+// 예전 화면은 숫자를 전제로 계산해 null - 85,000 = -85,000 처럼 속이거나 fmt(null)에서 터졌다.
+// 여기서는 모르는 값을 '—'로 두고, 거리 미확인을 '(반경 밖)'으로 바꿔 부르지 않는다.
+function compPrice(c, key) {
+  const v = c && c.prices ? c.prices[key] : null;
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
 function renderComps() {
   const ours = types.find(t => t.id === 'DLX')?.basePrice || 85000;
-  const inR = comps.filter(c => c.inRadius);
-  const avg = inR.length ? Math.round(inR.reduce((s, c) => s + c.prices.weekday, 0) / inR.length) : 0;
-  const rec = Math.round(avg * 1.0);
+  const money = v => (typeof v === 'number' && Number.isFinite(v) ? fmt(v) : '—');
+  const inR = comps.filter(c => c.inRadius === true);
+  const pricedInR = inR.filter(c => compPrice(c, 'weekday') != null);
+  const avg = pricedInR.length ? Math.round(pricedInR.reduce((s, c) => s + compPrice(c, 'weekday'), 0) / pricedInR.length) : 0;
+  const rec = avg > 0 ? avg : null;
+  const unknownDist = comps.filter(c => c.inRadius == null).length;
   $('#compTable tbody').innerHTML = comps.map(c => {
-    const diff = c.prices.weekday - ours;
-    return `<tr><td>${c.name}${c.inRadius ? '' : ' (반경 밖)'}</td><td>${c.distanceKm}km</td><td>${fmt(c.prices.weekday)}</td><td>${fmt(c.prices.weekend)}</td><td>${fmt(c.prices.sameDay)}</td><td>${diff > 0 ? '+' : ''}${fmt(diff)}</td><td>${c.inRadius ? fmt(rec) : '—'}</td></tr>`;
+    const wd = compPrice(c, 'weekday');
+    const diff = wd == null ? null : wd - ours;
+    const where = c.inRadius === true ? '' : (c.inRadius === false ? ' (반경 밖)' : ' (거리 미확인)');
+    const dist = typeof c.distanceKm === 'number' ? c.distanceKm + 'km' : '거리 미확인';
+    return `<tr><td>${escHtml(c.name || '')}${where}</td><td>${dist}</td><td>${money(wd)}</td><td>${money(compPrice(c, 'weekend'))}</td><td>${money(compPrice(c, 'sameDay'))}</td><td>${diff == null ? '—' : (diff > 0 ? '+' : '') + fmt(diff)}</td><td>${c.inRadius === true ? money(rec) : '—'}</td></tr>`;
   }).join('');
-  const max = Math.max(1, ours, ...comps.map(c => c.prices.weekday));
-  const inSorted = [...inR].sort((a, b) => b.prices.weekday - a.prices.weekday);
-  const minP = inR.length ? Math.min(...inR.map(c => c.prices.weekday)) : 0;
-  const maxP = inR.length ? Math.max(...inR.map(c => c.prices.weekday)) : 0;
+  const prices = pricedInR.map(c => compPrice(c, 'weekday'));
+  const minP = prices.length ? Math.min(...prices) : null;
+  const maxP = prices.length ? Math.max(...prices) : null;
+  const inSorted = [...pricedInR].sort((a, b) => compPrice(b, 'weekday') - compPrice(a, 'weekday'));
+  const max = Math.max(1, ours, ...prices);
   const barHtml = (price, label, sub, cls) =>
-    `<div class="bar ${cls}"><span class="val">${fmt(price)}</span><div class="barwrap"><i style="height:${Math.max(2, Math.round(price / max * 100))}px"></i></div><span class="lbl">${label}<br>${sub}</span></div>`;
+    `<div class="bar ${cls}"><span class="val">${money(price)}</span><div class="barwrap"><i style="height:${Math.max(2, Math.round((price || 0) / max * 100))}px"></i></div><span class="lbl">${escHtml(label)}<br>${escHtml(sub)}</span></div>`;
   $('#compChart').innerHTML =
     barHtml(ours, '우리(디럭스)', '기준', 'ours') +
-    inSorted.map(c => barHtml(c.prices.weekday, c.name, c.distanceKm + 'km', '')).join('') +
+    inSorted.map(c => barHtml(compPrice(c, 'weekday'), c.name, typeof c.distanceKm === 'number' ? c.distanceKm + 'km' : '거리 미확인', '')).join('') +
     (avg > 0 ? `<div class="avg-line" id="avgLine"><span>평균 ${fmt(avg)}</span></div>` : '') +
-    `<div class="summary">반경 ${radiusKm}km 내 ${inR.length}곳 · 평일 최저 ${fmt(minP)} · 최고 ${fmt(maxP)} · 평균 ${fmt(avg)} · 추천 평일가 ${fmt(rec)} (평균 기준, 최종 가격은 사장 결정)</div>`;
+    `<div class="summary">반경 ${radiusKm}km 내 ${inR.length}곳(평일가 확인 ${pricedInR.length}곳) · 평일 최저 ${money(minP)} · 최고 ${money(maxP)} · 평균 ${money(avg > 0 ? avg : null)} · 추천 평일가 ${money(rec)} (평균 기준, 최종 가격은 사장 결정)${unknownDist ? ` · 거리 미확인 ${unknownDist}곳` : ''}</div>`;
   // 평균선 위치: 실제 렌더된 막대 영역 기준으로 측정해 배치 (반응형 대응)
   const avgEl = document.getElementById('avgLine');
   if (avgEl) {
