@@ -100,6 +100,25 @@
     const showMain = stays.length > 0 || top.length === 0;
     const twoTier = top.length > 0;
 
+    // 개별 칸(태경님 2026-12-12): 위·아래를 한 카드에 우겨넣지 않고, 예약 한 건이
+    // 카드 한 장이 된다 — 대실 칸은 대실만, 숙박 칸은 숙박만 끌어서 옮길 수 있다.
+    // 연장은 숙박에만 걸리므로 숙박 칸에 붙여 둔다(연장 바는 숙박 칸을 따라간다).
+    const cells = [];
+    for (const d of days) {
+      cells.push({ kind: 'dayuse', bookingId: d.id, booking: d, isDayuse: true, extension: null, extText: '' });
+    }
+    for (const s of stays) {
+      const e = (s.extension && s.extension.minutes) ? s.extension : null;
+      cells.push({
+        kind: 'stay',
+        bookingId: s.id,
+        booking: s,
+        isDayuse: false,
+        extension: e,
+        extText: (e && B && B.extensionText) ? B.extensionText(e) : '',
+      });
+    }
+
     return {
       occupied: hits.length > 0,
       main,
@@ -109,6 +128,8 @@
       dayuse: days,
       top,
       twoTier,
+      cells,
+      cellCount: cells.length,
       move: moveConflict(hits),
     };
   }

@@ -1,8 +1,9 @@
 // 일간 일정(오늘 일정) UI + 4개 서브 탭 구성 검사 — Node 내장만 사용. Run: npm test
-//  - [오늘 일정] 버튼·패널은 주간 달력 위에서 **빠지고**, 통합 달력 화면 맨 아래
-//    (메모 카드 아래) 접이식 [오늘 일정 보기 · N건] 카드로 내려왔다 (태경님 2026-12-12)
+//  - [오늘 일정 보기 · N건]은 **주간 달력 카드 하단(날짜 스트립 바로 아래)** 접이식 바다
+//    (태경님 2026-12-12 정정: 메모 아래가 아니라 달력 바로 아래, 기본은 접힘)
 //  - 기본은 접힘, 누르면 선택한 날짜의 원문 제목이 잘리지 않고 전체 펼쳐진다
-//  - 날짜를 바꾸면 아래 바의 건수·일정도 그 날로 연동된다
+//  - 날짜를 바꾸면 바의 건수·일정도 그 날로 연동된다
+//  - 가운데 고정 프레임 + 스냅 스크롤, 월 바 옆 주간 범위(12.08 ~ 12.14)
 //  - 헤밀 앱 하단 [설정]과 겹치던 웹 서브 탭 '설정'은 4개 탭에서 빠졌다(2026-12-12 #39216)
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,16 +25,17 @@ test('[이번주] 옆에서 [오늘 일정] 버튼이 빠졌다 (주간 달력 �
   assert.ok((between.match(/<button/g) || []).length <= 1, '이번주와 ▾ 사이에 다른 버튼이 끼어 있음');
 });
 
-test('일간 패널은 주간 달력 안이 아니라 메모 카드 아래(통합 달력 맨 아래)에 있다', () => {
-  const memo = html.indexOf('id="memoCard"');
-  const daily = html.indexOf('id="dailyView"');
-  const tabEnd = html.indexOf('id="tab-work"'); // 통합 달력 탭 다음에 오는 '예약 · 작업' 탭
-  assert.ok(memo > 0, '메모 카드 없음');
-  assert.ok(daily > memo, '일간 카드가 메모 카드보다 뒤에 있어야 함');
-  assert.ok(daily < tabEnd, '일간 카드가 통합 달력 탭 안에 있어야 함');
-  // 주간 달력 카드 안에는 일간 패널이 없다
-  const weekCard = html.slice(html.indexOf('id="weekCard"'), html.indexOf('id="roomBoard"'));
-  assert.doesNotMatch(weekCard, /id="dailyView"/, '주간 달력 바로 아래에 일간 패널이 아직 있음');
+test('일간 패널은 주간 달력 카드 하단(날짜 스트립 바로 아래)에 있고 기본은 접힘', () => {
+  const weekStart = html.indexOf('id="weekCard"');
+  const boardStart = html.indexOf('id="roomBoard"');
+  const week = html.slice(weekStart, boardStart);
+  assert.ok(weekStart > 0, '주간 달력 카드 없음');
+  assert.match(week, /id="dailyView"/, '일간 패널이 주간 달력 카드 안에 있어야 함');
+  // 날짜 스트립(#calendar) 바로 아래
+  assert.ok(week.indexOf('id="calendar"') < week.indexOf('id="dailyView"'), '날짜 스트립 아래에 있어야 함');
+  // 메모 카드 아래(예전 자리)에는 없다
+  const afterMemo = html.slice(html.indexOf('id="memoCard"'));
+  assert.doesNotMatch(afterMemo, /id="dailyView"/, '메모 아래에 일간 패널이 남아 있음');
   // 접이식 바: 기본은 접힘(aria-expanded=false, body hidden)
   assert.match(html, /id="dailyToggle"[^>]*aria-expanded="false"/);
   assert.match(html, /id="dailyBody"[^>]*hidden/);
@@ -42,6 +44,46 @@ test('일간 패널은 주간 달력 안이 아니라 메모 카드 아래(통�
   assert.match(html, /id="dailyList"/);
   assert.match(html, /id="dailySummary"/);
   assert.match(html, /id="dailyTodayBtn"/);
+});
+
+test('가운데 고정 선택 프레임 + 스냅 스크롤 주간 달력', () => {
+  // 고정 프레임: 가로 정중앙, 클릭은 통과(pointer-events:none)
+  assert.match(html, /class="wcal-frame"/);
+  const frame = css.slice(css.indexOf('.wcal-frame{'), css.indexOf('.wcal-frame{') + 420);
+  assert.match(frame, /left:50%/);
+  assert.match(frame, /transform:translateX\(-50%\)/);
+  assert.match(frame, /pointer-events:none/);
+  assert.match(frame, /border:2px solid var\(--gold\)/);
+  // 날짜 스트립은 가로 스냅 스크롤 + 첫날·마지막 날 중앙 정렬용 양쪽 패딩
+  assert.match(css, /\.weekcal\{[^}]*scroll-snap-type:x mandatory/);
+  assert.match(css, /\.wday\{scroll-snap-align:center\}/);
+  assert.match(css, /\.weekgrid\{[^}]*padding-inline:calc\(50% - var\(--wcal-cell,84px\) \/ 2\)/);
+  // 스크롤이 멈추면 가운데 들어온 날짜가 선택된다
+  assert.match(app, /function dayAtStripCenter\(/);
+  assert.match(app, /function selectDayAtStripCenter\(/);
+  assert.match(app, /calSnapTimer = setTimeout\(\(\) => \{ calSnapTimer = 0; selectDayAtStripCenter\(\); \}, 140\)/);
+  // 탭하면 그 칸이 가운데로 부드럽게 굴러가며 선택된다
+  assert.match(app, /centerSelectedDay\(true\)/);
+});
+
+test('월 바 오른쪽에 주간 범위 (MM.DD ~ MM.DD) — 스크롤과 함께 하루씩 움직인다', () => {
+  assert.match(html, /id="calMonthBar"[\s\S]{0,200}id="calWeekRange"/);
+  const fn = app.slice(app.indexOf('function updateMonthBar('), app.indexOf('function updateMonthBar(') + 1400);
+  assert.match(fn, /const center = dayAtStripCenter\(\) \|\| baseDate/);
+  assert.match(fn, /mdDot\(addDays\(center, -3\)\)/);
+  assert.match(fn, /\(\$\{mdDot\(addDays\(center, -3\)\)\} ~ \$\{mdDot\(addDays\(center, 3\)\)\}\)/);
+  assert.match(app, /function mdDot\(day\)/);
+  assert.match(css, /\.cal-weekrange\{/);
+  // 스크롤할 때마다(rAF) 월 바를 다시 계산한다
+  assert.match(app, /requestAnimationFrame\(\(\) => \{ monthBarRaf = 0; updateMonthBar\(\); \}\)/);
+});
+
+test('주간 달력 머리의 보조 문구·군더더기 요약을 없앴다', () => {
+  assert.doesNotMatch(html, /좌우로 끝없이 넘기기/);
+  assert.doesNotMatch(html, /좌우 스크롤/);
+  assert.doesNotMatch(html, /id="summary"/, '예약·객실 요약 줄은 없앤다');
+  assert.doesNotMatch(html, /id="unassignedDay"/, '미배정 줄의 기준일 문구는 없앤다');
+  assert.doesNotMatch(app, /기준일 \$\{baseDate\} ~/, '기준일 요약 문구가 남아 있음');
 });
 
 test('스크립트 로드 순서: business-day → board-meta → room-card → daily-view → app', () => {

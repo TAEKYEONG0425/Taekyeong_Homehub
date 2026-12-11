@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212b">
+<link rel="stylesheet" href="style.css?v=20261212c">
 </head>
 <body>
 <header class="app-header">
@@ -34,15 +34,8 @@
     <button class="kpi kpi-link" id="kpiUnassigned" type="button" title="미배정 예약 보기">미배정 <b>0</b></button>
   </div>
 
-  <div class="chbar">
-    <div id="channelBadges" class="ch-badges"><span class="hint">채널 상태 확인 중…</span></div>
-    <div class="ch-actions">
-      <button id="closeTodayBtn" class="mini danger" type="button" title="기준일에 5개 채널 만실 마감">마감</button>
-      <button id="openOneBtn" class="mini ok" type="button" title="기준일 1실 열기">열기</button>
-      <button id="syncBtn" class="mini gold" type="button" title="채널 동기화">동기화</button>
-    </div>
-    <span id="channelActionMsg" class="ch-msg"></span>
-  </div>
+  <!-- 상단 채널 상태 칩 줄·마감/열기/동기화 빠른 버튼은 헤더에서 뺐다(서브 탭과 겹침).
+       같은 요소를 [예약 · 작업] 탭의 채널 관리 영역으로 옮겼다 — 기능은 그대로다. -->
 
   <!-- 3단 메뉴는 헤밀 앱 하단 탭(예약관리·객실관리·설정)과 겹쳐서 웹에서는 없앴다.
        웹 상단은 서브 탭 4개만: 통합 달력 · 가격 엔진 · 경쟁가 대시보드 · 예약 · 작업
@@ -59,6 +52,8 @@
 <main>
   <div id="main-bookings" class="mainpage active">
 
+    <!-- 상단 타입·채널 필터와 ＋예약 추가는 없앴다(태경님 2026-12-12):
+         필터 2개는 통합 달력 상단에서 빼고, 예약 추가는 아래 미배정 줄 오른쪽으로 옮겼다. -->
     <div class="toolbar">
       <label class="select-pill view-pill">보기
         <select id="viewSelect">
@@ -68,13 +63,6 @@
           <option value="work">예약 · 작업</option>
         </select>
       </label>
-      <label class="select-pill">타입
-        <select id="typeFilter"><option value="">전체</option></select>
-      </label>
-      <label class="select-pill">채널
-        <select id="channelFilter"><option value="">전체</option></select>
-      </label>
-      <button id="addOpenBtn" type="button" class="btn-gold" aria-label="예약 추가">＋<span class="btn-label"> 예약 추가</span></button>
     </div>
 
   <section id="tab-calendar" class="tabpage active">
@@ -83,15 +71,39 @@
       <!-- ① 주간 달력 — 기본은 날짜 줄만(간소화), 누르면 크게 펼쳐짐 -->
       <section class="card week-card" id="weekCard">
         <div class="card-head">
-          <h2>주간 달력 <span class="sub">좌우로 끝없이 넘기기</span></h2>
+          <h2>주간 달력</h2>
           <button id="weekTodayBtn" class="week-today" type="button" title="오늘·이번 주로 돌아가기">이번주</button>
           <button id="weekToggle" class="week-toggle" type="button" aria-expanded="false" title="달력 펼치기" aria-label="주간 달력 펼치기"></button>
           <div id="legend" class="legend"></div>
         </div>
-        <!-- 월 표시 긴 바: 화면에 보이는 주/날짜의 달을 크게 보여 준다 (스크롤하면 자연스럽게 바뀜) -->
-        <div id="calMonthBar" class="cal-monthbar" aria-live="polite"><b>—</b></div>
-        <div id="calendar" class="weekcal collapsed"></div>
-        <div id="summary" class="summary-line" hidden></div>
+        <!-- 월 바: 달(파란 바) + 지금 가운데에 놓인 날짜 기준 7일 범위 (12.08 ~ 12.14).
+             스크롤하면 범위가 하루씩 따라 움직인다 (태경님 2026-12-12). -->
+        <div id="calMonthBar" class="cal-monthbar" aria-live="polite"><b>—</b><span id="calWeekRange" class="cal-weekrange"></span></div>
+        <!-- 날짜 스트립: 가로 스냅 스크롤 + 가운데 고정 선택 프레임(노란 박스).
+             스크롤이 멈추면 프레임 안에 들어온 날짜가 자동 선택된다 (태경님 2026-12-12). -->
+        <div class="weekstrip">
+          <div id="calendar" class="weekcal collapsed"></div>
+          <div class="wcal-frame" aria-hidden="true"></div>
+        </div>
+        <!-- 오늘 일정: 날짜 스트립 바로 아래 접이식 바. 기본은 접혀 있어 호실 카드판을 밀지 않는다.
+             누르면 선택한 날짜의 예약·미배정·연장이 원문 제목 그대로 그 아래로 펼쳐진다. -->
+        <section class="daily-card" id="dailyView" aria-live="polite">
+          <button id="dailyToggle" class="daily-toggle" type="button" aria-expanded="false" aria-controls="dailyBody" title="선택한 날짜의 일정을 잘리지 않고 전체 보기">
+            <span class="chev" aria-hidden="true">▶</span>
+            <span id="dailyToggleText">오늘 일정 보기</span>
+            <span id="dailyCount" class="daily-count">· 0건</span>
+          </button>
+          <div id="dailyBody" class="daily-body" hidden>
+            <div class="dv-head">
+              <div class="dv-headtext">
+                <h3 id="dailyTitle" class="dv-heading">오늘 일정</h3>
+                <p id="dailySummary" class="dv-summary"></p>
+              </div>
+              <button id="dailyTodayBtn" class="dv-pill" type="button" title="오늘 날짜 일정으로 이동" hidden>오늘 보기</button>
+            </div>
+            <div id="dailyList" class="dv-list"></div>
+          </div>
+        </section>
       </section>
 
       <!-- ② 오늘의 핵심: 호실 카드판 -->
@@ -107,6 +119,8 @@
             <div id="calPendingBadge" class="cal-pending" hidden></div>
           </div>
         </div>
+        <!-- 선택한 날짜에 예약이 들어온 채널별 건수 — 1건 이상인 채널만 (태경님 2026-12-12) -->
+        <div id="boardChannelCounts" class="board-ch-counts"></div>
         <div id="typeRemain" class="type-remain"></div>
         <div id="assignMsg" class="assign-msg" style="display:none"></div>
         <div id="roomBoard"></div>
@@ -126,7 +140,7 @@
         <div class="un-block" id="unassignedCard">
           <div class="un-head">
             <b>미배정 <span id="unassignedCount" class="badge">0건</span></b>
-            <span class="un-day" id="unassignedDay">오늘 기준</span>
+            <button id="addOpenBtn" type="button" class="btn-gold un-add" aria-label="예약 추가">＋<span class="btn-label"> 예약 추가</span></button>
             <span class="hint">카드를 빈 방으로 끌어다 놓으세요</span>
           </div>
           <div id="unassignedList" class="unassigned-list"></div>
@@ -148,31 +162,26 @@
       <div id="memoMsg" class="memo-msg" hidden></div>
       <ul id="memoList" class="memo-list"></ul>
     </section>
-
-    <!-- 오늘 일정: 통합 달력 화면 **맨 아래**(메모 아래) 접이식 바. 기본은 접힘.
-         선택한 날짜의 예약·미배정·연장을 원문 캘린더 제목 그대로, 한 글자도 자르지 않고 펼쳐 본다.
-         (태경님 2026-12-12: 주간 달력 위 버튼이 아니라 메모 아래로 내리고, 건수를 함께 보여 준다) -->
-    <section class="card daily-card" id="dailyView" aria-live="polite">
-      <button id="dailyToggle" class="daily-toggle" type="button" aria-expanded="false" aria-controls="dailyBody" title="선택한 날짜의 일정을 잘리지 않고 전체 보기">
-        <span class="chev" aria-hidden="true">▶</span>
-        <span id="dailyToggleText">오늘 일정 보기</span>
-        <span id="dailyCount" class="daily-count">· 0건</span>
-      </button>
-      <div id="dailyBody" class="daily-body" hidden>
-        <div class="dv-head">
-          <div class="dv-headtext">
-            <h3 id="dailyTitle" class="dv-heading">오늘 일정</h3>
-            <p id="dailySummary" class="dv-summary"></p>
-          </div>
-          <button id="dailyTodayBtn" class="dv-pill" type="button" title="오늘 날짜 일정으로 이동" hidden>오늘 보기</button>
-        </div>
-        <div id="dailyList" class="dv-list"></div>
-      </div>
-    </section>
   </section>
 
-  <!-- ④ 예약 · 작업 탭: 예약 목록 · 채널 실행 작업 · Google Calendar(.ics) 가져오기 -->
+  <!-- ④ 예약 · 작업 탭: 예약 목록 · 채널 관리 · 채널 실행 작업 · Google Calendar(.ics) 가져오기 -->
   <section id="tab-work" class="tabpage">
+
+    <!-- 채널 관리: 헤더에서 내려온 채널 상태 칩과 마감·열기·동기화 버튼 -->
+    <section class="card channel-admin-card" id="channelAdmin">
+      <div class="card-head">
+        <h2>채널 관리 <span class="sub">연결 상태 · 마감 · 열기 · 동기화</span></h2>
+      </div>
+      <div class="chbar">
+        <div id="channelBadges" class="ch-badges"><span class="hint">채널 상태 확인 중…</span></div>
+        <div class="ch-actions">
+          <button id="closeTodayBtn" class="mini danger" type="button" title="기준일에 5개 채널 만실 마감">마감</button>
+          <button id="openOneBtn" class="mini ok" type="button" title="기준일 1실 열기">열기</button>
+          <button id="syncBtn" class="mini gold" type="button" title="채널 동기화">동기화</button>
+        </div>
+        <span id="channelActionMsg" class="ch-msg"></span>
+      </div>
+    </section>
 
     <!-- 예약 목록: 이 탭에서는 기본 펼침 -->
     <section class="card bookings-card">
@@ -342,13 +351,13 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212b"></script>
-<script src="business-day.js?v=20261212b"></script>
-<script src="board-meta.js?v=20261212b"></script>
-<script src="room-card.js?v=20261212b"></script>
-<script src="daily-view.js?v=20261212b"></script>
-<script src="rules-view.js?v=20261212b"></script>
-<script src="touch-dnd.js?v=20261212b"></script>
+<script src="unassigned-filter.js?v=20261212c"></script>
+<script src="business-day.js?v=20261212c"></script>
+<script src="board-meta.js?v=20261212c"></script>
+<script src="room-card.js?v=20261212c"></script>
+<script src="daily-view.js?v=20261212c"></script>
+<script src="rules-view.js?v=20261212c"></script>
+<script src="touch-dnd.js?v=20261212c"></script>
 <script src="app.js?v=20261212c"></script>
 </body>
 </html>
