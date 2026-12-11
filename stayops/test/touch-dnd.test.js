@@ -24,10 +24,27 @@ test('10px 이상 움직이면 길게 누르기 취소 → 페이지 스크롤',
   assert.equal(D.shouldStartDrag({ heldMs: 400, movedPx: 10 }), false);
   assert.equal(D.shouldStartDrag({ heldMs: 1500, movedPx: 24 }), false);
   assert.equal(D.holdState({ heldMs: 400, movedPx: 12 }), 'moved');
-  // 9px는 아직 스크롤로 보지 않는다
-  assert.equal(D.holdState({ heldMs: 400, movedPx: 9 }), 'too-short');
+  // 9px는 아직 스크롤로 보지 않는다 (250ms가 지났으면 강조만)
+  assert.equal(D.holdState({ heldMs: 200, movedPx: 9 }), 'too-short');
+  assert.equal(D.holdState({ heldMs: 400, movedPx: 9 }), 'arming');
 });
 
 test('holdState: 충분히 눌렀으면 ok', () => {
   assert.equal(D.holdState({ heldMs: 1000, movedPx: 0 }), 'ok');
+});
+
+test('250ms부터 "인식 중" 강조(arming), 아직 드래그는 아님', () => {
+  assert.equal(D.ARMING_MS, 250);
+  assert.equal(D.holdState({ heldMs: 200, movedPx: 0 }), 'too-short');
+  assert.equal(D.holdState({ heldMs: 250, movedPx: 0 }), 'arming');
+  assert.equal(D.holdState({ heldMs: 700, movedPx: 0 }), 'arming');
+  // 강조만 켜고 드래그는 1초 전까지 시작하지 않는다
+  assert.equal(D.shouldStartDrag({ heldMs: 700, movedPx: 0 }), false);
+  assert.equal(D.shouldArm({ heldMs: 700, movedPx: 0 }), true);
+});
+
+test('10px 이상 움직였거나 손을 뗐으면 강조도 하지 않는다', () => {
+  assert.equal(D.shouldArm({ heldMs: 300, movedPx: 12 }), false);
+  assert.equal(D.shouldArm({ heldMs: 300, movedPx: 0, released: true }), false);
+  assert.equal(D.shouldArm({ heldMs: 150, movedPx: 0 }), false);
 });

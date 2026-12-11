@@ -79,6 +79,10 @@ function defaultState() {
     // 항목: { id, action, summary, at, bookings:[{id,roomId,assignment,calendarTitle}], calendarWrites:[id] }
     undoHistory: [],
     nextUndo: 1,
+    // 예약 목록 위 '메모' 카드 — 가족이 함께 보는 공용 메모.
+    // 항목: { id, text, at(ISO), date(선택: YYYY-MM-DD) }
+    memos: [],
+    nextMemo: 1,
   };
 }
 
@@ -101,6 +105,9 @@ function normalize(state) {
   // 실행취소 스택 (v6에서 추가) — 없으면 빈 배열로 시작한다.
   if (!Array.isArray(state.undoHistory)) state.undoHistory = [];
   if (typeof state.nextUndo !== 'number') state.nextUndo = 1;
+  // 공용 메모(v7에서 추가)
+  if (!Array.isArray(state.memos)) state.memos = [];
+  if (typeof state.nextMemo !== 'number') state.nextMemo = 1;
   if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
   if (!state.bridge.channels) state.bridge.channels = {};
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;

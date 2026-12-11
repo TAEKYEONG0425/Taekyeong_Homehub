@@ -758,3 +758,44 @@ body.large-text-mode .modal-box{font-size:16px}
   .rc-head{flex-direction:column;align-items:flex-start;gap:0}
   .rc-type{align-self:flex-start;margin-top:1px}
 }
+
+/* ---------- 공용 메모 (예약 목록 바로 위) ---------- */
+.memo-card{background:linear-gradient(180deg,#FFFDF7,#FBF6EA);border:1px solid var(--line)}
+.memo-card .card-head{align-items:center}
+.memo-badge{flex:none;border-radius:999px;background:#f1e6cd;color:#7d6222;font-size:10.5px;font-weight:900;padding:2px 8px;letter-spacing:-.02em}
+.memo-form{display:flex;gap:7px;align-items:flex-end;margin-top:2px}
+.memo-form textarea{
+  flex:1 1 auto;min-width:0;resize:vertical;min-height:46px;max-height:160px;
+  border:1px solid var(--line-strong);border-radius:12px;background:#fff;
+  padding:9px 11px;font:inherit;font-size:13px;line-height:1.4;color:var(--ink);
+  box-shadow:var(--shadow-sm);
+}
+.memo-form textarea::placeholder{color:#a89b86}
+.memo-form textarea:focus{outline:none;border-color:var(--gold);box-shadow:0 0 0 2px rgba(201,162,74,.25)}
+.memo-form .btn-gold{flex:none;white-space:nowrap;padding:9px 13px;font-size:12.5px;border-radius:12px}
+.memo-msg{margin-top:7px;font-size:11.5px;font-weight:700;color:var(--green);background:var(--green-bg);border:1px solid var(--green-line);border-radius:9px;padding:5px 9px}
+.memo-msg.err{color:#a3231f;background:#fdecec;border-color:#f0b9b7}
+.memo-list{list-style:none;margin:9px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.memo-item{background:#fff;border:1px solid var(--line);border-left:3px solid var(--gold-2);border-radius:11px;padding:7px 10px;box-shadow:var(--shadow-sm)}
+.memo-top{display:flex;align-items:center;gap:6px}
+.memo-time{font-size:10px;font-weight:800;color:var(--muted);letter-spacing:-.01em}
+.memo-del{margin-left:auto;flex:none;border:0;background:transparent;color:#b3a794;font-size:13px;line-height:1;padding:4px 6px;border-radius:8px;cursor:pointer}
+.memo-del:hover{background:#fdecec;color:#b71c1c}
+.memo-text{font-size:12.5px;color:var(--ink);line-height:1.42;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:3px}
+.memo-empty{font-size:11.5px;color:var(--muted);background:#fff;border:1px dashed var(--line-strong);border-radius:11px;padding:10px;text-align:center;list-style:none}
+
+/* ---------- 1초 꾹 누르기: 250ms부터 '인식 중' 강조 (드래그 준비) ---------- */
+/* 안드로이드 WebView·크롬이 길게 누를 때 글자를 선택(파란 손잡이)하면서
+   터치 제스처를 취소해 드래그가 통째로 사라지던 문제를 막는다. */
+.un-card,#roomBoard .room-card{
+  -webkit-user-select:none;user-select:none;
+  -webkit-touch-callout:none;
+  -webkit-tap-highlight-color:transparent;
+  transition:border-color .12s ease,box-shadow .12s ease,background .12s ease;
+}
+.un-card.press-arming,#roomBoard .room-card.press-arming{
+  border-color:var(--gold);
+  box-shadow:0 0 0 2px rgba(201,162,74,.34);
+}
+.un-card.press-arming{background:#fffaef}
+#roomBoard .room-card.press-arming{transform:scale(.985)}

@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261211e">
+<link rel="stylesheet" href="style.css?v=20261211f">
 </head>
 <body>
 <header class="app-header">
@@ -83,7 +83,7 @@
       <!-- ① 주간 달력 — 기본은 날짜 줄만(간소화), 누르면 크게 펼쳐짐 -->
       <section class="card week-card" id="weekCard">
         <div class="card-head">
-          <h2>주간 달력 <span class="sub">4주 · 좌우로 넘기기</span></h2>
+          <h2>주간 달력 <span class="sub">좌우로 끝없이 넘기기</span></h2>
           <button id="weekTodayBtn" class="week-today" type="button" title="오늘·이번 주로 돌아가기">이번주</button>
           <button id="weekToggle" class="week-toggle" type="button" aria-expanded="false" title="달력 펼치기" aria-label="주간 달력 펼치기"></button>
           <div id="legend" class="legend"></div>
@@ -125,6 +125,20 @@
         <p class="hint board-hint">카드를 빈 방에 끌어다 놓으면 배정·방 이동, 이미 손님이 있는 방에 놓으면 두 방이 맞바뀝니다. (마우스·터치 모두) 빈 방을 눌러 배정하는 예전 방식도 그대로 됩니다.</p>
       </section>
     </div>
+
+    <!-- 공용 메모: 예약 목록 바로 위. state.json에 저장돼 가족 폰에서 모두 같이 보인다. -->
+    <section class="card memo-card" id="memoCard">
+      <div class="card-head">
+        <h2>메모 <span class="sub">가족 공용 · 모든 폰에 같이 보임</span></h2>
+        <span id="memoCount" class="memo-badge">0</span>
+      </div>
+      <div class="memo-form">
+        <textarea id="memoInput" rows="2" maxlength="1000" placeholder="인수인계할 내용을 적어 주세요 (예: 305호 조기 퇴실 · 13시 청소, 502호 연박 확인)"></textarea>
+        <button id="memoAddBtn" type="button" class="btn-gold">메모 추가</button>
+      </div>
+      <div id="memoMsg" class="memo-msg" hidden></div>
+      <ul id="memoList" class="memo-list"></ul>
+    </section>
 
     <!-- 예약 목록: 기본 접힘 (실행 작업보다 위) -->
     <section class="card bookings-card">
@@ -289,9 +303,9 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261211c"></script>
-<script src="board-meta.js?v=20261211c"></script>
-<script src="touch-dnd.js?v=20261211c"></script>
-<script src="app.js?v=20261211e"></script>
+<script src="unassigned-filter.js?v=20261211f"></script>
+<script src="board-meta.js?v=20261211f"></script>
+<script src="touch-dnd.js?v=20261211f"></script>
+<script src="app.js?v=20261211f"></script>
 </body>
 </html>
