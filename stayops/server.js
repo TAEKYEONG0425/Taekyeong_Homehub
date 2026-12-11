@@ -19,8 +19,13 @@ const STATE_FILE = process.env.STATE_FILE
   : path.join(__dirname, 'data', 'state.json');
 
 // ---- Config (editable: motel name, rooms, base prices) --------------------
-// 해밀스테이: 디럭스 14실(201-214), 미니룸 2실(101-102), 총 16실.
+// 해밀스테이 실제 호실 — 3층 디럭스 7실(301·302·303·305·306·307·308) + 3층 미니룸 1실(309)
+// + 5층 디럭스 7실(501·502·503·505·506·507·508) + 5층 미니룸 1실(509) = 디럭스 14실 · 미니룸 2실 · 총 16실.
+// 4호(304·504)는 없는 호실이다.
 // 기본가는 임시값: 디럭스 85,000원 / 미니룸 45,000원 (사장 확정 전).
+const ROOMS_3F_DLX = ['301', '302', '303', '305', '306', '307', '308'];
+const ROOMS_5F_DLX = ['501', '502', '503', '505', '506', '507', '508'];
+const room = (number, typeId, floor) => ({ id: `R${number}`, number, typeId, floor });
 const CONFIG = {
   motelName: '해밀스테이',
   radiusKmDefault: 3,
@@ -29,9 +34,10 @@ const CONFIG = {
     { id: 'MINI', name: '미니룸', basePrice: 45000, capacity: 2 },
   ],
   rooms: [
-    ...Array.from({ length: 14 }, (_, i) => ({ id: `R${201 + i}`, number: String(201 + i), typeId: 'DLX' })),
-    { id: 'R101', number: '101', typeId: 'MINI' },
-    { id: 'R102', number: '102', typeId: 'MINI' },
+    ...ROOMS_3F_DLX.map(n => room(n, 'DLX', 3)),
+    room('309', 'MINI', 3),
+    ...ROOMS_5F_DLX.map(n => room(n, 'DLX', 5)),
+    room('509', 'MINI', 5),
   ],
   channels: [
     { id: 'naver', name: '네이버', color: '#03C75A' },
