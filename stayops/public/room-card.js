@@ -69,7 +69,8 @@
   //   input: { room, hits: [booking...], formatName: (name)=>string }
   function buildCard(input) {
     const o = input || {};
-    const hits = (Array.isArray(o.hits) ? o.hits : []).filter(Boolean);
+    // 취소된 예약은 카드에 올리지 않는다 — 캘린더에서 취소·삭제돼 사라진 일정만큼 카드가 줄어든다.
+    const hits = (Array.isArray(o.hits) ? o.hits : []).filter(b => b && b.status !== 'cancelled');
     const stays = hits.filter(b => !isDayuse(b));
     const days = hits.filter(isDayuse);
     // 아랫단: 숙박이 있으면 숙박. 숙박 없이 대실만 있으면 대실이 카드의 주인공.

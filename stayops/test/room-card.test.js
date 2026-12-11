@@ -69,15 +69,16 @@ test('대실은 종료 시각이 지나도 윗단에 그대로 유지된다 (정
   assert.equal(card.hiddenDayuse, undefined);
 });
 
-test('대실이 취소·삭제되어 목록에서 빠지면 1단으로 돌아간다', () => {
-  const cancelled = dayuse({ status: 'cancelled' });
-  // 화면은 확정 예약만 넘기지만, 취소된 예약이 섞여 와도 카드에 올리지 않는다
-  assert.equal(R.dayuseLine(cancelled).includes('홍길동'), true);
+test('대실이 취소·삭제되어 예약이 빠지면 1단으로 돌아간다', () => {
   const card = R.buildCard({ room: ROOM, hits: [stay()] });
   assert.equal(card.top.length, 0);
   assert.equal(card.twoTier, false);
   assert.equal(card.main.id, 'B1');
   assert.equal(card.showMain, true);
+  // 취소된 예약이 섞여 와도 카드에 올리지 않는다(캘린더에서 취소·삭제된 일정)
+  const cancelled = R.buildCard({ room: ROOM, hits: [stay(), dayuse({ status: 'cancelled' })] });
+  assert.equal(cancelled.top.length, 0, '취소된 대실은 윗단에 없어야 함');
+  assert.equal(cancelled.twoTier, false);
 });
 
 test('연장은 시간이 지나도 윗단에 유지된다 (머스타드 강조 문구)', () => {
