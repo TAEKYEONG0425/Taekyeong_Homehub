@@ -14,6 +14,7 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
   document.querySelectorAll('.tabpage').forEach(x => x.classList.remove('active'));
   b.classList.add('active'); $('#tab-' + b.dataset.tab).classList.add('active');
+  if (b.dataset.tab === 'competitors') renderComps(); // 숨김 상태에선 위치 계산이 0이 되므로 탭이 보인 뒤 다시 그린다
 });
 
 async function loadAll() {
@@ -72,9 +73,10 @@ function renderCalendar() {
   $('#typeRemain').innerHTML = typeChips;
 }
 
+function roomNo(id) { const r = rooms.find(x => x.id === id); return (r ? r.number : String(id).replace(/^R/, '')) + '호'; }
 function renderBookings() {
   const tb = document.querySelector('#bookingTable tbody');
-  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}</td><td>${b.roomId}</td><td>${chName(b.channel)}</td><td>${b.guestName}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${fmt(b.pricePerNight)}/박</td><td>${b.status}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
+  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}</td><td>${roomNo(b.roomId)}</td><td>${chName(b.channel)}</td><td>${b.guestName}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${fmt(b.pricePerNight)}/박</td><td>${b.status}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
   tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });
 }
 
