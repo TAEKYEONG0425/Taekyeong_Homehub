@@ -92,7 +92,8 @@
     } else if (b.checkIn) {
       parts.push(md(b.checkIn) + ' 체크인');
     }
-    if (b.transport) parts.push(b.transport === '차' ? '차량' : b.transport === '도' ? '도보' : b.transport);
+    const tr = String(b.transport || '').toLowerCase();
+    if (tr) parts.push((tr === '차' || tr === 'car' || tr === '차량') ? '차량' : (tr === '도' || tr === 'walk' || tr === '도보') ? '도보' : String(b.transport));
     const when = parts.join(' · ');
     const price = won(b.pricePerNight);
     let priceText = '';

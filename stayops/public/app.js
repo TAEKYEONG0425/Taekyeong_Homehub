@@ -408,7 +408,8 @@ function setDailyOpen(on) {
   dailyButtonLabel();
 }
 function dailyRowHtml(r) {
-  const kindLabel = r.kind === 'unassigned' ? '미배정' : (r.kind === 'dayuse' ? '대실' : '');
+  // 대실은 상품 타입 라벨이 이미 '대실'이라 같은 배지를 두 번 붙이지 않는다
+  const kindLabel = r.kind === 'unassigned' ? '미배정' : (r.kind === 'dayuse' && r.typeLabel !== '대실' ? '대실' : '');
   const ext = r.extensionText
     ? `<div class="dv-ext${r.extensionPaid ? ' paid' : ''}">${escHtml(r.extensionText)}</div>` : '';
   return `<article class="dv-row ${r.kind}${r.extensionText ? ' ext' : ''}" data-booking="${escHtml(r.id)}">

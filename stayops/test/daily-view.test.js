@@ -99,6 +99,8 @@ test('대실은 시간과 요금이 붙고, 미배정은 호실 대신 미배정
   assert.equal(day.typeLabel, '대실');
   assert.match(day.when, /12\/12 대실 15-20시/);
   assert.equal(day.priceText, '30,000원');
+  // 대실은 타입 라벨이 '대실' 하나 (화면에서 같은 배지를 두 번 붙이지 않는다)
+  assert.equal(day.typeLabel, '대실');
 
   const un = s.rows.find(r => r.id === 'U1');
   assert.equal(un.kind, 'unassigned');
@@ -107,6 +109,15 @@ test('대실은 시간과 요금이 붙고, 미배정은 호실 대신 미배정
   assert.equal(un.channelName, '여기어때');
   // 미배정은 항상 마지막
   assert.equal(s.rows[s.rows.length - 1].kind, 'unassigned');
+});
+
+test('차/도(캘린더 표기 car/walk)는 차량/도보로 읽힌다', () => {
+  const mk = transport => D.rowOf({ id: 'X', roomId: 'R306', typeId: 'DLX', channel: 'naver', guestName: '홍',
+    checkIn: '2026-12-12', checkOut: '2026-12-13', status: 'confirmed', kind: 'stay', transport }, '2026-12-12', opts);
+  assert.match(mk('car').when, /차량/);
+  assert.match(mk('walk').when, /도보/);
+  assert.match(mk('차').when, /차량/);
+  assert.match(mk('도').when, /도보/);
 });
 
 test('연장은 "연장 1시간 30분 (12:30) · 결제필요"로 행에 담긴다', () => {
