@@ -24,7 +24,10 @@ button:hover{opacity:.9}
 .cal-head>div:first-child{background:#f4f6f8}
 .cell{border:1px solid #ddd;border-radius:4px;padding:4px;min-height:34px;font-size:12px;background:#fff}
 .cell.free{background:#e8f5e9}
-.cell.booked{color:#fff;font-weight:600}
+.cell.booked{color:#fff;font-weight:600;padding:0;overflow:hidden}
+.cell .bk{display:block;padding:4px;color:#fff;font-weight:600;font-size:12px;line-height:1.4}
+.cell .bk + .bk{border-top:1px solid rgba(255,255,255,.45)}
+.cell .bk-name{font-weight:700}
 .tablewrap{overflow-x:auto;margin:10px 0}
 .tablewrap table{min-width:640px}
 table{border-collapse:collapse;width:100%;background:#fff}
@@ -72,6 +75,8 @@ textarea{width:100%}
   .controls button,.form button{width:100%}
   .cal-row{grid-template-columns:84px repeat(14,64px)}
   .cell{font-size:11px;min-height:30px;padding:3px}
+  .cell.booked{padding:0}
+  .cell .bk{font-size:11px;padding:3px}
   .cal-head{font-size:11px}
   th,td{font-size:12px;padding:5px 6px}
   .chart{padding:10px 10px 6px}

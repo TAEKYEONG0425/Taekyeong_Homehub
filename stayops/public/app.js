@@ -165,8 +165,12 @@ function renderCalendar() {
   for (const r of list) {
     html += `<div class="cal-row"><div>${r.number}호</div>`;
     for (const d of dates) {
-      const b = bookings.find(x => x.roomId === r.id && x.status === 'confirmed' && x.checkIn <= d && d < x.checkOut && (!cf || x.channel === cf));
-      if (b) { occTotal++; html += `<div class="cell booked" style="background:${chColor(b.channel)}" title="${b.id} ${b.guestName}">${chName(b.channel)}<br>${b.guestName}</div>`; }
+      const bs = bookings.filter(x => x.roomId === r.id && x.status === 'confirmed' && x.checkIn <= d && d < x.checkOut && (!cf || x.channel === cf));
+      if (bs.length) {
+        occTotal++;
+        // 셀 안에 예약 건마다 채널 + 손님 이름을 세로로 쌓아서 표시 (건수 많으면 셀이 세로로 길어짐)
+        html += `<div class="cell booked" title="${bs.map(b => b.id + ' ' + (b.guestName || '')).join(', ')}">` + bs.map(b => `<div class="bk" style="background:${chColor(b.channel)}"><span class="bk-ch">${chName(b.channel)}</span>${b.guestName ? `<br><span class="bk-name">${b.guestName}</span>` : ''}</div>`).join('') + '</div>';
+      }
       else { remTotal++; html += `<div class="cell free droptarget" data-room="${r.id}" data-date="${d}">빈 방</div>`; }
     }
     html += '</div>';
