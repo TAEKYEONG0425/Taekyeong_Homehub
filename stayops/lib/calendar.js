@@ -15,9 +15,11 @@
 // 이 파일은 파싱/제목 생성만 한다. 실제 Google Calendar API 호출은
 // lib/adapters.js의 GoogleCalendarAdapter 스텁에 있다 (토큰 없음).
 
-const CHANNEL_BY_CODE = { '때': 'yeogi', '야': 'nol', '아': 'agoda', '꿀': 'kkulstay', '네': 'naver', '현': 'manual' };
-const CODE_BY_CHANNEL = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', manual: '현' };
-const TYPE_BY_WORD = { '디럭스': 'DLX', '미니': 'MINI', '대실': null };
+const CHANNEL_BY_CODE = { '때': 'yeogi', '야': 'nol', '아': 'agoda', '꿀': 'kkulstay', '네': 'naver', '현': 'cash', '카': 'card' };
+// 캘린더 제목에 쓰는 코드는 기존 그대로: 현장결제는 (현), 카드결제는 (카).
+const CODE_BY_CHANNEL = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', cash: '현', card: '카', manual: '현' };
+// 화면 표기는 '미니룸'으로 통일했지만, 구글 캘린더 제목은 오래 쓴 '미니'를 그대로 쓰고 둘 다 읽는다.
+const TYPE_BY_WORD = { '디럭스': 'DLX', '미니룸': 'MINI', '미니': 'MINI', '대실': null };
 const WORD_BY_TYPE = { DLX: '디럭스', MINI: '미니' };
 const TRANSPORT_BY_CHAR = { '도': 'walk', '차': 'car' };
 const CHAR_BY_TRANSPORT = { walk: '도', car: '차' };
@@ -38,7 +40,7 @@ function isOurRoomNumber(n) { return VALID_ROOM_NUMBERS.has(String(n || '')); }
 function parseCalendarTitle(title) {
   const t = String(title || '').trim();
   // 호실 번호와 타입 사이에 공백이 있는 제목도 실제로 있다: "305 디럭스-김준재(야)차"
-  const m = t.match(/^(\d{3})?\s*(디럭스|미니|대실)-(.+?)(?:\((때|야|아|꿀|네|현)\))?(도|차)?(?:\s+(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?)?$/);
+  const m = t.match(/^(\d{3})?\s*(디럭스|미니룸|미니|대실)-(.+?)(?:\((때|야|아|꿀|네|현|카)\))?(도|차)?(?:\s+(\d{1,2})(?::(\d{2}))?-(\d{1,2})(?::(\d{2}))?)?$/);
   if (!m) return null;
   const [, roomNumber, typeWord, guestName, channelCode, transportChar, startHour, startMin, endHour, endMin] = m;
   const kind = typeWord === '대실' ? 'dayuse' : 'stay';

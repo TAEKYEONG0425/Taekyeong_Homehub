@@ -22,22 +22,22 @@ test('디럭스 예약은 디럭스 라벨', () => {
   assert.equal(t.label, '디럭스');
 });
 
-test('미니 예약이 미니룸(309·509)에 있으면 일반 미니, 디럭스 방이면 미니↑', () => {
+test('미니룸 예약이 미니룸(309·509)에 있으면 일반 미니룸, 디럭스 방이면 미니룸↑', () => {
   const mini = B.typeLabel(stay('MINI'), MINI_ROOM);
   assert.equal(mini.kind, 'mini');
-  assert.equal(mini.label, '미니');
+  assert.equal(mini.label, '미니룸');
   assert.doesNotMatch(mini.title, /업그레이드/);
 
   const up = B.typeLabel(stay('MINI'), DLX_ROOM);
   assert.equal(up.kind, 'mini-up');
-  assert.equal(up.label, '미니↑');
+  assert.equal(up.label, '미니룸↑');
   assert.match(up.title, /업그레이드/);
 });
 
-test('연박(2박 이상)은 박수를 함께: 디럭스-연박(2박) / 미니-연박(3박)', () => {
+test('연박(2박 이상)은 박수를 함께: 디럭스-연박(2박) / 미니룸-연박(3박)', () => {
   assert.equal(B.typeLabel(stay('DLX', 2), DLX_ROOM).label, '디럭스-연박(2박)');
-  assert.equal(B.typeLabel(stay('MINI', 3), MINI_ROOM).label, '미니-연박(3박)');
-  assert.equal(B.typeLabel(stay('MINI', 2), DLX_ROOM).label, '미니↑-연박(2박)');
+  assert.equal(B.typeLabel(stay('MINI', 3), MINI_ROOM).label, '미니룸-연박(3박)');
+  assert.equal(B.typeLabel(stay('MINI', 2), DLX_ROOM).label, '미니룸↑-연박(2박)');
   // 1박은 박수 표기가 없다
   assert.equal(B.typeLabel(stay('DLX', 1), DLX_ROOM).label, '디럭스');
   // 박수는 박 단위 그대로 (체크인 12-11 · 체크아웃 12-14 → 3박)
@@ -104,4 +104,33 @@ test('이미 한글인 이름·읽을 수 없는 이름은 그대로 둔다(중�
   assert.equal(B.formatGuestNameKo('Zzyzx Qwerty'), 'Zzyzx Qwerty');
   assert.equal(B.formatGuestNameKo(''), '');
   assert.equal(B.formatGuestNameKo(null), '');
+});
+
+// ---- 1박 기본 요금 (태경님 확정 2026-12-11) ---------------------------------
+// 일~목(평일) 50,000원 / 금요일 65,000원 / 토요일 90,000원.
+test('1박 기본 요금: 일~목 50,000 · 금 65,000 · 토 90,000', () => {
+  assert.equal(B.nightlyRate('2026-12-13'), 50000); // 일
+  assert.equal(B.nightlyRate('2026-12-14'), 50000); // 월
+  assert.equal(B.nightlyRate('2026-12-15'), 50000); // 화
+  assert.equal(B.nightlyRate('2026-12-16'), 50000); // 수
+  assert.equal(B.nightlyRate('2026-12-17'), 50000); // 목
+  assert.equal(B.nightlyRate('2026-12-18'), 65000); // 금
+  assert.equal(B.nightlyRate('2026-12-19'), 90000); // 토
+  assert.equal(B.nightlyRate(''), 50000);           // 날짜 없으면 평일
+});
+
+test('여러 박은 요일별 합계, 1박 평균은 반올림', () => {
+  const q1 = B.stayQuote('2026-12-11', '2026-12-12'); // 금 1박
+  assert.deepEqual({ nights: q1.nights, perNight: q1.perNight, total: q1.total }, { nights: 1, perNight: 65000, total: 65000 });
+  const q2 = B.stayQuote('2026-12-18', '2026-12-20'); // 금 + 토 = 155,000
+  assert.deepEqual({ nights: q2.nights, perNight: q2.perNight, total: q2.total }, { nights: 2, perNight: 77500, total: 155000 });
+  const q3 = B.stayQuote('2026-12-17', '2026-12-20'); // 목 + 금 + 토 = 205,000
+  assert.equal(q3.nights, 3);
+  assert.equal(q3.total, 205000);
+  assert.equal(q3.perNight, Math.round(205000 / 3));
+  // 체크아웃이 없거나 같으면 1박으로 본다
+  assert.equal(B.stayQuote('2026-12-19', '').total, 90000);
+  assert.equal(B.stayQuote('2026-12-19', '2026-12-19').nights, 1);
+  // 날짜가 없으면 0
+  assert.equal(B.stayQuote('', '').nights, 0);
 });

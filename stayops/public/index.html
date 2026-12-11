@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261211f">
+<link rel="stylesheet" href="style.css?v=20261211h">
 </head>
 <body>
 <header class="app-header">
@@ -44,16 +44,14 @@
     <span id="channelActionMsg" class="ch-msg"></span>
   </div>
 
-  <!-- 3단 메뉴 (링콩앱식): 예약관리 / 객실관리 / 설정 -->
-  <nav id="mainNav" class="segmented">
-    <button class="maintab active" data-main="bookings">예약관리</button>
-    <button class="maintab" data-main="rooms">객실관리</button>
-    <button class="maintab" data-main="settings">설정</button>
-  </nav>
+  <!-- 3단 메뉴는 헤밀 앱 하단 탭(예약관리·객실관리·설정)과 겹쳐서 웹에서는 없앴다.
+       웹 상단은 서브 탭 5개만: 통합 달력 · 가격 엔진 · 경쟁가 대시보드 · 예약 · 작업 · 설정 -->
   <nav id="subNav" class="subtabs">
     <button class="tab active" data-tab="calendar">통합 달력</button>
     <button class="tab" data-tab="pricing">가격 엔진</button>
     <button class="tab" data-tab="competitors">경쟁가 대시보드</button>
+    <button class="tab" data-tab="work">예약 · 작업</button>
+    <button class="tab" data-tab="settings">설정</button>
   </nav>
 </header>
 
@@ -66,6 +64,8 @@
           <option value="calendar">통합 달력</option>
           <option value="pricing">가격 엔진</option>
           <option value="competitors">경쟁가 대시보드</option>
+          <option value="work">예약 · 작업</option>
+          <option value="settings">설정</option>
         </select>
       </label>
       <label class="select-pill">타입
@@ -122,11 +122,11 @@
           </div>
           <div id="unassignedList" class="unassigned-list"></div>
         </div>
-        <p class="hint board-hint">카드를 빈 방에 끌어다 놓으면 배정·방 이동, 이미 손님이 있는 방에 놓으면 두 방이 맞바뀝니다. (마우스·터치 모두) 빈 방을 눌러 배정하는 예전 방식도 그대로 됩니다.</p>
+        <p class="hint board-hint" id="boardHint">카드를 빈 방에 끌어다 놓으면 배정·방 이동, 이미 손님이 있는 방에 놓으면 두 방이 맞바뀝니다. (마우스·터치 모두) 빈 방을 눌러 배정하는 예전 방식도 그대로 됩니다.</p>
       </section>
     </div>
 
-    <!-- 공용 메모: 예약 목록 바로 위. state.json에 저장돼 가족 폰에서 모두 같이 보인다. -->
+    <!-- 공용 메모: 통합 달력의 마지막 카드. state.json에 저장돼 가족 폰에서 모두 같이 보인다. -->
     <section class="card memo-card" id="memoCard">
       <div class="card-head">
         <h2>메모 <span class="sub">가족 공용 · 모든 폰에 같이 보임</span></h2>
@@ -139,27 +139,31 @@
       <div id="memoMsg" class="memo-msg" hidden></div>
       <ul id="memoList" class="memo-list"></ul>
     </section>
+  </section>
 
-    <!-- 예약 목록: 기본 접힘 (실행 작업보다 위) -->
+  <!-- ④ 예약 · 작업 탭: 예약 목록 · 채널 실행 작업 · Google Calendar(.ics) 가져오기 -->
+  <section id="tab-work" class="tabpage">
+
+    <!-- 예약 목록: 이 탭에서는 기본 펼침 -->
     <section class="card bookings-card">
-      <button id="bookingsToggle" class="jobs-toggle" type="button" aria-expanded="false">
+      <button id="bookingsToggle" class="jobs-toggle" type="button" aria-expanded="true">
         <span class="chev" aria-hidden="true">▶</span>
-        <span id="bookingsToggleText">예약 목록 보기</span>
+        <span id="bookingsToggleText">예약 목록 접기</span>
         <span class="hint inline" id="bookingCount"></span>
       </button>
-      <div id="bookingsBody" class="jobs-body" hidden>
+      <div id="bookingsBody" class="jobs-body">
         <div class="tablewrap"><table id="bookingTable"><thead><tr><th>예약</th><th>객실</th><th>채널</th><th>손님</th><th>기간</th><th>요금</th><th>상태</th><th></th></tr></thead><tbody></tbody></table></div>
       </div>
     </section>
 
-    <!-- 채널 실행 작업: 기본 접힘 (예약 목록 아래) -->
+    <!-- 채널 실행 작업: 기본 펼침 -->
     <section class="card jobs-card">
-      <button id="jobsToggle" class="jobs-toggle" type="button" aria-expanded="false">
+      <button id="jobsToggle" class="jobs-toggle" type="button" aria-expanded="true">
         <span class="chev" aria-hidden="true">▶</span>
-        <span id="jobsToggleText">채널 실행 작업</span>
+        <span id="jobsToggleText">채널 실행 작업 접기</span>
         <span id="jobCount" class="badge">확인 중</span>
       </button>
-      <div id="jobsBody" class="jobs-body" hidden>
+      <div id="jobsBody" class="jobs-body">
         <p class="hint">최근 실행 작업입니다. 실제 파트너센터 조작은 세션을 가진 브리지가 수행하고, 여기에는 요청·모의 실행·결과만 남습니다.</p>
         <div id="jobList" class="job-list"><div class="summary">작업 목록 확인 중…</div></div>
         <button id="jobRefreshBtn" type="button" class="btn-ghost">작업 목록 새로고침</button>
@@ -168,7 +172,7 @@
 
     <!-- Google Calendar (.ics) -->
     <section class="card ics-card">
-      <details>
+      <details open>
         <summary>Google Calendar 가져오기 (.ics)</summary>
         <p class="hint"><a href="/api/calendar/sample.ics" download>샘플 .ics 다운로드</a> — Google Calendar에서 내보낸 .ics를 아래에 붙여넣으면 파싱 결과(후보)를 보여줍니다. 실제 예약으로 확정하지 않습니다.</p>
         <textarea id="icsText" rows="4" placeholder="BEGIN:VCALENDAR …"></textarea>
@@ -232,24 +236,9 @@
       </form>
     </section>
   </section>
-  </div>
 
-  <div id="main-rooms" class="mainpage">
-    <section class="card">
-      <div class="card-head"><h2>객실관리</h2></div>
-      <div class="embed">
-        <b>해밀스테이 · 객실 화면</b>
-        <span class="url" id="roomsScreenUrl">https://williams-dive-contributing-aspects.trycloudflare.com/</span>
-        <a class="go" id="roomsScreenLink" href="https://williams-dive-contributing-aspects.trycloudflare.com/" target="_blank" rel="noopener">객실 화면 열기</a>
-        <p class="embed-note">직접 가져오면 403이라 화면을 안에 넣지 못하고 링크로 연결합니다. 주소는 설정 탭에서 바꿀 수 있습니다.</p>
-      </div>
-      <h3>객실 상태 (입실/퇴실/청소)</h3>
-      <p class="hint">오늘 기준 객실 상태입니다. 입실/퇴실 버튼을 누르면 해당 객실의 예약 상태가 바뀝니다.</p>
-      <div class="tablewrap"><table id="roomControlTable"><thead><tr><th>객실</th><th>타입</th><th>상태</th><th>오늘 손님</th><th>관리</th></tr></thead><tbody></tbody></table></div>
-    </section>
-  </div>
-
-  <div id="main-settings" class="mainpage">
+  <!-- ⑤ 설정 (웹 전용: 채널·요금·외부 URL) — 헤밀 앱 하단 탭과 겹치지 않게 웹 상단 서브 탭으로 합쳤다 -->
+  <section id="tab-settings" class="tabpage">
     <section class="card">
       <div class="card-head"><h2>설정</h2></div>
       <form id="settingsForm" class="form">
@@ -265,8 +254,11 @@
         <span id="settingsMsg"></span>
       </form>
     </section>
+  </section>
   </div>
 </main>
+
+<!-- 설정은 서브 탭(#tab-settings) 하나로 합쳤다 — 옛 객실관리·설정 페이지는 없앨다. -->
 
 <button id="fabAdd" class="fab" type="button" aria-label="예약 추가">＋</button>
 
@@ -289,13 +281,14 @@
   <div class="modal-box">
     <h3>예약 추가</h3>
     <form id="addForm" class="form">
-      <label>상품 타입 <select id="fType" required><option value="DLX">디럭스</option><option value="MINI">미니</option><option value="DAYUSE">대실</option></select></label>
+      <label>상품 타입 <select id="fType" required><option value="DLX">디럭스</option><option value="MINI">미니룸</option><option value="DAYUSE">대실</option></select></label>
       <label>채널 <select id="fChannel" required></select></label>
       <label>손님 <input id="fGuest" placeholder="홍길동" required></label>
       <label>체크인 <input type="date" id="fIn" required></label>
       <label>체크아웃 <input type="date" id="fOut" required></label>
       <label id="fTimeWrap" style="display:none">대실 시간 <input type="number" id="fStartHour" min="0" max="23" value="15" style="width:64px"> 시 ~ <input type="number" id="fEndHour" min="0" max="23" value="20" style="width:64px"> 시</label>
-      <label>1박 요금 <input type="number" id="fPrice" value="55000"></label>
+      <label>1박 요금 <input type="text" inputmode="numeric" id="fPrice" placeholder="50,000"></label>
+      <div id="fPriceHint" class="price-hint">일~목 50,000 · 금 65,000 · 토 90,000 (체크인 날짜로 자동 계산)</div>
       <button type="submit" class="btn-gold">예약 추가</button>
       <button type="button" id="addCloseBtn" class="btn-ghost">닫기</button>
       <span id="addMsg"></span>
@@ -303,9 +296,9 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261211f"></script>
-<script src="board-meta.js?v=20261211f"></script>
-<script src="touch-dnd.js?v=20261211f"></script>
-<script src="app.js?v=20261211f"></script>
+<script src="unassigned-filter.js?v=20261211h"></script>
+<script src="board-meta.js?v=20261211h"></script>
+<script src="touch-dnd.js?v=20261211h"></script>
+<script src="app.js?v=20261211h"></script>
 </body>
 </html>

@@ -41,5 +41,29 @@
     return s === 'arming' || s === 'ok';
   }
 
-  return { LONG_PRESS_MS, TOUCH_SLOP_PX, ARMING_MS, shouldStartDrag, holdState, shouldArm };
+  // 터치·펜은 전부 이 파일(touch-dnd.js)이 전담한다.
+  function isTouchLike(pointerType) {
+    return pointerType === 'touch' || pointerType === 'pen';
+  }
+
+  // 브라우저 기본 HTML5 드래그(dragstart/dragend)를 써도 되는가.
+  //
+  // 태경님 보고(2026-12-11): "1초 안에 누르다가 반투명 된 애들은 왜 원래대로 안 올라와?"
+  // 안드로이드 크롬/WebView는 draggable="true" 카드를 400~500ms만 눌러도 우리 1초
+  // 규칙보다 먼저 네이티브 dragstart를 쏘고(.dragging → 반투명), 손을 떼도 dragend가
+  // 오지 않아 반투명이 그대로 굳었다. 그래서 터치로 만지는 동안에는 네이티브 드래그를
+  // 아예 쓰지 않는다(터치 = touch-dnd.js 전담, 마우스만 HTML5 DnD).
+  function shouldUseNativeDrag(state) {
+    const s = state || {};
+    if (s.touchActive) return false;          // 지금 손가락이 카드에 닿아 있다
+    if (isTouchLike(s.pointerType)) return false;
+    if (s.firesTouchEvents) return false;      // 터치로 시작된 dragstart(크롬 sourceCapabilities)
+    return true;
+  }
+
+  return {
+    LONG_PRESS_MS, TOUCH_SLOP_PX, ARMING_MS,
+    shouldStartDrag, holdState, shouldArm,
+    isTouchLike, shouldUseNativeDrag,
+  };
 });

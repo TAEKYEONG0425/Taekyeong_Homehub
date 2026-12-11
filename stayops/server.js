@@ -82,7 +82,11 @@ const CONFIG = {
     { id: 'kkulstay', name: '꿀스테이', color: '#FFB300' },
     { id: 'agoda', name: '아고다', color: '#6C2FF2' },
     { id: 'google', name: 'Google Calendar', color: '#4285F4' },
-    { id: 'manual', name: '직접/전화', color: '#607D8B' },
+    // 현장 결제는 현금·카드를 따로 고른다(태경님 2026-12-11). 기존 데이터의 'manual'(직접/전화)은
+    // legacy 표시로 남겨 읽기만 되게 하고, 새 예약 선택지에서는 뺀다.
+    { id: 'cash', name: '현금', color: '#0E9F6E', offline: true },
+    { id: 'card', name: '카드', color: '#2563EB', offline: true },
+    { id: 'manual', name: '직접/전화', color: '#607D8B', offline: true, legacy: true },
   ],
 };
 
@@ -341,6 +345,13 @@ function roomById(id) { return CONFIG.rooms.find(r => r.id === id) || null; }
 const LONG_STAY_PREFERRED = ['R302', 'R303', 'R305', 'R306', 'R307', 'R308'];
 const LONG_STAY_FALLBACK = ['R501', 'R502', 'R503', 'R505', 'R506', 'R507', 'R508'];
 function stayNights(b) { return b.kind === 'dayuse' ? 0 : nights(b.checkIn, b.checkOut); }
+// 요금 입력 정리: 화면에서 "50,000" 처럼 콤마가 섞여 들어와도 숫자 50000으로 저장한다.
+function parseWonInput(v) {
+  if (v == null || v === '') return 0;
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v) : 0;
+  const n = Number(String(v).replace(/[,\s원₩]/g, ''));
+  return Number.isFinite(n) ? Math.round(n) : 0;
+}
 // 방이 이 상품 타입을 받을 수 있나 (미니 손님은 디럭스 방에도 들어간다)
 function roomAcceptsType(room, typeId) {
   if (!room) return false;
@@ -719,7 +730,8 @@ function simulate(dateStr, typeId) {
   } else if (rule5 && rule5.enabled) {
     log.push(`- 규칙 "예약 15개 이상: 남은 채널 자동 닫기" 미적용 (예약 ${bookingsCount}개)`);
   }
-  const channels = CONFIG.channels.map(c => ({ ...c, open: !closed.has(c.id) }));
+  // 파트너 채널(마감·열기 대상)만 — 현금·카드·직접은 외부 채널이 아니므로 뺐다.
+  const channels = CONFIG.channels.filter(c => !c.offline).map(c => ({ ...c, open: !closed.has(c.id) }));
   return { date: dateStr, typeId: type.id, typeName: type.name, basePrice: type.basePrice, price, remaining: rem, total, remainingAll: remAll, bookingsCount, autoBlock: { active: autoBlocked, bookingsCount, blockedChannels: autoBlocked ? [...PARTNER_CHANNELS] : [] }, channels, appliedRules, log, dryRun: true };
 }
 
@@ -1074,7 +1086,7 @@ const server = http.createServer(async (req, res) => {
         || (roomId ? CONFIG.roomTypes.find(t => t.id === CONFIG.rooms.find(r => r.id === roomId).typeId) : null)
         || CONFIG.roomTypes[0];
       const n = kind === 'dayuse' ? 0 : nights(body.checkIn, body.checkOut);
-      const price = body.pricePerNight || type.basePrice;
+      const price = parseWonInput(body.pricePerNight) || type.basePrice;
       const nb = { id: 'B' + String(nextBooking++).padStart(4, '0'), roomId, typeId: type.id, channel: body.channel || 'manual', guestName: body.guestName || '손님', checkIn: body.checkIn, checkOut: body.checkOut, pricePerNight: price, totalPrice: price * n, status: 'confirmed', source: body.source || 'manual', kind, assignment: roomId ? 'assigned' : 'unassigned', roomChanged, originalRoomId, transport: body.transport || null, timeRange: body.timeRange || null, calendarEventId: body.calendarEventId || null, calendarTitle: body.calendarTitle || null };
       bookings.push(nb);
       const blockChanges = refreshAutoBlocks(kind === 'dayuse' ? [body.checkIn] : datesInRange(body.checkIn, body.checkOut));
