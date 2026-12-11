@@ -41,27 +41,31 @@ const json = (o) => ({ method: 'POST', headers: { 'Content-Type': 'application/j
 before(async () => { await startServer(); });
 after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
-test('status: 해밀스테이, 16실, 영속 저장 켜짐', async () => {
+test('status: 해밀스테이, 18실, 영속 저장 켜짐', async () => {
   const { status, body } = await api('/api/status');
   assert.equal(status, 200);
   assert.equal(body.motelName, '해밀스테이');
-  assert.equal(body.roomsTotal, 16);
+  assert.equal(body.roomsTotal, 18);
   assert.equal(body.persisted, true);
   assert.equal(body.stateFile, 'data/state.json');
+  assert.equal(body.overbookedCount, 0);
 });
 
-test('rooms: 디럭스 14실(201-214), 미니룸 2실(101-102)', async () => {
+test('rooms: 실제 호실 301~309, 501~509 (18실), 확인된 타입만 지정', async () => {
   const { body } = await api('/api/rooms');
-  assert.equal(body.rooms.filter(r => r.typeId === 'DLX').length, 14);
-  assert.equal(body.rooms.filter(r => r.typeId === 'MINI').length, 2);
-  assert.deepEqual(body.rooms.filter(r => r.typeId === 'MINI').map(r => r.number), ['101', '102']);
+  assert.equal(body.rooms.length, 18);
+  assert.deepEqual(body.rooms.map(r => r.number), ['301', '302', '303', '304', '305', '306', '307', '308', '309', '501', '502', '503', '504', '505', '506', '507', '508', '509']);
+  assert.equal(body.rooms.find(r => r.number === '301').typeId, 'MINI');
+  assert.equal(body.rooms.find(r => r.number === '306').typeId, 'DLX');
+  assert.equal(body.rooms.find(r => r.number === '509').typeId, 'MINI');
+  assert.equal(body.rooms.find(r => r.number === '302').typeId, null); // 미확인
   assert.equal(body.roomTypes.find(t => t.id === 'DLX').basePrice, 85000);
   assert.equal(body.roomTypes.find(t => t.id === 'MINI').basePrice, 45000);
 });
 
 test('중복 예약은 409로 거부', async () => {
   const { status, body } = await api('/api/bookings', json({
-    roomId: 'R201', channel: 'naver', guestName: '테스트', checkIn: '2026-12-11', checkOut: '2026-12-13',
+    roomId: 'R302', channel: 'naver', guestName: '테스트', checkIn: '2026-12-11', checkOut: '2026-12-13',
   }));
   assert.equal(status, 409);
   assert.match(body.error, /중복 예약/);
@@ -76,11 +80,12 @@ test('없는 객실은 400', async () => {
 });
 
 test('가격 시뮬레이션: 미니룸 잔여 1실이면 +15% + 주말 +10% (dry-run)', async () => {
-  // 2026-12-12(토) 미니룸: R101만 점유 → 잔여 1실 → rule-1(+15%)과 rule-2(주말 +10%) 둘 다 적용
+  // 2026-12-12(토) 미니룸: 확인된 미니룸 301·509 중 R301만 점유 → 잔여 1실 → rule-1(+15%)과 rule-2(주말 +10%) 둘 다 적용
   const { status, body } = await api('/api/pricing/simulate', json({ date: '2026-12-12', typeId: 'MINI' }));
   assert.equal(status, 200);
   assert.equal(body.dryRun, true);
   assert.equal(body.basePrice, 45000);
+  assert.equal(body.total, 2);
   assert.equal(body.price, 56925); // 45000 * 1.15 * 1.10
   assert.equal(body.remaining, 1);
   const agoda = body.channels.find(c => c.id === 'agoda');
@@ -89,7 +94,7 @@ test('가격 시뮬레이션: 미니룸 잔여 1실이면 +15% + 주말 +10% (dr
 
 test('예약 추가 → state.json 저장 → 서버 재시작 후에도 유지', async () => {
   const { status, body } = await api('/api/bookings', json({
-    roomId: 'R210', channel: 'manual', guestName: '영속테스트', checkIn: '2026-12-20', checkOut: '2026-12-22',
+    roomId: 'R308', channel: 'manual', guestName: '영속테스트', checkIn: '2026-12-20', checkOut: '2026-12-22',
   }));
   assert.equal(status, 201);
   assert.ok(body.id.startsWith('B'));

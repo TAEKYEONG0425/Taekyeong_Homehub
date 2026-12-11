@@ -6,24 +6,27 @@ const fs = require('fs');
 const path = require('path');
 
 // Seed = the previous in-memory sample data (해밀스테이, 2026-12-11 기준).
+// 실제 호실: 301~309, 501~509 (3자리). 호실별 타입은 일부만 확인됨:
+//   301·509 = 미니, 306 = 디럭스. 나머지는 미확인(null) — 확정되면 채울 것.
+// 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 1,
+    version: 2,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
     bookings: [
-      { id: 'B0001', roomId: 'R201', typeId: 'DLX', channel: 'naver', guestName: '홍*동', checkIn: '2026-12-11', checkOut: '2026-12-13', pricePerNight: 85000, status: 'confirmed', source: 'mock' },
-      { id: 'B0002', roomId: 'R202', typeId: 'DLX', channel: 'yeogi', guestName: '김*수', checkIn: '2026-12-11', checkOut: '2026-12-12', pricePerNight: 85000, status: 'confirmed', source: 'mock' },
-      { id: 'B0003', roomId: 'R205', typeId: 'DLX', channel: 'nol', guestName: '이*영', checkIn: '2026-12-12', checkOut: '2026-12-14', pricePerNight: 85000, status: 'confirmed', source: 'mock' },
-      { id: 'B0004', roomId: 'R101', typeId: 'MINI', channel: 'agoda', guestName: '박*민', checkIn: '2026-12-12', checkOut: '2026-12-15', pricePerNight: 45000, status: 'confirmed', source: 'mock' },
-      { id: 'B0005', roomId: 'R203', typeId: 'DLX', channel: 'kkulstay', guestName: '최*아', checkIn: '2026-12-13', checkOut: '2026-12-14', pricePerNight: 85000, status: 'confirmed', source: 'mock' },
-      { id: 'B0006', roomId: 'R206', typeId: 'DLX', channel: 'google', guestName: '정*훈', checkIn: '2026-12-13', checkOut: '2026-12-16', pricePerNight: 85000, status: 'confirmed', source: 'ics' },
-      { id: 'B0007', roomId: 'R204', typeId: 'DLX', channel: 'manual', guestName: '강*호', checkIn: '2026-12-14', checkOut: '2026-12-15', pricePerNight: 85000, status: 'confirmed', source: 'mock' },
-      { id: 'B0008', roomId: 'R102', typeId: 'MINI', channel: 'naver', guestName: '윤*지', checkIn: '2026-12-15', checkOut: '2026-12-17', pricePerNight: 45000, status: 'confirmed', source: 'mock' },
-      { id: 'B0009', roomId: 'R201', typeId: 'DLX', channel: 'yeogi', guestName: '신*범', checkIn: '2026-12-15', checkOut: '2026-12-16', pricePerNight: 85000, status: 'cancelled', source: 'mock' },
-      { id: 'B0010', roomId: 'R207', typeId: 'DLX', channel: 'nol', guestName: '문*희', checkIn: '2026-12-18', checkOut: '2026-12-20', pricePerNight: 85000, status: 'confirmed', source: 'mock' },
-      { id: 'B0011', roomId: 'R202', typeId: 'DLX', channel: 'agoda', guestName: '오*석', checkIn: '2026-12-19', checkOut: '2026-12-21', pricePerNight: 85000, status: 'confirmed', source: 'mock' },
-      { id: 'B0012', roomId: 'R102', typeId: 'MINI', channel: 'kkulstay', guestName: '한*별', checkIn: '2026-12-19', checkOut: '2026-12-22', pricePerNight: 45000, status: 'confirmed', source: 'mock' },
+      { id: 'B0001', roomId: 'R302', typeId: 'DLX', channel: 'naver', guestName: '홍*동', checkIn: '2026-12-11', checkOut: '2026-12-13', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0002', roomId: 'R303', typeId: 'DLX', channel: 'yeogi', guestName: '김*수', checkIn: '2026-12-11', checkOut: '2026-12-12', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0003', roomId: 'R304', typeId: 'DLX', channel: 'nol', guestName: '이*영', checkIn: '2026-12-12', checkOut: '2026-12-14', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0004', roomId: 'R301', typeId: 'MINI', channel: 'agoda', guestName: '박*민', checkIn: '2026-12-12', checkOut: '2026-12-15', pricePerNight: 45000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0005', roomId: 'R305', typeId: 'DLX', channel: 'kkulstay', guestName: '최*아', checkIn: '2026-12-13', checkOut: '2026-12-14', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0006', roomId: 'R306', typeId: 'DLX', channel: 'google', guestName: '정*훈', checkIn: '2026-12-13', checkOut: '2026-12-16', pricePerNight: 85000, status: 'confirmed', source: 'ics', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0007', roomId: 'R307', typeId: 'DLX', channel: 'manual', guestName: '강*호', checkIn: '2026-12-14', checkOut: '2026-12-15', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0008', roomId: 'R509', typeId: 'MINI', channel: 'naver', guestName: '윤*지', checkIn: '2026-12-15', checkOut: '2026-12-17', pricePerNight: 45000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0009', roomId: 'R302', typeId: 'DLX', channel: 'yeogi', guestName: '신*범', checkIn: '2026-12-15', checkOut: '2026-12-16', pricePerNight: 85000, status: 'cancelled', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0010', roomId: 'R308', typeId: 'DLX', channel: 'nol', guestName: '문*희', checkIn: '2026-12-18', checkOut: '2026-12-20', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0011', roomId: 'R303', typeId: 'DLX', channel: 'agoda', guestName: '오*석', checkIn: '2026-12-19', checkOut: '2026-12-21', pricePerNight: 85000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
+      { id: 'B0012', roomId: 'R509', typeId: 'MINI', channel: 'kkulstay', guestName: '한*별', checkIn: '2026-12-19', checkOut: '2026-12-22', pricePerNight: 45000, status: 'confirmed', source: 'mock', kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: null, calendarTitle: null },
     ],
     pricingRules: [
       { id: 'rule-1', enabled: true, name: '잔여 2실 이하: 아고다·꿀스테이 닫기 + 15% 인상', threshold: 2, compare: '<=', scope: 'type', closeChannels: ['agoda', 'kkulstay'], raisePct: 15, raiseKrw: 0, lowerPct: 0 },
@@ -38,7 +41,33 @@ function defaultState() {
       { id: 'C4', name: '초원모텔 (샘플)', distanceKm: 2.5, prices: { weekday: 48000, weekend: 58000, sameDay: 52000 } },
       { id: 'C5', name: '파도모텔 (샘플)', distanceKm: 4.2, prices: { weekday: 40000, weekend: 55000, sameDay: 45000 } },
     ],
+    // 3단 메뉴(예약관리/객실관리/설정)용 설정 + 객실관리 로그.
+    // externalUrls: 객실 화면 등 외부 URL을 설정에서 바꿀 수 있게 둔다.
+    settings: {
+      externalUrls: { roomsScreen: '', dashboard: '' },
+      competitorRadiusKm: 3,
+    },
+    roomControlLog: [], // { at, roomId, action: checkin|checkout|clean|available, note }
   };
+}
+
+// 구버전 state(v1: 구 호실 R201/R101 등, settings 없음)를 읽으면
+// 새 필드를 채우고 구 호실 예약은 새 호실로 재배정한다.
+const ROOM_REMAP = { R201: 'R302', R202: 'R303', R203: 'R305', R204: 'R307', R205: 'R304', R206: 'R306', R207: 'R308', R101: 'R301', R102: 'R509' };
+function normalize(state) {
+  if (!state.settings) state.settings = defaultState().settings;
+  if (!Array.isArray(state.roomControlLog)) state.roomControlLog = [];
+  if (typeof state.version !== 'number' || state.version < 2) state.version = 2;
+  for (const b of state.bookings) {
+    if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];
+    if (!b.kind) b.kind = 'stay';
+    if (!b.assignment) b.assignment = b.roomId ? 'assigned' : 'unassigned';
+    if (!('transport' in b)) b.transport = null;
+    if (!('timeRange' in b)) b.timeRange = null;
+    if (!('calendarEventId' in b)) b.calendarEventId = null;
+    if (!('calendarTitle' in b)) b.calendarTitle = null;
+  }
+  return state;
 }
 
 function validate(state) {
@@ -47,7 +76,7 @@ function validate(state) {
     if (!Array.isArray(state[k])) throw new Error(`state.${k} is not an array`);
   }
   if (typeof state.nextBooking !== 'number') throw new Error('state.nextBooking is not a number');
-  return state;
+  return normalize(state);
 }
 
 // Atomic save: write temp file in same dir, then rename (no half-written file).
