@@ -3489,3 +3489,129 @@ body.night .wake-badge { background: rgba(27, 35, 43, .82); border-color: #2c374
   .wake-card { padding: 14px; }
   .wake-badge { font-size: 11.5px; padding: 6px 12px; }
 }
+
+/* ---------------------------------------------- 매크로드로이드 연동 */
+.macrodroid-badge {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #7d6b57;
+  background: #f4ede2;
+  border: 1px solid #e8dcc8;
+  border-radius: 999px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+.macrodroid-badge[data-state="ok"] { color: #2f7d6a; background: #e9f5f1; border-color: #cfe8e0; }
+
+.macrodroid-card {
+  border-radius: var(--radius-sm);
+  background: #fff;
+  border: 1px solid #e8e2d8;
+  box-shadow: 0 10px 24px rgba(90, 74, 52, .05);
+  overflow: hidden;
+}
+.macrodroid-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 18px;
+  cursor: pointer;
+  list-style: none;
+}
+.macrodroid-summary::-webkit-details-marker { display: none; }
+.macrodroid-summary-main { font-size: 14px; font-weight: 800; color: var(--ink); }
+.macrodroid-summary-sub { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.macrodroid-card[open] .macrodroid-summary { border-bottom: 1px solid #efe8dc; }
+
+.macrodroid-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px 18px;
+}
+.macrodroid-body .sheet-field { margin-bottom: 0; }
+.macrodroid-body #macrodroid-device-id { min-height: 42px; }
+.macrodroid-hint { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.55; }
+.macrodroid-hint code {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: #f2efe8;
+  color: #5b5145;
+  overflow-wrap: anywhere;
+}
+.macrodroid-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.macrodroid-actions .primary-btn,
+.macrodroid-actions .ghost-btn { min-height: 44px; }
+
+.macrodroid-secret-value {
+  width: 100%;
+  min-height: 40px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #d9d0c2;
+  background: #fbf8f2;
+  color: #3f382e;
+}
+
+.macrodroid-macros {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.macrodroid-macro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 210px) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #faf7f1;
+  border: 1px solid #ece4d6;
+}
+.macrodroid-macro-label { display: flex; flex-direction: column; min-width: 0; }
+.macrodroid-macro-label strong { font-size: 13.5px; color: var(--ink); }
+.macrodroid-macro-label small { font-size: 11px; color: var(--muted); }
+.macrodroid-macro-id {
+  min-height: 40px;
+  width: 100%;
+  font-size: 12.5px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  border: 1px solid #d9d0c2;
+  background: #fff;
+  color: #3f382e;
+}
+.macrodroid-macro-actions { display: flex; gap: 6px; }
+.macrodroid-macro-actions .mini-btn { min-height: 40px; white-space: nowrap; }
+.macrodroid-empty {
+  padding: 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: center;
+  background: #faf7f1;
+  border: 1px dashed #e6ddcd;
+  border-radius: 12px;
+}
+
+body.night .macrodroid-card { background: #1b232b; border-color: #2c3742; }
+body.night .macrodroid-card[open] .macrodroid-summary { border-bottom-color: #2c3742; }
+body.night .macrodroid-summary-main { color: var(--ink); }
+body.night .macrodroid-macro { background: #202a33; border-color: #2c3742; }
+body.night .macrodroid-macro-id { background: #161d24; border-color: #33404b; color: #dbe3ea; }
+body.night .macrodroid-secret-value { background: #161d24; border-color: #33404b; color: #dbe3ea; }
+body.night .macrodroid-hint code { background: #202a33; color: #c8d2da; }
+body.night .macrodroid-empty { background: #202a33; border-color: #2c3742; }
+
+@media (max-width: 620px) {
+  .macrodroid-summary { padding: 12px 14px; }
+  .macrodroid-body { padding: 12px 14px 14px; }
+  .macrodroid-macro { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .macrodroid-macro-actions { justify-content: flex-end; }
+}
