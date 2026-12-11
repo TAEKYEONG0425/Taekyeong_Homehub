@@ -3,18 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#152238">
+<meta name="theme-color" content="#0b1530">
 <title>해밀 — 모텔 통합 예약/가격/경쟁가</title>
 <link rel="manifest" href="manifest.json">
-<link rel="icon" type="image/png" href="icon-512.png">
-<link rel="apple-touch-icon" href="icon-512.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="app-header">
   <div class="hdr-top">
     <div class="brand">
-      <span class="logo">H</span>
+      <span class="logo"><img src="icon-192.png" alt="해밀스테이" width="38" height="38"></span>
       <div class="brand-text">
         <h1>해밀 <span class="badge badge-gold" id="dataBadge">샘플 데이터</span></h1>
         <p id="motelName" class="brand-sub">모텔 이름 불러오는 중…</p>
@@ -80,7 +80,18 @@
   <section id="tab-calendar" class="tabpage active">
 
     <div class="dash">
-      <!-- ① 오늘의 핵심: 호실 카드판 -->
+      <!-- ① 주간 달력 — 기본은 날짜 줄만(간소화), 누르면 크게 펼쳐짐 -->
+      <section class="card week-card" id="weekCard">
+        <div class="card-head">
+          <h2>주간 달력 <span class="sub">7일</span></h2>
+          <button id="weekToggle" class="week-toggle" type="button" aria-expanded="false" title="달력 펼치기">▾</button>
+          <div id="legend" class="legend"></div>
+        </div>
+        <div id="calendar" class="weekcal collapsed"></div>
+        <div id="summary" class="summary-line" hidden></div>
+      </section>
+
+      <!-- ② 오늘의 핵심: 호실 카드판 -->
       <section class="card board-card">
         <div class="card-head">
           <h2>호실 카드판 <span class="sub" id="boardSub">오늘</span></h2>
@@ -102,16 +113,6 @@
           <div id="unassignedList" class="unassigned-list"></div>
         </div>
         <p class="hint board-hint">카드를 빈 방에 끌어다 놓으면 배정·방 이동, 이미 손님이 있는 방에 놓으면 두 방이 맞바뀝니다. (마우스·터치 모두) 빈 방을 눌러 배정하는 예전 방식도 그대로 됩니다.</p>
-      </section>
-
-      <!-- ② 7일 달력 -->
-      <section class="card week-card">
-        <div class="card-head">
-          <h2>주간 달력 <span class="sub">7일</span></h2>
-          <div id="legend" class="legend"></div>
-        </div>
-        <div id="calendar" class="weekcal"></div>
-        <div id="summary" class="summary-line"></div>
       </section>
     </div>
 

@@ -56,11 +56,10 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
 .logo{
   display:inline-flex;align-items:center;justify-content:center;
-  width:38px;height:38px;border-radius:12px;flex:none;
-  background:linear-gradient(145deg,var(--gold-2),var(--gold) 55%,#a9822f);
-  color:#172033;font-size:21px;font-weight:900;
-  box-shadow:0 4px 14px -4px rgba(201,162,74,.7), inset 0 1px 0 rgba(255,255,255,.45);
+  width:38px;height:38px;border-radius:12px;flex:none;overflow:hidden;background:#0b1530;
+  box-shadow:0 0 0 1px rgba(90,150,255,.45), 0 6px 16px -6px rgba(48,110,255,.85);
 }
+.logo img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
 .brand-text{min-width:0}
 .brand h1{display:flex;align-items:center;gap:7px;font-size:18px;font-weight:800;line-height:1.2}
 .brand-sub{margin-top:2px;font-size:11px;color:#aebbd0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -109,11 +108,25 @@ button.kpi{cursor:pointer}
   background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.13);
   border-radius:999px;padding:4px 9px 4px 7px;font-size:11px;font-weight:700;color:#e6edf7;
 }
+/* 채널 브랜드 컬러를 칩 테두리·배경에 입힌다 */
+.ch-chip.on{
+  border-color:var(--ch);
+  background:color-mix(in srgb, var(--ch) 22%, rgba(255,255,255,.05));
+}
+@supports not (background: color-mix(in srgb, red 10%, blue)){
+  .ch-chip.on{background:rgba(255,255,255,.08)}
+}
 .ch-chip .dot{width:8px;height:8px;border-radius:50%;background:#8b97a8;flex:none;box-shadow:0 0 0 2px rgba(255,255,255,.08)}
 .ch-chip.on .dot{background:var(--ch,#3dd296);box-shadow:0 0 0 2px rgba(255,255,255,.14)}
 .ch-chip.off .dot{background:#e06a6a}
 .ch-chip.unknown{opacity:.75}
 .ch-chip .ch-name{font-weight:700}
+/* 브랜드별 서체 느낌 — 별도 웹폰트 없이 굵기·기울기·자간으로 구분 */
+.ch-chip.ch-agoda .ch-name{font-family:'Poppins','Nunito','Noto Sans KR',system-ui,sans-serif;font-weight:800;letter-spacing:-.01em}
+.ch-chip.ch-yeogi .ch-name{font-weight:900;font-style:italic;letter-spacing:-.04em}
+.ch-chip.ch-nol .ch-name{font-weight:900;letter-spacing:.04em}
+.ch-chip.ch-kkulstay .ch-name{font-weight:800;letter-spacing:.01em}
+.ch-chip.ch-naver .ch-name{font-weight:800;letter-spacing:-.03em}
 .ch-chip .ch-meta{font-size:10px;font-weight:600;color:#9fb0c8}
 .ch-chip .ch-initial{display:none}
 .ch-closed{background:rgba(255,100,100,.22);color:#ffd1d1;border-radius:6px;padding:0 4px;font-size:9.5px;font-weight:800}
@@ -245,6 +258,9 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .room-card.drop-no::after{content:'배정 불가';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#b71c1c}
 /* 투숙 카드는 손님 이름과 겹치므로 빨간 테두리만 (문구는 생략) */
 .room-card.drop-no.occupied::after{content:none}
+/* 1박 손님을 501~508로 옮기고 연박을 배정할 수 있는 방 */
+.room-card.drop-chain{border-color:#7aa7ff;background:#eef4ff;box-shadow:0 0 0 2px rgba(47,111,219,.22)}
+.room-card.drop-chain::after{content:'1박 이동 후 배정';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#2f6fdb}
 /* 이미 손님이 있는 방에 드롭 → 두 방 맞바꾸기 */
 .room-card.drop-swap{border-color:#2f6fdb;background:#eef4ff;box-shadow:0 0 0 3px rgba(47,111,219,.28)}
 .room-card.drop-swap::after{content:'↔ 맞바꾸기';position:absolute;right:5px;bottom:3px;font-size:8.5px;font-weight:900;color:#2f6fdb}
@@ -261,6 +277,17 @@ body.dragging-active{user-select:none}
 #extraOpenBtn:disabled{background:#c9c5bc;cursor:not-allowed}
 
 /* ---------- 주간 달력 (날짜별 칸) ---------- */
+/* ---------- 주간 달력 (기본 접힘 → 누르면 펼침) ---------- */
+.week-card .card-head{justify-content:flex-start}
+.week-card .card-head #legend{margin-left:auto}
+.week-toggle{margin-left:8px;width:28px;height:28px;flex:none;border-radius:50%;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);font-size:12px;font-weight:900;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:transform .18s ease}
+.week-toggle:hover{background:var(--surface-2)}
+.week-toggle[aria-expanded="true"]{transform:rotate(180deg)}
+.weekcal.collapsed .wday{min-height:0}
+.weekcal.collapsed .wday-body{display:none}
+.weekcal.collapsed .wday-head{border-bottom:0;flex-direction:column;align-items:center;gap:0;padding:7px 3px}
+.weekcal.collapsed .wday-head .wcount{display:none}
+.weekcal.collapsed .wday-head .ob-badge{top:-2px;right:-2px}
 .weekcal{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .weekgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}
 .wday{display:flex;flex-direction:column;min-height:150px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2);overflow:hidden;cursor:pointer}
@@ -322,6 +349,8 @@ body.dragging-active{user-select:none}
 }
 .assign-row button{background:var(--navy);color:#fff;border:0;border-radius:9px;padding:5px 10px;font-size:11px;font-weight:800;cursor:pointer}
 .assign-row button:disabled{background:#c9c5bc;cursor:not-allowed}
+.assign-row button.btn-auto{background:#2f6fdb}
+.assign-row button.btn-auto:hover{filter:brightness(1.08)}
 
 /* ---------- 채널 실행 작업 ---------- */
 .jobs-card{padding:0;overflow:hidden}
@@ -477,8 +506,8 @@ h4{font-size:12px;font-weight:800}
   .week-card{grid-column:1;grid-row:auto}
   .dash .card{margin-bottom:0}
   .dash{display:flex;flex-direction:column;gap:12px;align-items:stretch}
-  .board-card{order:1}
-  .week-card{order:2}
+  .week-card{order:1}
+  .board-card{order:2}
 }
 /* 모바일 · 폴드 접음 */
 @media (max-width:640px){
@@ -526,13 +555,13 @@ h4{font-size:12px;font-weight:800}
   .un-head{margin-bottom:5px}
   .un-head .hint{display:none}
   .un-day{font-size:9.5px}
-  .ch-name{display:none}
-  .ch-chip{padding:0;width:30px;height:30px;border-radius:50%;justify-content:center;position:relative;flex:none}
-  .ch-chip .ch-initial{display:inline;font-size:11px;font-weight:900}
+  .ch-name{display:inline}
+  .ch-chip{padding:3px 8px 3px 7px;font-size:10.5px;border-radius:999px;gap:4px;flex:none}
+  .ch-chip .ch-name{display:inline;font-size:10.5px}
   .ch-chip .ch-meta{display:none}
-  .ch-chip .dot{position:absolute;right:-1px;bottom:-1px;width:9px;height:9px;box-shadow:0 0 0 2px #17273f}
-  .ch-closed{position:absolute;bottom:-7px;left:50%;transform:translateX(-50%);font-size:8px;padding:0 3px;border-radius:4px}
-  .ch-pend{position:absolute;top:-5px;right:-6px;min-width:14px;height:14px;font-size:8.5px}
+  .ch-chip .dot{width:7px;height:7px;box-shadow:none}
+  .ch-closed{position:static;transform:none;font-size:8.5px;padding:0 3px;margin-left:1px}
+  .ch-pend{position:static;min-width:14px;height:14px;font-size:8.5px;margin-left:1px}
   .ch-actions{margin-left:0}
   .mini{padding:5px 10px;font-size:11px}
   .toolbar{gap:4px;flex-wrap:nowrap}

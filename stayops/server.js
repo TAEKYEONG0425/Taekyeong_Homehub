@@ -76,10 +76,10 @@ const CONFIG = {
   rooms: VALID_ROOM_NUMBERS.map((n) => ({ id: `R${n}`, number: n, floor: Number(n[0]), typeId: KNOWN_ROOM_TYPES[n] || null })),
   channels: [
     { id: 'naver', name: '네이버', color: '#03C75A' },
-    { id: 'yeogi', name: '여기어때', color: '#FF5A5F' },
+    { id: 'yeogi', name: '여기어때', color: '#FF3B5C' },
     { id: 'nol', name: '놀 (NOL)', color: '#7B61FF' },
     { id: 'kkulstay', name: '꿀스테이', color: '#FFB300' },
-    { id: 'agoda', name: '아고다', color: '#FF6B35' },
+    { id: 'agoda', name: '아고다', color: '#6C2FF2' },
     { id: 'google', name: 'Google Calendar', color: '#4285F4' },
     { id: 'manual', name: '직접/전화', color: '#607D8B' },
   ],
@@ -298,6 +298,62 @@ function withOverbooked(list) {
 // pending을 읽어 실제 캘린더 제목을 고친 뒤 complete로 닫는다.
 const CALENDAR_WRITE_KEEP = 300;
 function roomById(id) { return CONFIG.rooms.find(r => r.id === id) || null; }
+
+// ---- 연박 우선 배정 (태경님 확정 스펙) ----------------------------------------
+// 2박 이상(연박)은 302·303·305·306·307·308을 우선 쓰고, 그 방이 1박 손님으로
+// 막혀 있으면 그 1박 손님을 501~508 빈 방으로 옮긴 뒤 연박을 넣는다.
+// 더 길거나 같은 연박이 이미 앉아 있으면 "지정된 연박 배정으로 인해 변경 불가".
+const LONG_STAY_PREFERRED = ['R302', 'R303', 'R305', 'R306', 'R307', 'R308'];
+const LONG_STAY_FALLBACK = ['R501', 'R502', 'R503', 'R505', 'R506', 'R507', 'R508'];
+function stayNights(b) { return b.kind === 'dayuse' ? 0 : nights(b.checkIn, b.checkOut); }
+// 방이 이 상품 타입을 받을 수 있나 (미니 손님은 디럭스 방에도 들어간다)
+function roomAcceptsType(room, typeId) {
+  if (!room) return false;
+  if (!typeId || !room.typeId) return true;
+  if (room.typeId === typeId) return true;
+  return typeId === 'MINI' && room.typeId === 'DLX';
+}
+function overlapsIn(roomId, checkIn, checkOut, excludeId) {
+  return bookings.filter(b => b.status === 'confirmed' && b.roomId === roomId && b.id !== excludeId &&
+    b.kind !== 'dayuse' && b.checkIn < checkOut && checkIn < b.checkOut);
+}
+// targetRoomId부터(있으면) 우선 방 → 대체 방 순으로 살피고, 1박 손님 연쇄 이동 계획까지 만든다.
+// 반환: { roomId, moves:[{bookingId, toRoomId}] } 또는 { error, code }
+function planMoveInto(b, room, n) {
+  if (!room || !roomAcceptsType(room, b.typeId)) return null;
+  const hits = overlapsIn(room.id, b.checkIn, b.checkOut, b.id);
+  if (!hits.length) return { roomId: room.id, moves: [] };
+  if (!hits.every(x => stayNights(x) === 1)) return null; // 1박 손님만 연쇄 이동한다
+  const moves = [];
+  const used = new Set();
+  for (const x of hits) {
+    const alt = LONG_STAY_FALLBACK.map(roomById).find(r => r && !used.has(r.id) && r.id !== room.id &&
+      roomAcceptsType(r, x.typeId) && !overlapsIn(r.id, x.checkIn, x.checkOut, x.id).length);
+    if (!alt) return null;
+    used.add(alt.id);
+    moves.push({ bookingId: x.id, toRoomId: alt.id, reason: 'long-stay-shift' });
+  }
+  return { roomId: room.id, moves };
+}
+// 반환: { roomId, moves:[{bookingId, toRoomId}] } 또는 { error, code }
+function planLongStayAssign(b, targetRoomId) {
+  const n = stayNights(b);
+  if (targetRoomId) {
+    const room = roomById(targetRoomId);
+    const plan = planMoveInto(b, room, n);
+    if (plan) return plan;
+    const hits = room ? overlapsIn(room.id, b.checkIn, b.checkOut, b.id) : [];
+    if (hits.some(x => stayNights(x) >= n)) return { error: '지정된 연박 배정으로 인해 변경 불가', code: 'long_stay_blocked', blockedRoomId: room.id };
+    if (hits.length) return { error: `이미 ${Math.max(...hits.map(stayNights))}박 예약이 있어 옮길 수 없습니다.`, code: 'blocked_by_stay', blockedRoomId: room.id };
+    return { error: '이 방에는 배정할 수 없습니다.', code: 'cannot_assign' };
+  }
+  // 호실 지정 없음 = 자동: 우선 방(302·303·305·306·307·308) → 대체 방(501~508)
+  for (const id of [...LONG_STAY_PREFERRED, ...LONG_STAY_FALLBACK]) {
+    const plan = planMoveInto(b, roomById(id), n);
+    if (plan) return plan;
+  }
+  return { error: '지정된 연박 배정으로 인해 변경 불가', code: 'long_stay_blocked', blockedRoomId: null };
+}
 function bookingTitleFor(b, room) {
   return buildCalendarTitle({
     roomNumber: room ? room.number : null,
@@ -832,9 +888,34 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       const b = bookings.find(x => x.id === id);
       if (!b) return send(res, 404, { error: '예약이 없습니다.' });
-      const room = CONFIG.rooms.find(r => r.id === body.roomId);
-      if (!room) return send(res, 400, { error: `없는 객실입니다: ${body.roomId}` });
+      // roomId 없이 {auto:true}면 연박을 우선 방(302~308)부터 자동 배정한다.
+      const wantsAuto = !body.roomId || body.auto === true;
+      let room = body.roomId ? CONFIG.rooms.find(r => r.id === body.roomId) : null;
+      if (!wantsAuto && !room) return send(res, 400, { error: `없는 객실입니다: ${body.roomId}` });
       const oldTitle = b.calendarTitle;
+      // 연박(2박 이상)은 우선 방(302·303·305·306·307·308) → 1박 손님을 501~508로
+      // 연쇄 이동 → 그래도 막히면 "지정된 연박 배정으로 인해 변경 불가".
+      const movedStays = [];
+      const nNights = stayNights(b);
+      if (nNights >= 2 && (wantsAuto || (room && room.id !== b.roomId))) {
+        const plan = planLongStayAssign(b, wantsAuto ? null : room.id);
+        if (plan.error) return send(res, 409, { error: plan.error, code: plan.code, blockedRoomId: plan.blockedRoomId || null });
+        for (const mv of plan.moves) {
+          const x = bookings.find(v => v.id === mv.bookingId);
+          const to = roomById(mv.toRoomId);
+          if (!x || !to) continue;
+          const xOld = x.calendarTitle;
+          const from = x.roomId;
+          x.roomId = to.id;
+          x.assignment = 'assigned';
+          x.calendarTitle = buildCalendarTitle({ roomNumber: to.number, typeId: x.typeId, kind: x.kind, guestName: x.guestName, channel: x.channel, transport: x.transport, timeRange: x.timeRange });
+          enqueueCalendarWrite(x, xOld, x.calendarTitle, 'long-stay-shift');
+          movedStays.push({ id: x.id, guestName: x.guestName, from, to: to.id, note: '1박 손님을 빈 방으로 옮김' });
+        }
+        room = roomById(plan.roomId);
+      } else if (!room) {
+        return send(res, 400, { error: '자동 배정은 연박(2박 이상)에만 됩니다. 호실을 지정해 주세요.' });
+      }
       b.roomId = room.id;
       b.assignment = 'assigned';
       // 배정은 호실만 바꾼다. 상품/요금 타입(typeId)은 예약 제목이 정한 값을
@@ -863,6 +944,11 @@ const server = http.createServer(async (req, res) => {
         // 배정된 호실의 타입(재고 차감 기준)과 상품 타입(요금 기준)을 함께 돌려준다.
         roomTypeId: room.typeId || null, productTypeId: b.typeId || null,
         calendarTitle: newTitle, calendarUpdate,
+        // 연박 배정으로 1박 손님을 옮겼으면 누가 어디로 갔는지 알려준다.
+        movedStays,
+        note: movedStays.length
+          ? `연박 배정: ${movedStays.map(m => `${m.guestName} ${roomById(m.from)?.number || m.from}→${roomById(m.to)?.number || m.to}`).join(', ')}`
+          : null,
       });
     }
     // 두 예약의 호실을 맞바꾸기(방 이동 대신 서로 교환).
