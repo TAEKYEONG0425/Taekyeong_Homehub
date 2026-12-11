@@ -3538,15 +3538,81 @@ body.night .tts-card { background: #1b232b; border-color: #2c3742; }
 body:not(.panel-standby) .wake-badge { display: none; }
 body.frame-photo .wake-badge { display: none; }
 
+/* 제어판 토글 — 대기 화면에 "들린 글자"를 보일지 */
+.wake-debug {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  color: var(--muted);
+  cursor: pointer;
+}
+.wake-debug input {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.wake-debug strong { font-weight: 800; color: var(--ink); }
+
+/* "들린 글자" 디버그 1줄 — 대기 화면 상태 배지 아래, 작고 방해되지 않게 */
+.heard-line {
+  position: fixed;
+  top: calc(clamp(12px, 1.5vw, 22px) + 40px);
+  right: clamp(12px, 1.5vw, 24px);
+  z-index: 44;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(340px, 52vw);
+  padding: 5px 11px;
+  border: 1px solid rgba(255, 255, 255, .7);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .58);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #7a6a55;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -.01em;
+  pointer-events: none;
+  box-shadow: 0 6px 16px rgba(120, 86, 40, .08);
+}
+.heard-line[hidden] { display: none; }
+.heard-line-label { flex: 0 0 auto; font-weight: 800; opacity: .7; }
+.heard-line-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.heard-line[data-state="heard"] .heard-line-text { color: var(--ink); }
+.heard-line[data-state="heard"] { border-color: rgba(47, 125, 106, .3); }
+
+/* 대기 화면에서만, 사진 액자에서는 사진을 가리지 않게 숨긴다(배지와 같은 규칙). */
+body:not(.panel-standby) .heard-line { display: none; }
+body.frame-photo .heard-line { display: none; }
+
 body.night .wake-card { background: #1b232b; border-color: #2c3742; }
 body.night .wake-toggle { color: #e7edf2; }
 body.night .wake-toggle-track { background: #39434d; }
 body.night .wake-hint { color: #93a0ad; }
+body.night .wake-debug { color: #93a0ad; }
+body.night .wake-debug strong { color: #e7edf2; }
 body.night .wake-badge { background: rgba(27, 35, 43, .82); border-color: #2c3742; color: #c8d2da; }
+body.night .heard-line { background: rgba(27, 35, 43, .72); border-color: #2c3742; color: #a9b6c2; }
+body.night .heard-line[data-state="heard"] .heard-line-text { color: #e7edf2; }
 
 @media (max-width: 620px) {
   .wake-card { padding: 14px; }
   .wake-badge { font-size: 11.5px; padding: 6px 12px; }
+  .heard-line { font-size: 11px; padding: 4px 9px; max-width: 62vw; }
 }
 
 /* ---------------------------------------------- 매크로드로이드 연동 */

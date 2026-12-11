@@ -438,6 +438,58 @@ id는 예전 그대로라 저장된 기록과 API 호출이 그대로 살아납�
 - Gemini는 `x-goog-api-key` 헤더로, OpenAI는 `Authorization: Bearer` 헤더로 키를 보냅니다(주소 창·쿼리에 키를 넣지 않음). 키는 응답·로그·에러 문구에 나가지 않고, 모델이 답에 키를 섞어 보내면 `••••`로 지웁니다. `GET /api/config`·`/api/status`의 `ai`는 `{ configured, provider, model }` 세 값뿐입니다.
 - 검증: `test/ai-chat.test.mjs` — 정해진 명령 AI 0회, 자유 질문만 호출, 키 미설정·429·5xx·타임아웃·네트워크 오류 폴백, 위험 답변 미실행, 키 미노출, Gemini/OpenAI 선택.
 
+### `POST /api/voice-audio` — 2단계: 명령 목소리를 Gemini에 그대로 넘기기
+
+「금콩아」라고 부른 **뒤에 말한 명령만** 녹음해 보내면, Gemini가 **전사 + 의도 파악**을 한 번에 합니다. 정해진 명령이면 위 `POST /api/voice`와 **똑같은 파서·실행기**가 그대로 실행합니다(위험 동작 규칙 포함).
+
+```json
+{ "audioBase64": "GkXfo59Ch...", "mimeType": "audio/webm;codecs=opus" }
+```
+
+```json
+{
+  "ok": true,
+  "handled": true,
+  "usedAi": true,
+  "mode": "audio",
+  "transcript": "금콩아 분유 120미리 먹였어",
+  "heard": "금콩아 분유 120미리 먹였어",
+  "ai": { "provider": "gemini", "model": "gemini-3.5-flash-lite" },
+  "text": "분유 120ml 먹였어",
+  "intents": ["timer.log"],
+  "commands": [{ "route": "timer", "target": "feeding", "action": "log", "params": { "amountMl": 120 } }],
+  "results": [{ "ok": true, "message": "…", "speech": "…", "pending": false, "commandId": null }],
+  "speech": "분유 120ml 기록했어요.",
+  "devices": { ... }, "timers": [ ... ], "timerAlerts": [ ... ], "mascot": { ... }
+}
+```
+
+- **검사 순서**: ① 허용 형식(`audio/webm`·`audio/mp4`·`audio/mpeg`·`audio/ogg`·`audio/wav`, `;codecs=` 같은 파라미터는 떼고 비교) → ② base64 형식 → ③ 크기(기본 4MB, `HOMEHUB_VOICE_AUDIO_MAX_KB`) → ④ 키·프로바이더.
+- 형식별 실패는 `fallback: "voice"`와 함께 돌려줘 화면이 **기존 브라우저 인식(`/api/voice`)으로 조용히 내려가게** 합니다.
+
+| 상태 | `code` | 뜻 |
+| --- | --- | --- |
+| `400` | `voice_audio_type` | 허용하지 않는 `mimeType`(없거나 `audio/x-m4a` 같은 것) |
+| `400` | `voice_audio_empty` · `voice_audio_bad_base64` | 녹음이 비었거나 base64가 아님 |
+| `400` | `voice_audio_too_small` | 256바이트 미만 — 몇 바이트짜리 머리말만 온 경우 |
+| `413` | `voice_audio_too_large` | 원본이 상한(기본 4MB)을 넘음 |
+| `429` | `voice_audio_rate_limited` | 한 클라이언트가 1분에 20번을 넘김(`Retry-After: 60`) — 비용이 새지 않게 막음 |
+| `503` | `voice_audio_unconfigured` | Gemini 키가 없다 — 화면은 녹음하지 않고 브라우저 인식만 씀 |
+| `200` | `ai_timeout` · `ai_rate_limited` · `ai_unavailable` … | Gemini 실패 — `fallback: "voice"`로 화면 인식 폴백 |
+| `200` | `voice_audio_unparsed` | 소리는 받았지만 무슨 말인지 못 알아들음 — `speech`로 다시 말해 달라고 함 |
+
+- Gemini 요청: `contents[0].parts = [{ inlineData: { mimeType, data } }, { text: 상황 + 지시 }]`, `generationConfig.maxOutputTokens: 320`. 모델은 `HOMEHUB_GEMINI_MODEL`(기본 `gemini-3.5-flash-lite`)을 그대로 쓰고 `thinkingConfig`는 넣지 않습니다.
+- Gemini는 `{"transcript":"…","command":"…","reply":"…"}` 한 줄로 답합니다. `command`가 비어 있으면 `transcript`를 명령으로 한 번 더 읽고, 그것도 명령이 아니고 `reply`가 있으면 그 답을 `speech`로 읽어 줍니다 — **AI가 말한 명령을 스스로 실행하지는 않습니다.**
+- `GET /api/config`의 `voice.audio`가 화면에 알려 주는 값: `{ endpoint, enabled, maxBytes, maxSeconds, mimeTypes, minBytes }`. `enabled`는 **Gemini 키가 있고 프로바이더가 Gemini일 때만** `true`입니다(키 없으면 화면은 녹음 자체를 하지 않음 = 비용 0원).
+- 오디오는 어디에도 저장하지 않고 요청 처리 중에만 씁니다. 본문·키는 로그·응답에 남기지 않습니다.
+- 검증: `test/voice-audio.test.mjs` — MIME·base64·크기 검사, `inlineData` 본문, 전사+명령 실행(타이머·에어컨), 잡담 답변, 못 알아들음, 키 없음·429·네트워크·시간 초과 폴백, 키 미노출, CSRF·415.
+
+| 환경변수 | 기본 | 설명 |
+| --- | --- | --- |
+| `HOMEHUB_VOICE_AUDIO_MAX_KB` | `4096` | 오디오 원본 상한(256KB~8MB) |
+| `HOMEHUB_VOICE_AUDIO_TIMEOUT_MS` | `15000` | Gemini 오디오 요청 제한 시간(2~30초) |
+| `HOMEHUB_VOICE_AUDIO_MAX_SECONDS` | `5` | 화면이 녹음을 멈추는 최대 시간(3~5초). 말이 끝나면 더 일찍 멈춤 |
+
 ### `GET /api/tts?text=…&voice=…` · `POST /api/tts` — 읽어 주는 목소리(MP3)
 
 몬치치가 읽어 주는 문장을 **자연스러운 한국어 신경망 음성**으로 돌려줍니다(Edge Neural TTS). 본문은 MP3 원본이고, 실패하면 화면이 브라우저 음성으로 조용히 내려갑니다.
@@ -1082,6 +1134,9 @@ https://trigger.macrodroid.com/<deviceId>/<identifier>?value=...
 | `HOMEHUB_OPENAI_API_KEY` / `OPENAI_API_KEY` | – | OpenAI 키(서버에만). Gemini 키가 없으면 자유 질문을 OpenAI로 |
 | `HOMEHUB_GEMINI_MODEL` / `HOMEHUB_OPENAI_MODEL` | `gemini-3.5-flash-lite` / `gpt-4o-mini` | AI 모델 이름 |
 | `HOMEHUB_AI_TIMEOUT_MS` | `8000` | 자유 질문 한 건의 제한 시간(200~20000ms) |
+| `HOMEHUB_VOICE_AUDIO_MAX_KB` | `4096` | `/api/voice-audio` 오디오 원본 상한(256KB~8MB) |
+| `HOMEHUB_VOICE_AUDIO_TIMEOUT_MS` | `15000` | Gemini 오디오 요청 제한 시간(2~30초) |
+| `HOMEHUB_VOICE_AUDIO_MAX_SECONDS` | `5` | 화면이 녹음을 멈추는 최대 시간(3~5초) |
 | `HOMEHUB_MACRODROID_CONFIG_FILE` | `data/macrodroid.json` | 매크로드로이드 Device ID·매크로 이름·역방향 토큰 저장 위치 |
 | `HOMEHUB_MACRODROID_TIMEOUT_MS` | `6000` | 웹훅 발신 제한 시간(1~20초) |
 
