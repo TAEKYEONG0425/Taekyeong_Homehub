@@ -71,7 +71,7 @@ node server.js
 - `GET /api/sync/spec` — 채널별 실연동 필요 값 스펙 (환경변수명만, 값 없음). 열기/닫기 방법(`openClose`) 포함.
 - `GET /api/rooms/grid?date=YYYY-MM-DD` — 호실판용 층별 객실 상태 (층당 8실, 공실/숙박/대실/오버부킹 + 미배정 목록).
 - `GET /api/settings/partners`, `PATCH /api/settings/partners` — 파트너 계정 조회/저장 (비밀번호 마스킹 반환), `DELETE /api/settings/partners/:channel` — 계정 삭제.
-- `POST /api/channels/:id/open`, `POST /api/channels/:id/close` — 채널 열기/닫기 (dry-run 스텁, 계정 미설정 시 409).
+- `POST /api/channels/:id/open`, `POST /api/channels/:id/close` — 채널 열기/닫기 실행 작업 생성. 세션(브리지 `hasSession`)이나 비밀번호 없는 채널 식별자만 있으면 큐에 들어가고, 둘 다 없을 때만 409.
 - `POST /api/sync/run` — 전체 채널 동기화 dry-run. 실제 가격 변경·채널 닫기는 하지 않음.
 
 ### 주기 동기화 — `POST /api/calendar/sync`
@@ -124,9 +124,15 @@ node scripts/push-calendar.js --file events.json --window 2026-12-01,2027-02-01 
 - 설정 탭에서 채널별 파트너센터 계정(ID/비밀번호)을 입력하면 서버 로컬 `data/state.json`에만 저장된다.
   비밀번호는 API 응답·로그에 절대 평문으로 나가지 않고, 조회하면 `passwordSet: true` + `passwordMasked: '********'` 형태로만 보인다.
   `PATCH /api/settings`로는 계정을 바꿀 수 없고, 전용 엔드포인트 `PATCH /api/settings/partners`로만 바꾼다.
-- 채널 열기/닫기 버튼은 `POST /api/channels/:id/open|close`를 부른다. 계정이 없으면 409로 계정 입력을 안내하고,
-  계정이 있어도 지금은 dry-run 스텁이라 실제 파트너센터에는 적용하지 않고 `applied: false`를 반환한다.
-  실제 조작은 파트너센터를 자동 브라우저(Playwright)로 조작하는 실행기(`lib/adapters.js`의 `BrowserExecutor`)에서 수행한다.
+- 채널 실행 준비(`configured`)는 **비밀번호 없이도** 성립한다. 다음 중 하나면 실행 작업을 만들 수 있다:
+  ① 금콩 브라우저 브리지가 그 채널의 로그인 세션을 보고함(`hasSession: true`, 실제 조작은 브리지가 한다),
+  ② 설정 탭에 저장한 파트너 계정 아이디(`loginId`, 비밀번호는 선택),
+  ③ `settings.channelAccounts` / `settings.channels`의 비밀번호가 아닌 식별자(예: 아고다 파트너 ID `84905909`, 네이버 `bizes/878582`).
+  `GET /api/channels/status`의 `configuredSource`가 어느 근거인지(`bridge-session` / `partner-account` / `channel-identifier`) 알려준다.
+- 채널 열기/닫기 버튼은 `POST /api/channels/:id/open|close`를 부른다. 준비 근거가 전혀 없을 때만 409로 안내하고,
+  있으면 실행 작업을 큐에 만든다. `confirm: true`(또는 마감은 `autoCloseChannels` 토글)면 브리지 대기(`pending_bridge`),
+  아니면 승인 대기(`needs_approval`), `dryRun: true`면 모의 실행(`done`, `applied: false`)로 기록된다.
+  실제 조작은 파트너센터를 자동 브라우저로 조작하는 금콩 브라우저 브리지가 수행한다.
   오라클 1GB 서버에서 Chromium을 돌리면 메모리가 모자라서, 실행기 위치는 설정에서 바꾼다:
   `oracle`(비권장) / `motel-pc`(모텔 PC) / `haemil-server`(haemil 전용 서버) / `custom`(직접 입력 호스트).
   자세한 채널별 필요 값은 `DESIGN.md` §5.3과 `GET /api/sync/spec`의 `openClose` 참조.

@@ -142,6 +142,24 @@ test('브리지 presence: 세션 보유 보고가 상태 배지에 반영된다'
   assert.equal(status.body.bridge.connected, true);
 });
 
+test('브리지 세션이 있으면 비밀번호 없이 마감 실행 작업을 만든다', async () => {
+  // 앞 테스트에서 agoda hasSession:true 를 보고했다 — 파트너 계정 저장 없이도 실행 준비.
+  const st = await api('/api/channels/status');
+  const agoda0 = st.body.channels.find(c => c.id === 'agoda');
+  assert.equal(agoda0.configured, true, '브리지 세션만으로 실행 준비');
+  assert.equal(agoda0.configuredSource, 'bridge-session');
+  assert.equal(agoda0.bridgeSession, true);
+  const r = await api('/api/channels/agoda/close', json({ date: '2026-12-15', confirm: true }));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.approved, true);
+  assert.equal(r.body.dryRun, false);
+  assert.equal(r.body.job.status, 'pending_bridge', '승인하면 브리지 대기열로 간다');
+  assert.equal(r.body.job.channel, 'agoda');
+  assert.equal(r.body.job.action, 'close-today');
+  assert.equal(r.body.readiness.source, 'bridge-session');
+  assert.equal(r.body.loginId, null, '아이디 없이 세션만으로도 실행 큐 생성');
+});
+
 test('동기화 요청: 5개 채널 sync 작업이 만들어지고 완료하면 lastSyncAt이 갱신된다', async () => {
   const { body } = await api('/api/channels/sync', json({ date: TODAY, confirm: true }));
   assert.equal(body.jobs.filter(j => j.status === 'pending_bridge').length, 5);

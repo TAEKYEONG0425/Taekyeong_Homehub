@@ -122,34 +122,80 @@ test('브라우저 실행기 위치 설정', async () => {
   assert.match(naver.openClose.method, /Playwright/);
 });
 
-test('채널 열기/닫기: 계정 없으면 409, 계정 있으면 dry-run', async () => {
-  // 계정 없는 채널은 409 + 필요한 것 안내
+test('채널 열기/닫기: 준비 안 되면 409, 아이디만 있어도 실행 큐 생성', async () => {
+  // 준비 근거(세션·아이디·식별자)가 없으면 409 + 필요한 것 안내
   const noAcct = await api('/api/channels/naver/open', json({}));
   assert.equal(noAcct.status, 409);
-  assert.match(noAcct.body.error, /파트너 계정/);
+  assert.match(noAcct.body.error, /실행 준비/);
   assert.equal(noAcct.body.applied, false);
+  assert.equal(noAcct.body.readiness.ready, false);
   const badCh = await api('/api/channels/google/open', json({}));
   assert.equal(badCh.status, 400);
   const badCh2 = await api('/api/channels/unknown/close', json({}));
   assert.equal(badCh2.status, 404);
-  // 계정 저장 후에는 dry-run 응답 (실제 적용 안 함)
-  await api('/api/settings/partners', patchJson({ channel: 'agoda', loginId: 'haemil_agoda', password: 'pw-test-5678' }));
-  const open = await api('/api/channels/agoda/open', json({}));
+  // 파트너 아이디만 저장(비밀번호 없음)해도 실행 작업을 만들 수 있다 — 409 아님
+  await api('/api/settings/partners', patchJson({ channel: 'yeogi', loginId: 'haemil_yeogi' }));
+  const st = await api('/api/channels/status');
+  const yeogi = st.body.channels.find(c => c.id === 'yeogi');
+  assert.equal(yeogi.configured, true, '아이디만으로 실행 준비');
+  assert.equal(yeogi.configuredSource, 'partner-account');
+  const queued = await api('/api/channels/yeogi/close', json({}));
+  assert.equal(queued.status, 200);
+  assert.equal(queued.body.approved, false);
+  assert.equal(queued.body.applied, false);
+  assert.equal(queued.body.job.status, 'needs_approval', '승인 없이는 승인 대기로 큐에 남는다');
+  assert.equal(queued.body.loginId, 'haemil_yeogi');
+  // 모의 실행도 같은 진입점에서 기록되고 브리지로 넘어가지 않는다
+  const dry = await api('/api/channels/yeogi/open', json({ dryRun: true }));
+  assert.equal(dry.status, 200);
+  assert.equal(dry.body.dryRun, true);
+  assert.equal(dry.body.job.status, 'done');
+  assert.equal(dry.body.job.applied, false);
+  // 비밀번호까지 저장한 기존 경로도 그대로 동작하고, 승인하면 브리지 대기로 간다
+  const secret = 'test-password-1234-절대노출금지';
+  await api('/api/settings/partners', patchJson({ channel: 'agoda', loginId: 'haemil_agoda', password: secret }));
+  const open = await api('/api/channels/agoda/open', json({ confirm: true }));
   assert.equal(open.status, 200);
-  assert.equal(open.body.dryRun, true);
+  assert.equal(open.body.approved, true);
   assert.equal(open.body.applied, false);
   assert.equal(open.body.action, 'open');
+  assert.equal(open.body.job.status, 'pending_bridge');
   assert.equal(open.body.loginId, 'haemil_agoda');
-  assert.ok(!JSON.stringify(open.body).includes('pw-test-5678'), '열기 응답에 비밀번호 평문이 없어야 함');
+  assert.ok(!JSON.stringify(open.body).includes(secret), '열기 응답에 비밀번호 평문이 없어야 함');
   const close = await api('/api/channels/agoda/close', json({}));
   assert.equal(close.status, 200);
   assert.equal(close.body.action, 'close');
   assert.equal(close.body.applied, false);
+  assert.equal(close.body.loginId, 'haemil_agoda');
   // 비밀번호 없이 아이디만 바꾸면 기존 비밀번호 유지
   await api('/api/settings/partners', patchJson({ channel: 'agoda', loginId: 'haemil_agoda2', password: '' }));
-  const open2 = await api('/api/channels/agoda/open', json({}));
+  const open2 = await api('/api/channels/agoda/open', json({ date: '2026-12-16' }));
   assert.equal(open2.status, 200);
   assert.equal(open2.body.loginId, 'haemil_agoda2');
+});
+
+test('설정의 비밀번호 없는 채널 식별자만으로도 실행 준비가 된다', async () => {
+  // 설정 탭이 저장하는 channelAccounts(문자열 또는 {identifier})는 비밀번호가 아니다.
+  const patch = await api('/api/settings', patchJson({
+    channelAccounts: {
+      nol: 'xorud8584@naver.com',
+      naver: { identifier: 'xorud8584 · bizes/878582' },
+      kkulstay: 'xorud8584',
+    },
+  }));
+  assert.equal(patch.status, 200);
+  const st = await api('/api/channels/status');
+  const nol = st.body.channels.find(c => c.id === 'nol');
+  const naver = st.body.channels.find(c => c.id === 'naver');
+  assert.equal(nol.configured, true, '식별자만으로 실행 준비');
+  assert.equal(nol.configuredSource, 'channel-identifier');
+  assert.equal(naver.configured, true);
+  assert.equal(naver.configuredSource, 'channel-identifier');
+  const open = await api('/api/channels/nol/open', json({ dryRun: true }));
+  assert.equal(open.status, 200);
+  assert.equal(open.body.loginId, 'xorud8584@naver.com');
+  assert.equal(open.body.readiness.source, 'channel-identifier');
+  assert.equal(open.body.job.status, 'done');
 });
 
 test('호실판: 층당 8실, 304·504 없음, 상태 포함', async () => {

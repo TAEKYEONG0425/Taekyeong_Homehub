@@ -98,6 +98,39 @@ function publicSettings() {
   for (const [ch, acct] of Object.entries(settings.partnerAccounts || {})) masked[ch] = maskPartnerAccount(acct);
   return { ...settings, partnerAccounts: masked };
 }
+// 채널 실행 준비 여부 — 비밀번호를 평문으로 저장하지 않아도 실행 큐를 만들 수 있다.
+// 준비 근거는 세 가지 중 하나면 충분하다:
+//  1) 금콩 브라우저 브리지가 그 채널의 로그인 세션을 들고 있다(hasSession:true).
+//     실제 사이트 조작은 브리지가 하므로 서버는 세션 유무만 알면 된다.
+//  2) 설정 탭에 저장한 파트너 계정 아이디(loginId). 비밀번호 입력은 선택이다.
+//  3) settings.channelAccounts / settings.channels 의 비밀번호가 아닌 식별자
+//     (예: 아고다 파트너 ID 84905909, 네이버 bizes 878582, 여기어때 xorud8584).
+function nonSecretChannelIdentifier(channelId) {
+  for (const table of [settings.channelAccounts, settings.channels]) {
+    const raw = table && table[channelId];
+    if (!raw) continue;
+    const value = typeof raw === 'string'
+      ? raw
+      : (raw.identifier || raw.partnerId || raw.loginId || raw.accountId || '');
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return null;
+}
+function channelReadiness(channelId) {
+  const acct = (settings.partnerAccounts || {})[channelId] || null;
+  const bridgeChannel = (state.bridge && state.bridge.channels && state.bridge.channels[channelId]) || null;
+  const bridgeSession = Boolean(bridgeChannel && bridgeChannel.hasSession === true);
+  const identifier = (acct && acct.loginId) || nonSecretChannelIdentifier(channelId) || null;
+  const source = bridgeSession ? 'bridge-session'
+    : ((acct && acct.loginId) ? 'partner-account' : (identifier ? 'channel-identifier' : null));
+  return {
+    ready: Boolean(bridgeSession || identifier),
+    source,
+    identifier,
+    bridgeSession,
+    passwordSet: Boolean(acct && acct.password),
+  };
+}
 const adapters = createAdapters();
 // 자동 마감 토글 기본값: 꺼짐. 켜야 15실 도달 시 실제 마감 작업이 큐에 바로 들어간다.
 if (settings.autoCloseChannels == null) settings.autoCloseChannels = false;
@@ -385,9 +418,12 @@ const server = http.createServer(async (req, res) => {
         },
         channels: channels.LIST.map((c) => {
           const st = queue.channelStatus(state, c.id, { today });
+          const readiness = channelReadiness(c.id);
           return {
             id: c.id, name: c.name, kind: c.kind, partnerUrl: c.partnerUrl, sessionHint: c.sessionHint,
-            configured: Boolean((settings.partnerAccounts || {})[c.id] && (settings.partnerAccounts || {})[c.id].loginId),
+            configured: readiness.ready,
+            configuredSource: readiness.source,
+            bridgeSession: readiness.bridgeSession,
             ...st,
           };
         }),
@@ -510,24 +546,44 @@ const server = http.createServer(async (req, res) => {
       if (!['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'].includes(channelId)) {
         return send(res, 400, { error: `채널 열기/닫기 대상이 아닙니다: ${channel.name} (파트너 채널만 가능)` });
       }
-      const acct = (settings.partnerAccounts || {})[channelId];
-      if (!acct || !acct.loginId || !acct.password) {
+      const readiness = channelReadiness(channelId);
+      const adapter = channels.byId(channelId);
+      if (!readiness.ready || !adapter) {
         return send(res, 409, {
-          error: `${channel.name} 파트너 계정이 설정되지 않았습니다. 설정 탭에서 계정(ID/비밀번호)을 먼저 입력해 주세요.`,
-          channel: channelId, missing: 'partnerAccount',
+          error: `${channel.name} 실행 준비가 되지 않았습니다. 설정 탭에서 파트너 계정 아이디를 입력하거나, 브리지가 로그인 세션을 보고하면 실행할 수 있습니다.`,
+          channel: channelId, missing: 'channelIdentity', readiness,
           executor: settings.browserExecutor || { location: 'oracle', host: '' },
           dryRun: true, applied: false,
         });
       }
+      const body = await readJson(req);
+      const date = body.date || fmt(new Date());
+      const dryRun = body.dryRun === true;
+      const queueAction = action === 'open' ? 'open-today' : 'close-today';
+      // 실행 큐에 바로 넣지 않고, 사람의 승인(confirm:true)이나 자동 마감 토글이 있을 때만 브리지로 넘긴다.
+      const approved = body.confirm === true || (queueAction === 'close-today' && Boolean(settings.autoCloseChannels));
       const executor = settings.browserExecutor || { location: 'oracle', host: '' };
-      const log = { at: new Date().toISOString(), channel: channelId, action, executor: executor.location, host: executor.host || null, dryRun: true, applied: false, note: 'Playwright 실행기 스텁 — 실제 브라우저 조작은 실행기 연결 후 동작' };
-      channelControlLog.push(log);
+      const result = queue.createJobs(state, {
+        channels: [adapter], action: queueAction, date, dryRun, approved,
+        requestedBy: body.requestedBy || 'ui', note: body.note || null,
+      });
+      const job = result.created[0] || null;
+      channelControlLog.push({
+        at: new Date().toISOString(), channel: channelId, action: queueAction,
+        executor: executor.location, host: executor.host || null, dryRun, applied: false,
+        note: job ? `작업 ${job.id} (${job.status})` : `중복 작업으로 생략(${(result.skipped[0] || {}).reason || 'duplicate'})`,
+      });
       persist();
       return send(res, 200, {
-        ok: true, dryRun: true, applied: false, channel: channelId, channelName: channel.name, action,
-        executor, loginId: acct.loginId,
-        note: 'dry-run: 실제 파트너센터에 열기/닫기를 적용하지 않았습니다. 브라우저 실행기(Playwright)를 연결하면 같은 진입점에서 실제 조작을 수행합니다.',
-        log,
+        ok: true, channel: channelId, channelName: channel.name, action, queueAction, date,
+        dryRun, approved, applied: false,
+        executor, loginId: readiness.identifier, readiness,
+        job, jobs: result.created, skipped: result.skipped,
+        needsApproval: result.created.filter((j) => j.status === 'needs_approval').length,
+        pendingBridge: result.created.filter((j) => j.status === 'pending_bridge').length,
+        note: dryRun ? '모의 실행입니다. 실제 파트너센터에는 아무것도 적용하지 않았습니다.'
+          : (approved ? '실행 작업을 큐에 넣었습니다. 브리지가 가져가면 실제로 적용합니다.'
+            : '승인이 필요합니다(confirm:true 또는 autoCloseChannels).'),
       });
     }
     if (p === '/api/bookings' && req.method === 'GET') {

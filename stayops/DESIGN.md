@@ -179,8 +179,8 @@ stayops/
 | GET | /api/status | 모텔 설정, 오늘 요약(잔여실/점유율/오버부킹 수/미배정 수) |
 | GET | /api/rooms | 객실 + 타입 목록 (16실, 304·504 없음) |
 | GET | /api/rooms/grid | 호실판용 층별 객실 상태 (층당 8실, 공실/숙박/대실/오버부킹 + 미배정) |
-| POST | /api/channels/:id/open | 채널 열기 (dry-run 스텁, 계정 미설정 시 409) |
-| POST | /api/channels/:id/close | 채널 닫기 (dry-run 스텁, 계정 미설정 시 409) |
+| POST | /api/channels/:id/open | 채널 열기 실행 작업 생성 (세션·비밀번호 없는 식별자 있으면 큐, 둘 다 없을 때만 409) |
+| POST | /api/channels/:id/close | 채널 닫기 실행 작업 생성 (세션·비밀번호 없는 식별자 있으면 큐, 둘 다 없을 때만 409) |
 | GET | /api/settings/partners | 파트너 계정 조회 (마스킹 반환) |
 | PATCH | /api/settings/partners | 파트너 계정 저장 (비밀번호 마스킹 반환) |
 | DELETE | /api/settings/partners/:channel | 파트너 계정 삭제 |
