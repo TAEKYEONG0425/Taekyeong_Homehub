@@ -2402,7 +2402,14 @@ const server = http.createServer(async (req, res) => {
     if (!fp.startsWith(PUBLIC)) return send(res, 403, { error: 'forbidden' });
     fs.readFile(fp, (err, data) => {
       if (err) return send(res, 404, { error: 'not found: ' + file });
-      res.writeHead(200, { 'Content-Type': (MIME[path.extname(fp)] || 'text/plain') + '; charset=utf-8' });
+      // 폰(WebView)이 새 화면을 받아 가도록 — HTML은 캐시 금지, JS/CSS는 재확인.
+      // (예전엔 헤더가 없어 안드로이드 WebView가 옛 index.html·CSS를 계속 보여 줬다 —
+      //  연장 칩 3열·점선 안내가 폰에서만 안 보이던 원인. 태경님 2026-12-12)
+      const ext = path.extname(fp);
+      res.writeHead(200, {
+        'Content-Type': (MIME[ext] || 'text/plain') + '; charset=utf-8',
+        'Cache-Control': ext === '.html' ? 'no-store, must-revalidate' : 'no-cache',
+      });
       res.end(data);
     });
   } catch (err) {

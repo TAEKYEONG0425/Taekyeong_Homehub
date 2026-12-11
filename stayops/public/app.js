@@ -652,6 +652,7 @@ function renderUnassigned() {
       e.dataTransfer.effectAllowed = 'move';
       card.classList.add('dragging');
       dragPayload = { kind: 'u', id: card.dataset.uid };
+      paintDropHints(); // 드래그 시작 즉시 — 놓을 수 있는 모든 방에 점선
     };
     card.ondragend = () => { card.classList.remove('dragging'); endDragSession(); };
   });
@@ -800,6 +801,7 @@ function initExtendBar() {
       e.dataTransfer.setData('text/plain', 'ext:' + v);
       e.dataTransfer.effectAllowed = 'move';
       dragPayload = { kind: 'ext', id: v };
+      paintDropHints(); // 드래그 시작 즉시 — 연장·입실 취소를 받을 방에 점선
     };
     chip.ondragend = () => endDragSession();
   });
@@ -1372,12 +1374,17 @@ function renderBoard() {
     cell.ondragover = e => {
       e.preventDefault();
       e.stopPropagation();
+      setDropHover(cell); // 손가락·마우스가 올라간 방 하나만 더 진하게
       const st = applyDropHints(cell); // ok=금색, swap=파랑, chain=1박 이동 후 배정, no=빨강
       if (e.dataTransfer) e.dataTransfer.dropEffect = (st === 'ok' || st === 'chain' || st === 'swap' || st === 'ext') ? 'move' : 'none';
     };
     // 셀 → 그 안의 자식(호실 번호·손님 이름)로 마우스가 옮겨가면 dragleave가
     // 먼저 뜨면서 하이라이트가 꺼졌다. 자식으로 간 것뿐이면 유지한다.
-    cell.ondragleave = e => { if (e.relatedTarget && cell.contains(e.relatedTarget)) return; clearDropHighlight(); };
+    cell.ondragleave = e => {
+      if (e.relatedTarget && cell.contains(e.relatedTarget)) return;
+      setDropHover(null);
+      applyDropHints(cell, { preview: true }); // 벗어난 칸은 후보 점선으로 되돌린다
+    };
     cell.ondrop = e => {
       e.preventDefault();
       e.stopPropagation();
@@ -1417,6 +1424,7 @@ function renderBoard() {
       card.classList.add('dragging');
       dragPayload = { kind: 'b', id };
       setUnassignTargetActive(!!bookedRoomId(id)); // 미배정 칸이 드롭 가능함을 알린다
+      paintDropHints(); // 드래그 시작 즉시 — 이동·맞바꾸기·1박 밀어내기 후보 방에 점선
     };
     card.ondragend = () => { card.classList.remove('dragging'); endDragSession(); };
   });
@@ -1556,7 +1564,7 @@ function initLargeText() {
     const next = !document.body.classList.contains('large-text-mode');
     try { localStorage.setItem(LARGE_TEXT_KEY, next ? '1' : '0'); } catch (_) { /* 저장소 막힘 */ }
     applyLargeText(next);
-    try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) { /* 진동 미지원 */ }
+    vibrate(HAPTIC.tap);
   };
 }
 
@@ -1628,7 +1636,10 @@ function dropStateFor(el) {
   if (!typeFits(b.typeId, room.typeId)) return 'no';
   if (swapPartnerFor(roomId, b)) return 'swap'; // 같은 종류의 예약이 있으면 두 방 맞바꾸기
   const clash = bookings.some(x => x.id !== b.id && x.status === 'confirmed' && x.roomId === room.id && x.checkIn < b.checkOut && b.checkIn < x.checkOut);
-  return clash ? 'no' : 'ok';
+  if (!clash) return 'ok';
+  // 겹치는 예약이 모두 1박이면 서버가 그 1박들을 위층 방으로 밀어 주고 이 예약을 넣는다
+  // (미배정 카드와 같은 판정 — moveBooking도 chainable이면 옮긴다).
+  return chainable(b, roomId) ? 'chain' : 'no';
 }
 // 실제로 놓았을 때 — 대실은 대실만, 숙박은 숙박만 그 방으로 간다.
 function handleDropOn(el, kind, id) {
@@ -1668,23 +1679,42 @@ function handleDropOn(el, kind, id) {
   if (partner) return swapRooms(id, partner.id);
   return moveBooking(id, roomId);
 }
-function applyDropHints(el) {
+function applyDropHints(el, opts) {
   const st = dropStateFor(el);
   // 미배정 칸은 '미배정으로 빼기' 하나만 본다 — 빨강(불가) 표시는 달지 않는다.
   if (el && el.id === 'unassignedCard') {
     el.classList.toggle('drop-unassign', st === 'unassign');
     return st;
   }
+  // 드래그 시작 직후 전 판을 미리 칠할 때(preview)는 '불가' 빨강을 칠하지 않는다 —
+  // 방 16칸이 온통 빨개지면 정작 놓을 수 있는 방이 안 보인다.
+  const preview = !!(opts && opts.preview);
   // 입실 취소 칩은 같은 'ext' 판정을 쓰지만 색·라벨을 빨간색으로 달리 보여 준다
   const vacating = st === 'ext' && dragPayload && String(dragPayload.id) === 'vacate';
   el.classList.toggle('drop-ok', st === 'ok');
   el.classList.toggle('drop-swap', st === 'swap');
   el.classList.toggle('drop-chain', st === 'chain');
-  el.classList.toggle('drop-no', st === 'no');
+  el.classList.toggle('drop-no', !preview && st === 'no');
   el.classList.toggle('drop-stack', st === 'stack');
   el.classList.toggle('drop-ext', st === 'ext' && !vacating);
   el.classList.toggle('drop-vacate', vacating);
   return st;
+}
+// 드래그가 시작되는 **즉시** — 놓을 수 있는 모든 방(빈 방 · 맞바꾸기 · 1박 밀어내기)에
+// 점선 테두리를 미리 칠해 둔다. 예전에는 손가락이 올라간 방 하나만 색이 바뀌어서,
+// 어디에 놓을 수 있는지 드래그를 시작해도 알 수 없었다(태경님 2026-12-12).
+function paintDropHints() {
+  if (!dragPayload) return;
+  document.querySelectorAll('#roomBoard .droptarget').forEach(cell => applyDropHints(cell, { preview: true }));
+  const un = $('#unassignedCard');
+  if (un) applyDropHints(un); // 호실 카드를 끌면 미배정 칸도 '여기로 빼기' 후보
+}
+// 손가락(또는 마우스)이 지금 올라간 방 하나만 더 진하게 — 후보 점선은 그대로 둔다.
+function setDropHover(el) {
+  document.querySelectorAll('#roomBoard .droptarget.drop-hover').forEach(c => { if (c !== el) c.classList.remove('drop-hover'); });
+  const un = $('#unassignedCard');
+  if (un && un !== el) un.classList.remove('drop-hover');
+  if (el && el.classList) el.classList.add('drop-hover');
 }
 function endDragSession() {
   dragPayload = null;
@@ -1711,11 +1741,13 @@ function initUnassignedDropTarget() {
     e.preventDefault();
     e.stopPropagation();
     applyDropHints(el);
+    setDropHover(el);
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
   };
   el.ondragleave = e => {
     if (e.relatedTarget && el.contains(e.relatedTarget)) return;
     el.classList.remove('drop-unassign');
+    setDropHover(null);
   };
   el.ondrop = e => {
     e.preventDefault();
@@ -2153,6 +2185,34 @@ setInterval(checkBusinessDay, 60000);
 //  - 누른 채 1000ms가 지나면: 짧은 진동 + 고스트 카드 생성 후 드래그
 //  - 그 전에 손가락이 10px 이상 움직이거나 손을 떼면: 일반 스크롤/탭으로 취소
 //  (규칙·상수는 touch-dnd.js — Node 테스트가 같은 파일을 본다)
+// ---- 진동(haptic) -------------------------------------------------------------
+// 태경님 요청(2026-12-12): 드래그가 잡히는 순간의 진동이 너무 약해 손으로 못 느낀다.
+//  · 크롬은 `navigator.vibrate(10)` 한 번이면 10~20ms라 거의 안 느껴진다
+//    → 세게 두 번(80ms · 쉼 40ms · 120ms) 울려 "잡혔다"를 확실히 알린다.
+//  · 「해밀」 안드로이드 WebView는 앱 매니페스트에 VIBRATE 권한이 있어야 진동한다.
+//    앱이 넣어 준 브리지(window.HaemilNative.vibrate 등)가 있으면 그것부터 쓰고,
+//    없으면 표준 navigator.vibrate로 간다. 둘 다 없으면 조용히 넘어간다(오류 없음).
+const HAPTIC = {
+  grab: [0, 80, 40, 120], // 드래그가 잡힘 — 세게 두 번
+  arm: [0, 25],           // 250ms "인식 중" — 아주 짧게
+  ok: [0, 45],            // 놓기 성공
+  no: [0, 30, 60, 30],    // 놓을 수 없는 곳
+  tap: [0, 12],           // 버튼 탭
+};
+function vibrate(pattern) {
+  const p = Array.isArray(pattern) ? pattern : [0, Number(pattern) || 0];
+  // ① 앱 브리지(있으면 가장 확실) — 앱이 JSON 문자열/숫자 어느 쪽을 받아도 되게 문자열로 넘긴다
+  try {
+    const bridge = (typeof window !== 'undefined') && (window.HaemilNative || window.HaemilAndroid || window.AndroidHaemil);
+    if (bridge && typeof bridge.vibrate === 'function') { bridge.vibrate(JSON.stringify(p)); return true; }
+  } catch (_) { /* 브리지 없음 */ }
+  // ② 표준 API (안드로이드 크롬 · VIBRATE 권한이 있는 WebView)
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') { navigator.vibrate(p); return true; }
+  } catch (_) { /* 진동 미지원 */ }
+  return false;
+}
+
 let suppressClickUntil = 0;
 let justMovedIds = [];
 let touchDrag = null;
@@ -2167,9 +2227,11 @@ function dragPayloadOf(el) {
   return null;
 }
 function clearDropHighlight() {
-  const CLS = ['drop-ok', 'drop-swap', 'drop-no', 'drop-chain', 'drop-ext', 'drop-vacate', 'drop-stack', 'drop-unassign'];
+  const CLS = ['drop-ok', 'drop-swap', 'drop-no', 'drop-chain', 'drop-ext', 'drop-vacate', 'drop-stack', 'drop-unassign', 'drop-hover'];
   document.querySelectorAll('#roomBoard [class*="drop-"], #unassignedCard.drop-unassign')
     .forEach(c => CLS.forEach(k => c.classList.remove(k)));
+  const un = $('#unassignedCard');
+  if (un && un.classList) un.classList.remove('drop-hover');
 }
 function touchDropTargetAt(x, y) {
   const el = document.elementFromPoint(x, y);
@@ -2197,21 +2259,28 @@ function startTouchDrag(el, x, y) {
   document.body.classList.add('dragging-active');
   dragPayload = { kind: p.kind, id: p.id };
   if (p.kind === 'b') setUnassignTargetActive(!!bookedRoomId(p.id));
-  if (navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} }
+  // 잡히는 순간 — 손으로 확실히 느껴지는 두 번 진동 + 놓을 수 있는 모든 방에 점선
+  vibrate(HAPTIC.grab);
+  paintDropHints();
   return { el, kind: p.kind, id: p.id, ghost, target: null };
 }
 function moveTouchDrag(x, y) {
   if (!touchDrag) return;
   touchDrag.ghost.style.left = x + 'px';
   touchDrag.ghost.style.top = y + 'px';
-  clearDropHighlight();
   const cell = touchDropTargetAt(x, y);
-  if (cell) applyDropHints(cell); // ok=금색, swap=파랑, no=빨강
+  // 후보 점선은 드래그가 끝날 때까지 그대로 두고, 지금 손가락 밑의 방만 더 진하게.
+  if (cell !== touchDrag.target) {
+    if (touchDrag.target) applyDropHints(touchDrag.target, { preview: true }); // 벗어난 칸은 후보 색으로
+    setDropHover(cell);
+  }
   touchDrag.target = cell;
 }
 function endTouchDrag() {
   if (!touchDrag) return;
   const { el, kind, id, ghost, target } = touchDrag;
+  // 놓기 전에 판정(dragPayload가 살아 있을 때) — 성공/실패를 진동으로도 알린다
+  const dropState = target ? dropStateFor(target) : null;
   ghost.remove();
   el.classList.remove('dragging');
   document.body.classList.remove('dragging-active');
@@ -2221,6 +2290,7 @@ function endTouchDrag() {
   dragPayload = null;
   suppressClickUntil = Date.now() + 500;
   if (!target) return;
+  vibrate(dropState === 'no' ? HAPTIC.no : HAPTIC.ok);
   // 연장 칩이든 예약 칸이든 놓을 곳은 '그 방' — 판정과 실행은 handleDropOn 한 곳에서
   handleDropOn(target, kind, id);
 }
@@ -2323,7 +2393,7 @@ function onTouchStart(e) {
   press.armTimer = setTimeout(() => {
     if (!press || press.el !== el) return;
     const st = TouchDnd ? TouchDnd.shouldArm({ heldMs: Date.now() - press.startedAt, movedPx: press.moved }) : true;
-    if (st) el.classList.add('press-arming');
+    if (st) { el.classList.add('press-arming'); vibrate(HAPTIC.arm); }
   }, ARMING_MS);
   // 1000ms를 채웠을 때만 드래그 시작 — 짧은 진동 + 고스트 카드
   press.dragTimer = setTimeout(() => {
@@ -2336,8 +2406,7 @@ function onTouchStart(e) {
     const p = press; press = null;
     if (p.armTimer) clearTimeout(p.armTimer);
     el.classList.remove('press-arming');
-    touchDrag = startTouchDrag(el, p.x, p.y);
-    if (touchDrag) { try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) { /* 진동 미지원 */ } }
+    touchDrag = startTouchDrag(el, p.x, p.y); // 잡히는 진동은 startTouchDrag가 한 번만 낸다
   }, LONG_PRESS_MS);
 }
 function onTouchMove(e) {
