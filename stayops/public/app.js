@@ -687,8 +687,8 @@ function renderComps() {
 
 $('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); };
 $('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); };
-$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); };
-$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); };
+$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderKpis(); };
+$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderKpis(); };
 
 // 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니/대실)으로 받는다. 호실은 미배정으로 들어간다.
 function openAddModal() { $('#addModal').style.display = 'flex'; }
