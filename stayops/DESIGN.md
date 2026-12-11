@@ -38,13 +38,15 @@ stayops/
 ### 3.1 rooms (객실)
 
 ```json
-{ "id": "R301", "number": "301", "typeId": "DLX", "floor": 3, "status": "available" }
+{ "id": "R301", "number": "301", "typeId": "MINI", "floor": 3, "status": "available" }
 ```
 
-- `typeId`: `DLX`(디럭스) / `MINI`(미니룸)
-- 객실 타입: `{ id, name, basePrice, capacity, count }`
-- **해밀스테이 확정: 총 16실 — 디럭스 14실(3층 301·302·303·305·306·307·308, 5층 501·502·503·505·506·507·508, 기본가 85,000원 임시값), 미니룸 2실(3층 309·5층 509, 기본가 45,000원 임시값). 4호(304·504)는 없는 호실.**
-  객실 수/타입/기본가는 `server.js`의 `CONFIG`에서 바꾼다.
+- `typeId`: `DLX`(디럭스) / `MINI`(미니룸). `null` = 타입 미확인.
+- **해밀스테이 확정: 총 16실 — 3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509 (3자리). 304호·504호는 없다.**
+  호실별 고정 타입은 일부만 확인됨: **301·509 = 미니, 306 = 디럭스**,
+  나머지 13실은 미확인(`null`)이다. 타입이 확정되면 `server.js`의
+  `KNOWN_ROOM_TYPES`에 채우면 된다. 타입 미확인 객실은 가격 시뮬레이션의
+  타입별 집계에서 제외되고, 달력 타입 필터에서는 모든 타입에 함께 보인다.
 - **대실은 객실 타입이 아니라 예약 종류**다 (`bookings.kind = 'dayuse'`).
   캘린더 제목의 `대실`은 그 예약이 당일 시간대 이용이라는 뜻이다.
 
@@ -52,7 +54,7 @@ stayops/
 
 ```json
 {
-  "id": "B0001", "roomId": "R301", "typeId": "DLX",
+  "id": "B0001", "roomId": "R301", "typeId": "MINI",
   "channel": "naver",            // naver | yeogi | nol | kkulstay | agoda | google | manual
   "guestName": "홍*동",          // 샘플은 마스킹
   "checkIn": "2026-12-11", "checkOut": "2026-12-13",
@@ -74,7 +76,11 @@ stayops/
 - `overbooked`: 저장된 필드가 아니라 **계산 필드**다. 같은 날짜·같은 호실에
   숙박(`kind != 'dayuse'`)이 2건 이상 겹치면 해당 예약들에 `overbooked: true`가
   붙는다 (`GET /api/bookings`, `GET /api/status`의 `overbookedCount`).
-  대실과 숙박의 겹침은 오버부킹으로 세지 않는다.
+  어떤 날짜의 확정 숙박 예약 건수가 16실을 넘어가면 16번째 이후의 초과분
+  예약도 오버부킹으로 표시한다. 대실과 숙박의 겹침은 오버부킹으로 세지 않는다.
+- `roomChanged`: 객실 지정 예약이 겹쳐서 다른 빈 호실로 재배정됐을 때 `true`,
+  `originalRoomId`에 원래 방을 기록한다.
+- `autoAssigned`: 타입 단위 예약(`roomId` 없음)에서 빈 호실을 자동 배정했으면 `true`.
 
 ### 3.3 channels (채널)
 
@@ -132,7 +138,7 @@ stayops/
 - **객실관리**: `GET /api/rooms-control`로 오늘 객실 상태(빈 방/입실 중/입실 완료/청소 중)를 보고,
   `POST /api/rooms-control`로 입실/퇴실/청소를 기록한다. 입실하면 오늘 예약이 `checkedin`,
   퇴실하면 `checkedout`으로 바뀐다. 기록은 `state.json`의 `roomControlLog`에 남는다.
-- **설정**: `GET/PATCH /api/settings`로 외부 URL(객실 화면 등)과 경쟁 모텔 반경을 바꾼다.
+- **설정**: `GET/PATCH /api/settings`로 외부 URL(객실 화면 등)과 경쟁 모텔 반경, 브라우저 실행기 위치를 바꾼다. 파트너 계정은 전용 엔드포인트 `GET/PATCH/DELETE /api/settings/partners`로 저장하고, 비밀번호는 마스킹해서만 반환한다.
   설정은 `state.json`의 `settings`에 저장된다.
 
 ### 4.1 탭 1 — 통합 달력
@@ -165,10 +171,17 @@ stayops/
 | 메소드 | 경로 | 설명 |
 |---|---|---|
 | GET | /api/status | 모텔 설정, 오늘 요약(잔여실/점유율/오버부킹 수/미배정 수) |
-| GET | /api/rooms | 객실 + 타입 목록 (301~309, 501~509, 18실) |
+| GET | /api/rooms | 객실 + 타입 목록 (16실, 304·504 없음) |
+| GET | /api/rooms/grid | 호실판용 층별 객실 상태 (층당 8실, 공실/숙박/대실/오버부킹 + 미배정) |
+| POST | /api/channels/:id/open | 채널 열기 (dry-run 스텁, 계정 미설정 시 409) |
+| POST | /api/channels/:id/close | 채널 닫기 (dry-run 스텁, 계정 미설정 시 409) |
+| GET | /api/settings/partners | 파트너 계정 조회 (마스킹 반환) |
+| PATCH | /api/settings/partners | 파트너 계정 저장 (비밀번호 마스킹 반환) |
+| DELETE | /api/settings/partners/:channel | 파트너 계정 삭제 |
 | GET | /api/bookings?from=&to= | 예약 목록 (기간 필터, `overbooked` 계산 필드 포함) |
-| POST | /api/bookings | 예약 추가 (숙박 중복은 409, 대실은 당일만 점유) |
-| PATCH | /api/bookings/:id | 예약 수정/취소 |
+| POST | /api/bookings | 예약 추가 — 객실 지정 또는 타입 단위 자동 배정 (아래 §6 참조) |
+| PATCH | /api/bookings/:id | 예약 수정/취소 (취소·퇴실 시 자동 차단 다시 평가) |
+| GET | /api/channels/blocks | 날짜별 자동 차단 기록 (`?date=` 필터, 활성 목록 포함) |
 | POST | /api/bookings/:id/assign-room | 미배정 예약에 호실 지정 + 캘린더 제목 업데이트 훅 |
 | GET | /api/channels | 채널 목록 + 색상 |
 | GET | /api/pricing/rules | 가격 규칙 목록 |
@@ -180,8 +193,8 @@ stayops/
 | POST | /api/calendar/ics | .ics 텍스트 업로드 → 파싱 (dry-run, 확정 안 함) |
 | POST | /api/calendar/ics/confirm | 파싱한 이벤트를 예약으로 확정 (빈 방 자동 배정, 중복은 conflicts) |
 | POST | /api/import/calendar | 캘린더 이벤트 배열(JSON) 가져오기 — 실무 제목 파서 적용, 호실 필터링·미배정 저장·오버부킹 표시 |
-| GET | /api/settings | 설정 조회 (외부 URL, 경쟁 반경) |
-| PATCH | /api/settings | 설정 변경 (state.json에 저장) |
+| GET | /api/settings | 설정 조회 (외부 URL, 경쟁 반경, 실행기 위치, 파트너 계정 마스킹) |
+| PATCH | /api/settings | 설정 변경 (state.json에 저장, partnerAccounts는 전용 엔드포인트로만) |
 | GET | /api/rooms-control | 오늘 객실 상태 (빈 방/입실 중/입실 완료/청소 중) |
 | POST | /api/rooms-control | 입실/퇴실/청소 기록 (예약 상태 전이 포함) |
 | GET | /api/sync/status | 채널별 어댑터 설정 상태 (configured / 필요한 환경변수) |
@@ -190,7 +203,7 @@ stayops/
 
 ### 3.6 state.json (영속 상태)
 
-`data/state.json` — `{ version, updatedAt, nextBooking, bookings, pricingRules, competitors, settings, roomControlLog }`.
+`data/state.json` — `{ version, updatedAt, nextBooking, bookings, pricingRules, competitors, settings, roomControlLog, channelControlLog, channelBlocks }`.
 서버 시작 시 읽고, 없으면 샘플로 초기 생성. 모든 변경(예약 추가/취소, 규칙 변경,
 경쟁 모텔 변경, .ics 확정, 캘린더 가져오기, 호실 배정, 설정 변경, 객실관리 기록)은 즉시 원자적 저장(임시 파일 → rename)한다.
 객실 설정(CONFIG)은 코드에 두고 state.json에는 넣지 않는다. 손상된 파일은
@@ -233,7 +246,7 @@ class ChannelAdapter {
 
 1. **가져오기**: `POST /api/import/calendar`에 이벤트 배열
    `[{ id, title, start, end }]`을 보내면 제목을 파싱해 예약으로 저장한다.
-   `301~309 / 501~509`로 시작하는 이벤트만 객실 예약으로 가져오고,
+   `301,302,303,305,306,307,308,309 / 501,502,503,505,506,507,508,509`로 시작하는 이벤트만 객실 예약으로 가져오고 (304호·504호는 없는 호실이라 제외),
    그 외(노르·해밀·개인 일정 등)는 `excluded`로 돌려준다.
    미배정 제목은 `roomId: null, assignment: 'unassigned'`로 저장하고,
    `POST /api/bookings/:id/assign-room { roomId }`로 호실을 지정하면
@@ -280,18 +293,30 @@ class ChannelAdapter {
 
 ## 6. 중복 예약(Overbooking) 방지 규칙
 
-1. 수기 예약 추가 시, 해당 객실(`roomId`)의 `checkIn <= d < checkOut` 구간에
-   `confirmed/checkedin` 상태 **숙박** 예약이 이미 있으면 저장 거부 (`409 conflict`).
-   대실은 당일 시간대 이용이라 409로 막지 않는다.
-2. 객실 미지정(타입만 지정) 예약은 해당 타입의 빈 방을 자동으로 배정하고,
-   빈 방이 없으면 저장 거부.
+1. **타입 단위 예약**: `POST /api/bookings`에 `roomId` 없이 `typeId`(디럭스/미니)
+   또는 `kind: 'dayuse'`(대실)로 예약하면, 해당 날짜에 빈 호실을 자동 배정한다
+   (확정 타입 객실 우선 → 타입 미확인 객실). 빈 호실이 없으면 거부하지 않고
+   미배정(`assignment: 'unassigned'`, `roomId: null`)으로 저장한다. 타입이 다른
+   확정 객실(예: 디럭스 예약을 미니룸에)로는 배정하지 않는다.
+2. **겹침 시 재배정**: 객실을 지정한 숙박 예약이 같은 날짜·같은 호실의 기존
+   예약과 겹치면, 먼저 다른 빈 호실로 재배정한다. 재배정되면 `roomChanged: true`,
+   `originalRoomId`에 원래 방을 기록하고 `overbooked`는 아니다. 빈 호실이
+   하나도 없을 때만 원래 방에 그대로 저장하고 오버부킹으로 표시한다 (409 거부 안 함).
+   대실은 당일 시간대 이용이라 숙박과 겹쳐도 막지 않는다.
 3. 캘린더 가져오기(`POST /api/import/calendar`)는 숙박이 겹쳐도 저장하고
    `overbooked: true`로 표시한다 (자동 거부하지 않음). 같은 날짜·같은 호실에
    숙박이 2건 이상이면 해당 예약들과 `GET /api/status`의 `overbookedCount`에
    경고가 뜬다. 대실과 숙박의 겹침은 오버부킹으로 세지 않는다.
-4. 채널 자동 닫기: 잔여실이 규칙 임계값 이하가 되면, 해당 채널의 신규 예약을
-   받지 않는 것으로 표시한다 (프로토타입은 시뮬레이션 결과로만 표시).
-5. Google Calendar/ICS 가져오기는 “후보” 상태로 먼저 넣고, 충돌이 있으면
+4. **정원 초과**: 어떤 날짜의 확정 숙박 예약 건수(미배정 포함)가 16실을
+   넘어가면, 16번째 이후의 초과분 예약만 오버부킹으로 표시한다.
+5. **채널 자동 차단/재오픈** (규칙 rule-5): 해당 날짜 확정 숙박 예약이 15개
+   이상이면 남은 파트너 채널 5곳(네이버·여기어때·놀·꿀스테이·아고다)을 자동
+   차단하고 `state.channelBlocks`에 기록한다. 취소·조기 퇴실로 15개 미만이
+   되면 차단이 풀린다(재오픈). `GET /api/channels/blocks`로 확인하고,
+   `POST /api/pricing/simulate` 결과의 `autoBlock` 필드(dry-run)에서도 볼 수 있다.
+   조기 퇴실은 `POST /api/rooms-control { action: 'checkout' }`으로 처리한다 —
+   퇴실한 방의 남은 숙박 날짜가 비면서 차단이 다시 평가된다.
+6. Google Calendar/ICS 가져오기는 “후보” 상태로 먼저 넣고, 충돌이 있으면
    확정 전에 사장에게 보여준다.
 
 ## 7. 가격 규칙 예시
@@ -302,22 +327,25 @@ class ChannelAdapter {
 | 주말 수요 인상 | 금·토, 잔여 ≤ 3실 | 가격 +10% |
 | 평일 공실 할인 | 평일, 잔여 ≥ 5실 | 가격 −10%, 전 채널 열기 |
 | 당일 특가 | 당일, 잔여 ≥ 4실 | 가격 −15% (당일만) |
+| 자동 차단 (rule-5) | 해당 날짜 예약 ≥ 15개 | 파트너 채널 5곳 전부 닫기 (취소·조기 퇴실 시 재오픈) |
 
 ## 8. 실연동 전 체크리스트
 
 - [ ] 각 OTA 파트너센터 계정/ API 키 또는 로그인 세션 쿠키 (사용자/금콩/태콩이 제공 — 절대 코드에 하드코딩 금지, DESIGN.md §5.3 표 참조)
 - [ ] Google Calendar API OAuth 클라이언트 ID/시크릿 + 캘린더 ID + 리프레시 토큰 (또는 .ics URL — 읽기 전용)
 - [ ] 아고다 Gmail 예약 메일 발신·제목 규칙 실메일로 확인
-- [x] 실제 객실 수/타입/기본가 확정 — 해밀스테이 디럭스 14 / 미니룸 2, 총 16실, 호실 번호는 실제(301~309·501~509, 4호 없음) (기본가는 임시값)
-- [ ] 가격 규칙 임계값/인상폭 사장 확정
+- [x] 실제 객실 수/호실 확정 — 해밀스테이 16실 (3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509, 304호·504호 없음)
+- [ ] 호실별 고정 타입 확정 (현재 확인된 것만: 301·509 미니, 306 디럭스, 나머지 13실 미확인)
 - [ ] 대실 요금 확정 (현재 대실은 `pricePerNight: null`, 총액 0원으로 저장됨)
+- [ ] 미니룸 기본가 확정 (현재 45,000원 임시값), 가격 규칙 임계값/인상폭 사장 확정
 - [ ] 경쟁 모텔 목록/반경 확정 (현재 샘플 5곳, 반경 3km 기본값)
 - [ ] 예약 확정 전 사장 확인 워크플로우 (자동 확정 vs 수동 확인)
 
 ## 9. 가정 사항
 
 - 모텔 이름: 해밀스테이.
-- 객실: 16실, 2개 타입 (디럭스 14 / 미니룸 2). 호실 번호는 실제(3층 301~309, 5층 501~509, 4호 없음). 기본가는 임시값 (디럭스 85,000원 / 미니룸 45,000원, 사장 확정 전). 대실 요금은 미확정.
+- 객실: 16실, 3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509 (304호·504호 없음). 호실별 타입은 301·509 미니, 306 디럭스만 확인됨.
+  기본가는 임시값 (디럭스 85,000원 / 미니룸 45,000원, 사장 확정 전). 대실 요금은 미확정.
 - 날짜 기준: 프로토타입 샘플 예약은 2026-12-11 전후 2주.
 - 경쟁가: 샘플 5곳, 기본 반경 3km (사장/사용자가 반경·이름 아직 미제공).
 - 모든 가격·예약은 샘플이며, 실제 매출/예약과 무관하다.
