@@ -471,7 +471,7 @@ function pendingCalendarWrites() { return calendarWrites.filter(w => w.status ==
 //  - 제목은 해밀스테이 제목 포맷 그대로(lib/calendar.js buildCalendarTitle) —
 //    "306디럭스-황선민(현)도" / 호실이 없으면 "디럭스-김손님(카)".
 //  - 날짜는 체크인~체크아웃(대실은 체크인 하루).
-//  - 웹훅이 없거나 실패하면 pending으로 남아 30분 백업이 마무리한다.
+//  - 웹훅이 없거나 실패하면 pending으로 남는다 — 30분 백업(또는 /retry)이 마무리한다.
 function calendarWriteNeedsRemote(w) {
   if (!w) return false;
   return Boolean(w.eventId) || w.kind === 'extension' || w.kind === 'create';
