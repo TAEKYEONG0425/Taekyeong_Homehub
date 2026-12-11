@@ -104,7 +104,7 @@ test('호실 칸 배경: 연장 노랑(최우선) · 대실 연한 파랑(기존
     '연장(extended) 규칙이 연박(tone-long)보다 뒤에 있어야 최우선으로 칠해진다');
 });
 
-test('연박(tone-long)이 테두리를 덮지 않는다 — 채널 색 border-color 유지 회귀', () => {
+test('연박·대실·연장이 테두리를 덮지 않는다 — 채널 색 border-color 유지 회귀', () => {
   // 채널 색 테두리의 원본은 호실 카드 왼쪽 3px 막대(border-left: 3px solid var(--ch))
   assert.match(rule('.room-card.occupied'), /border-left:3px solid var\(--ch/);
   // 화면은 예약마다 --ch(채널 색)를 카드에 넣는다
@@ -129,11 +129,37 @@ test('연박(tone-long)이 테두리를 덮지 않는다 — 채널 색 border-c
     assert.doesNotMatch(body, /[^-]border\s*:/, `tone-long 규칙이 border 단축을 덮음: ${r}`);
     assert.doesNotMatch(body, /#86EFAC/i, `tone-long 규칙에 연두 테두리: ${r}`);
   }
-  // 4) 연장(노랑)은 종전대로 최우선 — 네 변을 노랗게 칠하고 연박 규칙보다 뒤에 있다
-  const ext = rule('#roomBoard .room-card.extended');
-  assert.match(ext, /border-color:#E9BE42/);
+  // 4) 연장(노랑)·대실(연한 파랑)도 같은 규칙 — 바탕만 칠하고 테두리 색은 채널 색에 맡긴다
+  //    (태경님 2026-12-12 "아고다도 마찬가지 보라색에 내부만 초록이어야지" — 상태 색이 테두리를 이기면 안 된다)
+  const states = [
+    ['대실', '.room-card.occupied.dayuse'],
+    ['연장', '#roomBoard .room-card.extended'],
+  ];
+  for (const [name, sel] of states) {
+    const body = rule(sel);
+    assert.ok(body, `${name} 규칙이 없음 (${sel})`);
+    assert.match(body, /background/, `${name} 규칙은 바탕을 칠해야 함: ${body}`);
+    assert.doesNotMatch(body, /[^-]border-color\s*:/, `${name} 규칙이 border-color 를 덮고 있음: ${body}`);
+    assert.doesNotMatch(body, /[^-]border-left(-color)?\s*:/, `${name} 규칙이 왼쪽 막대 색을 덮고 있음: ${body}`);
+  }
+  // 연장은 여전히 맨 뒤 — 같은 특이도에서 연박/대실 바탕을 이긴다
   assert.ok(css.indexOf('#roomBoard .room-card.extended{') > css.indexOf('#roomBoard .room-card.occupied.tone-long{'),
-    '연장이 연박보다 뒤에 있어야 노란 테두리가 이긴다');
+    '연장(extended) 규칙이 연박(tone-long)보다 뒤에 있어야 노란 바탕이 이긴다');
+  // style.css 어디에도 세 상태 클래스에 테두리 색을 칠하는 규칙이 없다 (앞으로 생겨도 잡아낸다)
+  for (const cls of ['tone-long', '.room-card.occupied.dayuse', 'room-card.extended']) {
+    const rules = (css.match(/[^{}]+\{[^{}]*\}/g) || []).filter(r => {
+      const sel = r.slice(0, r.indexOf('{'));
+      if (!sel.includes(cls)) return false;
+      // .extended .rc-type 처럼 안쪽 배지 색은 그 카드 테두리가 아니다 — 제외
+      return !/\.rc-[a-z]+$/.test(sel.trim());
+    });
+    assert.ok(rules.length > 0, `${cls} 규칙을 찾지 못함`);
+    for (const r of rules) {
+      const body = r.slice(r.indexOf('{') + 1);
+      assert.doesNotMatch(body, /[^-]border-color\s*:/, `${cls} 규칙이 테두리 색을 덮음: ${r}`);
+      assert.doesNotMatch(body, /[^-]border\s*:/, `${cls} 규칙이 border 단축을 덮음: ${r}`);
+    }
+  }
 
   // 5) 채널 색 6종이 모두 테두리 색으로 쓰이는 경로가 살아 있다 (칩 색 = --ch = 왼쪽 막대)
   for (const color of Object.values(FINAL)) {
