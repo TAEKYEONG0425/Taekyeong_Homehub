@@ -35,4 +35,9 @@ function datesInRange(checkIn, checkOut) {
 }
 function isoNow(now = new Date()) { return now.toISOString(); }
 
-module.exports = { parseYmd, ymd, fmt, todayStr, addDays, nights, weekday, datesInRange, isoNow };
+// 영업일(비즈니스 데이) — 자정이 아니라 매일 11:00 KST에 날짜가 넘어간다.
+// 계산은 public/business-day.js 한 곳에서만(브라우저·서버·테스트가 같은 함수).
+const businessDay = require('../public/business-day');
+function businessToday(now = new Date()) { return businessDay.businessToday(now); }
+
+module.exports = { parseYmd, ymd, fmt, todayStr, addDays, nights, weekday, datesInRange, isoNow, businessToday };

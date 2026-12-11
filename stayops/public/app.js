@@ -18,6 +18,10 @@ const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || 
 const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
 // 일간 일정(오늘 일정) 계산은 daily-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const DailyView = (typeof window !== 'undefined' && window.StayOpsDailyView) || null;
+// 영업일(11:00 KST 기준) 계산은 business-day.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const BusinessDay = (typeof window !== 'undefined' && window.StayOpsBusinessDay) || null;
+// 호실 카드 위·아래 2단 구성·방 이동 판정은 room-card.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const RoomCard = (typeof window !== 'undefined' && window.StayOpsRoomCard) || null;
 // 가격 규칙 행·삭제 계산은 rules-view.js 한 곳에서만 (페이지 DOM 없이도 테스트할 수 있다)
 const RulesView = (typeof window !== 'undefined' && window.StayOpsRulesView) || null;
 const LONG_PRESS_MS = TouchDnd ? TouchDnd.LONG_PRESS_MS : 1000;
@@ -249,13 +253,14 @@ let dateDefaultsApplied = false;
 async function loadAll() {
   const st = await api('/api/status');
   isSampleData = !!st.sampleData;
-  todayStr = st.today;
+  // 영업일(11:00 KST 기준)은 서버가 알려 준다. 서버가 없거나 값을 안 주면 브라우저에서 같은 규칙로 계산.
+  todayStr = st.today || (BusinessDay ? BusinessDay.businessToday() : todayLocal());
   // 첫 로드에서 '오늘' 기준으로 달력·수기 예약 날짜를 맞춘다 (하드코딩 날짜 방지).
   if (!dateDefaultsApplied) {
     dateDefaultsApplied = true;
-    baseDate = st.today;
-    if ($('#fIn')) $('#fIn').value = st.today;
-    if ($('#fOut')) $('#fOut').value = addDays(st.today, 1);
+    baseDate = todayStr;
+    if ($('#fIn')) $('#fIn').value = todayStr;
+    if ($('#fOut')) $('#fOut').value = addDays(todayStr, 1);
   }
   $('#motelName').textContent = st.motelName;
   // 실제 캘린더 데이터면 머리말의 '샘플 데이터' 표기를 바꾼다.
@@ -305,7 +310,7 @@ async function loadAll() {
   $('#simType').innerHTML = types.map(t => `<option value="${t.id}">${t.name} (${fmt(t.basePrice)})</option>`).join('');
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderBookings(); renderRules(); renderComps();
   // 일간 일정을 펼쳐 두었으면 새 데이터로 다시 그린다(배정·연장·캘린더 반영 직후에도 최신)
-  if (dailyOpen) renderDailyView(); else dailyButtonLabel();
+  renderDailyView(); // 접힌 상태여도 아래 바의 건수는 지금 날짜로 갱신
   $('#bookingCount').textContent = '확정 ' + bookings.length + '건';
   renderBoardActions({ undoCount: st.undoCount, calendarWritesDelayed: st.calendarWritesDelayed });
 }
@@ -346,7 +351,7 @@ function setBaseDate(d) {
   baseDate = d;
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis();
   // 일간 일정을 펼쳐 둔 채 다른 날짜를 누르면 그 날 일정으로 바로 바뀐다(#39203)
-  if (dailyOpen) renderDailyView(); else dailyButtonLabel();
+  renderDailyView(); // 접힌 상태여도 아래 바의 건수는 지금 날짜로 갱신
 }
 // 선택한 날짜 칸이 가로 스크롤 안 가운데에 오게 한다(페이지 세로 스크롤은 건드리지 않는다).
 function centerSelectedDay() {
@@ -393,19 +398,28 @@ function escHtml(v) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-function dailyButtonLabel() {
-  const btn = $('#weekDailyBtn');
-  if (!btn) return;
-  if (dailyOpen) { btn.textContent = '일정 접기'; return; }
-  btn.textContent = (!baseDate || baseDate === todayStr) ? '오늘 일정' : `${Number(baseDate.slice(5, 7))}/${Number(baseDate.slice(8))} 일정`;
+// 접이식 바 문구: '[오늘 일정 보기 · 14건]' / 다른 날짜를 고르면 '12/13 일정 보기 · 15건'
+let dailyLastSummary = null; // 마지막 계산 결과(접힌 상태에서도 건수를 보여 준다)
+function dailyButtonLabel(summary) {
+  if (summary) dailyLastSummary = summary;
+  const label = $('#dailyToggleText'), cnt = $('#dailyCount'), btn = $('#dailyToggle');
+  if (!label && !cnt) return;
+  const day = baseDate || todayStr;
+  const isToday = !day || day === todayStr;
+  const dayMd = day ? `${Number(day.slice(5, 7))}/${Number(day.slice(8))}` : '';
+  const what = isToday ? '오늘 일정' : `${dayMd} 일정`;
+  if (label) label.textContent = dailyOpen ? `${what} 접기` : `${what} 보기`;
+  const total = dailyLastSummary && Number.isFinite(dailyLastSummary.total) ? dailyLastSummary.total : 0;
+  if (cnt) cnt.textContent = '· ' + total + '건';
+  if (btn) btn.setAttribute('aria-expanded', String(dailyOpen));
 }
 function setDailyOpen(on) {
   dailyOpen = !!on;
-  const panel = $('#dailyView'), btn = $('#weekDailyBtn');
-  if (panel) panel.hidden = !dailyOpen;
-  if (btn) { btn.setAttribute('aria-expanded', String(dailyOpen)); btn.classList.toggle('on', dailyOpen); }
+  const body = $('#dailyBody'), btn = $('#dailyToggle');
+  if (body) body.hidden = !dailyOpen;
+  if (btn) btn.setAttribute('aria-expanded', String(dailyOpen));
   if (dailyOpen) renderDailyView();
-  dailyButtonLabel();
+  else dailyButtonLabel();
 }
 function dailyRowHtml(r) {
   // 대실은 상품 타입 라벨이 이미 '대실'이라 같은 배지를 두 번 붙이지 않는다
@@ -426,10 +440,8 @@ function dailyRowHtml(r) {
   </article>`;
 }
 function renderDailyView() {
-  const panel = $('#dailyView'), list = $('#dailyList'), title = $('#dailyTitle'), sum = $('#dailySummary');
-  if (!panel || !list) return;
-  if (!dailyOpen) { panel.hidden = true; dailyButtonLabel(); return; }
-  panel.hidden = false;
+  const body = $('#dailyBody'), list = $('#dailyList'), title = $('#dailyTitle'), sum = $('#dailySummary');
+  if (!list) return;
   const day = baseDate || todayStr;
   if (!DailyView) { list.innerHTML = '<div class="dv-empty">일간 일정을 불러오지 못했습니다.</div>'; return; }
   const schedule = DailyView.buildSchedule({
@@ -441,6 +453,10 @@ function renderDailyView() {
     channelName: chFull,
     needsMove: bookingHasMove,
   });
+  // 접힌 채로도 아래 바에 건수가 보여야 하므로, 계산은 항상 하고 목록만 펼쳤을 때 그린다.
+  dailyButtonLabel(schedule.summary);
+  if (!dailyOpen) { if (body) body.hidden = true; return; }
+  if (body) body.hidden = false;
   if (title) title.textContent = DailyView.headerText(day, schedule.summary) + (day === todayStr ? ' · 오늘' : '');
   if (sum) sum.textContent = DailyView.summaryText(schedule.summary);
   list.innerHTML = schedule.rows.length
@@ -448,15 +464,13 @@ function renderDailyView() {
     : `<div class="dv-empty">${escHtml(DailyView.emptyText(day))}</div>`;
   const todayBtn = $('#dailyTodayBtn');
   if (todayBtn) todayBtn.hidden = day === todayStr;
-  dailyButtonLabel();
 }
 
-if ($('#weekDailyBtn')) $('#weekDailyBtn').onclick = (e) => {
+if ($('#dailyToggle')) $('#dailyToggle').onclick = (e) => {
   e.stopPropagation();
   setDailyOpen(!dailyOpen);
-  if (dailyOpen) setTimeout(() => $('#dailyView')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
+  if (dailyOpen) setTimeout(() => $('#dailyBody')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
 };
-if ($('#dailyCloseBtn')) $('#dailyCloseBtn').onclick = (e) => { e.stopPropagation(); setDailyOpen(false); };
 if ($('#dailyTodayBtn')) $('#dailyTodayBtn').onclick = (e) => {
   e.stopPropagation();
   if (!todayStr) return;
@@ -732,7 +746,7 @@ async function assignRoom(id, roomId, opts = {}) {
       selectedUnassignedId = null;
       showAssignMsg(`배정됨 (mock — 백엔드 API가 아직 없어서 화면에서만 반영, 새로고침하면 사라짐): ${u.title} → ${room ? room.number + '호' : '자동'} `);
       renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderBookings();
-      if (dailyOpen) renderDailyView();
+      renderDailyView();
     } else {
       showAssignMsg(err.message.includes('연박') ? err.message : '배정 실패: ' + err.message, true);
     }
@@ -757,9 +771,13 @@ function bookingOverbooked(b) {
   return false;
 }
 function bookingHasMove(b) {
-  if (!b.roomId) return false;
-  const days = b.kind === 'dayuse' ? [b.checkIn] : dateList(b.checkIn, Math.max(1, Math.round((new Date(b.checkOut + 'T00:00:00') - new Date(b.checkIn + 'T00:00:00')) / 86400000)));
-  return days.some(d => bookings.some(x => x !== b && x.roomId === b.roomId && occupiesOn(x, d)));
+  if (!b || !b.roomId) return false;
+  // 대실은 당일 시간대 이용 — 숙박과 겹쳐도 '방 이동' 경고를 띄우지 않는다
+  // (서버 findConflict도 대실은 충돌로 보지 않는다). 진짜 숙박+숙박 겹침만 경고.
+  if (b.kind === 'dayuse') return false;
+  if (RoomCard) return RoomCard.moveConflict(bookings.filter(x => x.roomId === b.roomId && x.status === 'confirmed'));
+  const days = dateList(b.checkIn, Math.max(1, Math.round((new Date(b.checkOut + 'T00:00:00') - new Date(b.checkIn + 'T00:00:00')) / 86400000)));
+  return days.some(d => bookings.some(x => x !== b && x.roomId === b.roomId && x.kind !== 'dayuse' && occupiesOn(x, d)));
 }
 // 기준일 기준 찬 방 수 (대실 포함)
 function occupiedCount(d) {
@@ -1089,27 +1107,47 @@ function renderBoard() {
     for (const r of floorRooms) {
       const hits = bookingsOn(baseDate, r.id);
       if (hits.length) {
-        const b = hits[0];
-        const isDay = b.kind === 'dayuse';
-        const move = hits.length > 1 || bookingHasMove(b);
-        // 호실 연장이 걸린 카드는 머스타드 바탕 + 호실번호와 손님 이름 사이에 연장 안내
-        const ext = (b.extension && b.extension.minutes) ? b.extension : null;
+        // 위·아래 2단 구성·방 이동 판정은 room-card.js 한 곳에서만(브라우저·테스트 공통).
+        // 계약: 숙박이 있으면 아랫단=숙박 손님, 윗단=대실(들)·연장. 숙박+대실은 경고 없음.
+        const card = RoomCard
+          ? RoomCard.buildCard({ room: r, hits, formatName: guestDisplay })
+          : null;
+        const b = (card && card.main) || hits[0];
+        const isDay = card ? card.mainIsDayuse : b.kind === 'dayuse';
+        const move = card ? card.move : (hits.length > 1 || bookingHasMove(b));
+        // 호실 연장이 걸린 카드는 머스타드 바탕 + 윗단에 연장 안내
+        const ext = (!isDay && b.extension && b.extension.minutes) ? b.extension : null;
         const extText = ext && BoardMeta ? BoardMeta.extensionText(ext) : '';
-        const cls = ['room-card', 'occupied', isDay ? 'dayuse' : '', move ? 'move' : '', ext ? 'extended' : '', justMovedIds.includes(b.id) ? 'just-moved' : ''].filter(Boolean).join(' ');
+        const cls = ['room-card', 'occupied', isDay ? 'dayuse' : '', move ? 'move' : '', ext ? 'extended' : '', card && card.twoTier ? 'two-tier' : '', justMovedIds.includes(b.id) ? 'just-moved' : ''].filter(Boolean).join(' ');
         // 상품 타입(디럭스/미니/미니↑/디럭스-연박(2박)) — 호실 번호 바로 옆에 붙인다.
-        // 대실 시간은 손님 이름 옆(rc-time)으로 옮겼다.
+        // 대실 시간은 윗단(대실 줄) 또는 이름 옆(rc-time)으로 보인다.
         const type = BoardMeta ? BoardMeta.typeLabel(b, r) : null;
         const typeTag = type ? `<span class="rc-type t-${type.kind}" title="${type.title}">${type.label}</span>` : '';
         const dayTime = isDay ? ((BoardMeta && BoardMeta.dayHoursText) ? BoardMeta.dayHoursText(b) : '') : '';
         const moveTag = move ? '<span class="rc-tag move">이동</span>' : '';
-        const tip = `${r.number}호 · ${chName(b.channel)} · ${guestDisplay(b.guestName)}${type ? ' · ' + type.title : ''}${dayTime ? ' · 대실 ' + dayTime + '시' : ''}${move ? ' · 방 이동 필요' : ''}${extText ? ' · ' + extText : ''}`;
+        const topLines = card ? card.top : [];
+        const topHtml = topLines.length
+          ? `<div class="rc-tier rc-tier-top">${topLines.map(l => `<span class="rc-sub ${l.kind}${l.paid ? ' paid' : ''}">${escHtml(l.text)}</span>`).join('')}</div>`
+          : '';
+        const showMain = card ? card.showMain : true;
+        const mainName = escHtml(guestDisplay(b.guestName) || b.calendarTitle || '');
+        const mainHtml = showMain
+          ? `<div class="rc-tier rc-tier-main"><div class="rc-line"><span class="rc-name">${mainName}</span>${dayTime ? `<span class="rc-time">${dayTime}</span>` : ''}${moveTag}</div></div>`
+          : '';
+        const tipParts = [`${r.number}호`, chName(b.channel), guestDisplay(b.guestName)];
+        if (type) tipParts.push(type.title);
+        for (const l of topLines) tipParts.push(l.text);
+        if (!dayTime && isDay) tipParts.push('대실');
+        if (move) tipParts.push('방 이동 필요');
+        if (extText && !topLines.some(l => l.kind === 'extension')) tipParts.push(extText);
+        const tip = tipParts.filter(Boolean).join(' · ');
         // 투숙 카드도 끌어서 다른 빈 방으로 옮길 수 있게 한다(방 이동).
         // 첫 줄: 호실 번호 + 상품 타입(왼쪽) / 채널 풀네임 배지(오른쪽)
-        // 둘째 줄: 손님 이름 + 대실 시간(15-20)
+        // 윗단: 대실(보라) 또는 연장(머스타드) / 아랫단: 본 숙박 손님
         html += `<div class="${cls} draggable-card" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="true" data-booking="${b.id}">
           <div class="rc-top"><span class="rc-head"><span class="rc-no">${r.number}</span>${typeTag}</span><span class="rc-ch ${chBadgeClass(b.channel)}" title="${chName(b.channel)}">${chFull(b.channel)}</span></div>
-          ${extText ? `<span class="rc-ext${ext.payment === 'paid' ? ' paid' : ''}">${extText}</span>` : ''}
-          <div class="rc-line"><span class="rc-name">${guestDisplay(b.guestName)}</span>${dayTime ? `<span class="rc-time">${dayTime}</span>` : ''}${moveTag}</div>
+          ${topHtml}
+          ${mainHtml}
         </div>`;
       } else {
         html += `<div class="room-card free droptarget" data-room="${r.id}" data-date="${baseDate}" title="${r.number}호 빈 방 (여기로 끌어다 놓으세요)"><span class="rc-no">${r.number}</span><span class="rc-empty">빈 방</span></div>`;
@@ -1583,10 +1621,10 @@ function renderComps() {
   }
 }
 
-$('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); if (dailyOpen) renderDailyView(); };
-$('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); if (dailyOpen) renderDailyView(); };
-$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); if (dailyOpen) renderDailyView(); else dailyButtonLabel(); };
-$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); if (dailyOpen) renderDailyView(); else dailyButtonLabel(); };
+$('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); renderDailyView(); };
+$('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); renderDailyView(); };
+$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); };
+$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); };
 
 // 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니룸/대실)으로 받는다. 호실은 미배정으로 들어간다.
 // 1박 요금은 체크인 요일로 자동 계산(일~목 50,000 · 금 65,000 · 토 90,000)하고,
@@ -1736,6 +1774,23 @@ if ($('#memoInput')) {
 // 다른 폰에서 적은 메모가 1분 안에 보이게 조용히 다시 불러온다.
 setInterval(() => { if (!document.hidden) reloadMemos(); }, 60000);
 setInterval(refreshUndoState, 20000);
+
+// ---- 영업일 11:00 경계 감시 -------------------------------------------------
+// 홈허브 아이패드는 하루 종일 켜 둔다. 11:00이 지나면 달력의 '오늘'과 호실 카드판
+// 기준일도 새 영업일로 넘어가야 한다 — 1분마다 확인하되 넘어갈 때만 다시 그린다.
+// (대실은 종료 시각이 지나도 카드에서 유지되므로 시간에 따라 판을 다시 그릴 필요는 없다)
+function checkBusinessDay() {
+  try {
+    if (!BusinessDay || !todayStr || document.hidden || dragPayload) return;
+    const next = BusinessDay.businessToday();
+    if (next === todayStr) return;
+    const wasOnToday = baseDate === todayStr;
+    todayStr = next;
+    if (wasOnToday) baseDate = next; // 다른 날을 보고 있었으면 보던 날짜를 유지한다
+    renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView();
+  } catch (_) { /* 화면 갱신 실패는 무시 — 다음 분에 다시 시도 */ }
+}
+setInterval(checkBusinessDay, 60000);
 
 // ---- 손가락 드래그 (모바일) ---------------------------------------------------
 // HTML5 Drag & Drop은 모바일에서 동작하지 않으므로 Touch Events로 따로 구현.
