@@ -8,6 +8,7 @@ let radiusKm = 3;
 let baseDate = null; // 주간 달력 기준일 (첫 로드에서 오늘로 초기화)
 let todayStr = null;
 let selectedUnassignedId = null; // 터치 배정: 선택된 미배정 예약
+let dailyOpen = false; // [오늘 일정] 일간 일정 패널 펼침 여부
 let dragPayload = null; // 지금 끌고 있는 카드 {kind:'u'|'b', id} — 드롭 가능/불가 판정에 쓴다
 // 미배정 날짜 판정은 unassigned-filter.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassigned) || null;
@@ -15,6 +16,10 @@ const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassig
 const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || null;
 // 터치 드래그 시작 규칙(1초 꾹 누르기)은 touch-dnd.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
+// 일간 일정(오늘 일정) 계산은 daily-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const DailyView = (typeof window !== 'undefined' && window.StayOpsDailyView) || null;
+// 가격 규칙 행·삭제 계산은 rules-view.js 한 곳에서만 (페이지 DOM 없이도 테스트할 수 있다)
+const RulesView = (typeof window !== 'undefined' && window.StayOpsRulesView) || null;
 const LONG_PRESS_MS = TouchDnd ? TouchDnd.LONG_PRESS_MS : 1000;
 const TOUCH_SLOP_PX = TouchDnd ? TouchDnd.TOUCH_SLOP_PX : 10;
 const ARMING_MS = TouchDnd ? TouchDnd.ARMING_MS : 250;
@@ -61,7 +66,7 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelector('.toolbar')?.classList.toggle('not-calendar', b.dataset.tab !== 'calendar');
   if ($('#viewSelect')) $('#viewSelect').value = b.dataset.tab;
   if (b.dataset.tab === 'competitors') renderComps(); // 숨김 상태에선 위치 계산이 0이 되므로 탭이 보인 뒤 다시 그린다
-  if (b.dataset.tab === 'settings') loadSettings();      // 웹 설정(채널·요금)도 서브 탭 안에서
+  if (b.dataset.tab === 'settings') loadSettings();      // 웹 설정(채널·요금)은 #settings 로만 연다
 });
 // 모바일: 헤더의 서브탭 대신 툴바의 '보기' 선택으로 같은 전환
 $('#viewSelect').onchange = (e) => {
@@ -72,7 +77,9 @@ $('#viewSelect').onchange = (e) => {
 };
 
 // 3단 메뉴(예약관리/객실관리/설정)는 헤밀 앱 하단 탭과 겹쳐서 웹에서는 없앴다.
-// 웹 상단 서브 탭 5개(통합 달력 · 가격 엔진 · 경쟁가 대시보드 · 예약 · 작업 · 설정)로만 쓴다.
+// 웹 상단 서브 탭 4개(통합 달력 · 가격 엔진 · 경쟁가 대시보드 · 예약 · 작업)로만 쓴다.
+// '설정'도 헤밀 앱 하단 [설정]과 겹치므로 웹 탭에서 뺐다(2026-12-12 #39216)
+// — 화면과 저장 API는 남겨 두고 주소 끝 #settings 로만 열 수 있게 한다.
 async function loadRoomsTab() {
   // (옛 웹 객실관리 탭은 헤밀 앱 하단 '객실관리'와 중복이라 화면에서 뺐다. 링크만 설정에 남긴다.)
 }
@@ -297,6 +304,8 @@ async function loadAll() {
   if (prevFc && pickChannels.some(c => c.id === prevFc)) $('#fChannel').value = prevFc;
   $('#simType').innerHTML = types.map(t => `<option value="${t.id}">${t.name} (${fmt(t.basePrice)})</option>`).join('');
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderBookings(); renderRules(); renderComps();
+  // 일간 일정을 펼쳐 두었으면 새 데이터로 다시 그린다(배정·연장·캘린더 반영 직후에도 최신)
+  if (dailyOpen) renderDailyView(); else dailyButtonLabel();
   $('#bookingCount').textContent = '확정 ' + bookings.length + '건';
   renderBoardActions({ undoCount: st.undoCount, calendarWritesDelayed: st.calendarWritesDelayed });
 }
@@ -336,6 +345,8 @@ function setBaseDate(d) {
   if (!d) return;
   baseDate = d;
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis();
+  // 일간 일정을 펼쳐 둔 채 다른 날짜를 누르면 그 날 일정으로 바로 바뀐다(#39203)
+  if (dailyOpen) renderDailyView(); else dailyButtonLabel();
 }
 // 선택한 날짜 칸이 가로 스크롤 안 가운데에 오게 한다(페이지 세로 스크롤은 건드리지 않는다).
 function centerSelectedDay() {
@@ -367,6 +378,85 @@ function scrollBoardIntoView() {
 $('#weekToggle').onclick = (e) => { e.stopPropagation(); setWeekExpanded(!weekExpanded); };
 // 이번주: 오늘 기준으로 바로 돌아가고 달력 스크롤도 오늘 칸 가운데로
 $('#weekTodayBtn').onclick = (e) => {
+  e.stopPropagation();
+  if (!todayStr) return;
+  setBaseDate(todayStr);
+  setTimeout(centerSelectedDay, 60);
+};
+
+// ---- 일간 일정 (오늘 일정) ---------------------------------------------------
+// 태경님 요청(#39203): 주간 달력 칸은 좁아서 제목이 잘린다. [이번주] 옆 [오늘 일정]을
+// 누르면 선택한 날짜의 예약·미배정·연장을 **한 글자도 자르지 않고** 아래에 쭉 펼친다.
+// 날짜 칸을 다른 날로 누르면 펼친 채로 그 날 일정으로 바뀐다.
+function escHtml(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function dailyButtonLabel() {
+  const btn = $('#weekDailyBtn');
+  if (!btn) return;
+  if (dailyOpen) { btn.textContent = '일정 접기'; return; }
+  btn.textContent = (!baseDate || baseDate === todayStr) ? '오늘 일정' : `${Number(baseDate.slice(5, 7))}/${Number(baseDate.slice(8))} 일정`;
+}
+function setDailyOpen(on) {
+  dailyOpen = !!on;
+  const panel = $('#dailyView'), btn = $('#weekDailyBtn');
+  if (panel) panel.hidden = !dailyOpen;
+  if (btn) { btn.setAttribute('aria-expanded', String(dailyOpen)); btn.classList.toggle('on', dailyOpen); }
+  if (dailyOpen) renderDailyView();
+  dailyButtonLabel();
+}
+function dailyRowHtml(r) {
+  const kindLabel = r.kind === 'unassigned' ? '미배정' : (r.kind === 'dayuse' ? '대실' : '');
+  const ext = r.extensionText
+    ? `<div class="dv-ext${r.extensionPaid ? ' paid' : ''}">${escHtml(r.extensionText)}</div>` : '';
+  return `<article class="dv-row ${r.kind}${r.extensionText ? ' ext' : ''}" data-booking="${escHtml(r.id)}">
+    <div class="dv-line">
+      <span class="dv-room${r.kind === 'unassigned' ? ' un' : ''}">${escHtml(r.roomLabel)}</span>
+      ${r.typeLabel ? `<span class="dv-type k-${escHtml(r.typeKind || 'x')}">${escHtml(r.typeLabel)}</span>` : ''}
+      ${kindLabel ? `<span class="dv-kind">${kindLabel}</span>` : ''}
+      <span class="dv-ch ${chBadgeClass(r.channelId)}" title="${escHtml(r.channelName)}">${escHtml(r.channelName)}</span>
+      <span class="dv-when">${escHtml(r.when)}</span>
+    </div>
+    <p class="dv-title">${escHtml(r.title)}</p>
+    ${r.priceText ? `<div class="dv-meta">${escHtml(r.priceText)}</div>` : ''}
+    ${ext}
+  </article>`;
+}
+function renderDailyView() {
+  const panel = $('#dailyView'), list = $('#dailyList'), title = $('#dailyTitle'), sum = $('#dailySummary');
+  if (!panel || !list) return;
+  if (!dailyOpen) { panel.hidden = true; dailyButtonLabel(); return; }
+  panel.hidden = false;
+  const day = baseDate || todayStr;
+  if (!DailyView) { list.innerHTML = '<div class="dv-empty">일간 일정을 불러오지 못했습니다.</div>'; return; }
+  const schedule = DailyView.buildSchedule({
+    date: day,
+    bookings,
+    unassigned: unassignedOn(day),
+    rooms,
+    types,
+    channelName: chFull,
+    needsMove: bookingHasMove,
+  });
+  if (title) title.textContent = DailyView.headerText(day, schedule.summary) + (day === todayStr ? ' · 오늘' : '');
+  if (sum) sum.textContent = DailyView.summaryText(schedule.summary);
+  list.innerHTML = schedule.rows.length
+    ? schedule.rows.map(dailyRowHtml).join('')
+    : `<div class="dv-empty">${escHtml(DailyView.emptyText(day))}</div>`;
+  const todayBtn = $('#dailyTodayBtn');
+  if (todayBtn) todayBtn.hidden = day === todayStr;
+  dailyButtonLabel();
+}
+
+if ($('#weekDailyBtn')) $('#weekDailyBtn').onclick = (e) => {
+  e.stopPropagation();
+  setDailyOpen(!dailyOpen);
+  if (dailyOpen) setTimeout(() => $('#dailyView')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
+};
+if ($('#dailyCloseBtn')) $('#dailyCloseBtn').onclick = (e) => { e.stopPropagation(); setDailyOpen(false); };
+if ($('#dailyTodayBtn')) $('#dailyTodayBtn').onclick = (e) => {
   e.stopPropagation();
   if (!todayStr) return;
   setBaseDate(todayStr);
@@ -641,6 +731,7 @@ async function assignRoom(id, roomId, opts = {}) {
       selectedUnassignedId = null;
       showAssignMsg(`배정됨 (mock — 백엔드 API가 아직 없어서 화면에서만 반영, 새로고침하면 사라짐): ${u.title} → ${room ? room.number + '호' : '자동'} `);
       renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderBookings();
+      if (dailyOpen) renderDailyView();
     } else {
       showAssignMsg(err.message.includes('연박') ? err.message : '배정 실패: ' + err.message, true);
     }
@@ -1392,27 +1483,70 @@ function setRulesMsg(text, isErr) {
   el.style.color = isErr ? '#b71c1c' : '#0d7a4b';
 }
 function renderRules() {
-  $('#rules').innerHTML = rules.map(r => `<div class="rule-row${r.enabled ? '' : ' off'}">
-    <label class="rule-head"><input type="checkbox" data-rule="${r.id}" ${r.enabled ? 'checked' : ''}> <b>${r.name}</b>
-      <span class="rule-period${r.startDate || r.endDate ? ' on' : ''}" title="적용 기간">${rulePeriodText(r)}</span></label>
-    <div class="rule-meta">임계값: 잔여 ${r.compare} ${r.threshold}실 · 범위: ${r.scope === 'type' ? '타입별' : '전체'} · 인상 ${r.raisePct || 0}% · 할인 ${r.lowerPct || 0}%${r.raiseKrw ? ' · +' + r.raiseKrw.toLocaleString('ko-KR') + '원' : ''} · 닫는 채널: ${(r.closeChannels || []).map(chName).join(', ') || '없음'}</div>
-    <button type="button" class="rule-del" data-del-rule="${r.id}" title="이 규칙 삭제">삭제</button>
-  </div>`).join('') || '<div class="summary">가격 규칙이 없습니다.</div>';
-  document.querySelectorAll('[data-rule]').forEach(cb => cb.onchange = async () => { const r = rules.find(x => x.id === cb.dataset.rule); await api('/api/pricing/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...r, enabled: cb.checked }) }); await loadAll(); });
-  document.querySelectorAll('[data-del-rule]').forEach(btn => btn.onclick = async () => {
-    const r = rules.find(x => x.id === btn.dataset.delRule);
+  const opts = { channelName: chName, fmtDate: d => String(d).slice(5, 7) + '/' + String(d).slice(8, 10) };
+  // 행 HTML은 rules-view.js 한 곳에서만 만든다(테스트도 같은 파일을 쓴다).
+  $('#rules').innerHTML = RulesView
+    ? RulesView.rulesListHtml(rules, opts)
+    : '<div class="summary">규칙을 그리지 못했습니다.</div>';
+  document.querySelectorAll('[data-rule]').forEach(cb => cb.onchange = async () => {
+    const r = rules.find(x => x.id === cb.dataset.rule);
     if (!r) return;
-    if (!confirm(`규칙 ‘${r.name}’을(를) 삭제할까요?`)) return;
-    btn.disabled = true;
     try {
-      await api('/api/pricing/rules/' + encodeURIComponent(r.id), { method: 'DELETE' });
-      rules = await api('/api/pricing/rules');
-      renderRules();
-      setRulesMsg(`삭제됨: ${r.name}`);
+      await api('/api/pricing/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...r, enabled: cb.checked }) });
+      await loadAll();
+      setRulesMsg(cb.checked ? `사용: ${r.name}` : `사용 안 함: ${r.name}`);
     } catch (err) {
-      btn.disabled = false;
-      setRulesMsg('삭제 실패: ' + err.message, true);
+      cb.checked = !cb.checked;
+      setRulesMsg('변경 실패: ' + err.message, true);
     }
+  });
+  // 삭제 — 앱 WebView에서 window.confirm()이 그냥 false로 끝나 '눌러도 아무 일도
+  // 없는' 문제가 있었다(태경님 #39241: 삭제가 안 되고 행만 남음). 그래서 브라우저
+  // 확인창 대신 **버튼을 두 번 눌러 확인**하고, 첫 번째 누름에 행을 흐리게 표시한다.
+  document.querySelectorAll('[data-del-rule]').forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.delRule;
+      const r = (RulesView ? RulesView.findRule(rules, id) : rules.find(x => x.id === id));
+      if (!r) { renderRules(); return; }
+      if (btn.dataset.armed !== '1') {
+        // 1단계: 이 행만 '정말 삭제?' 상태로 (다른 행은 풀어 둔다)
+        document.querySelectorAll('[data-del-rule]').forEach(b => {
+          if (b === btn) return;
+          delete b.dataset.armed;
+          b.classList.remove('armed');
+          b.textContent = '삭제';
+        });
+        btn.dataset.armed = '1';
+        btn.classList.add('armed');
+        btn.textContent = '정말 삭제?';
+        setRulesMsg(`‘${r.name}’을(를) 지우려면 [정말 삭제?]를 한 번 더 눌러 주세요.`);
+        // 4초 동안 다시 누르지 않으면 원래대로
+        clearTimeout(btn._armTimer);
+        btn._armTimer = setTimeout(() => {
+          if (!btn.isConnected) return;
+          delete btn.dataset.armed; btn.classList.remove('armed'); btn.textContent = '삭제';
+        }, 4000);
+        return;
+      }
+      // 2단계: 목록에서 즉시 빼고(반투명 잔여물 없음) 서버 state.json에서도 지운다
+      clearTimeout(btn._armTimer);
+      const before = rules;
+      rules = RulesView ? RulesView.removeRuleById(rules, id) : rules.filter(x => x.id !== id);
+      renderRules();
+      setRulesMsg(`삭제 중: ${r.name}…`);
+      btn.disabled = true;
+      try {
+        await api('/api/pricing/rules/' + encodeURIComponent(id), { method: 'DELETE' });
+        rules = await api('/api/pricing/rules');
+        renderRules();
+        setRulesMsg(`삭제됨: ${r.name}`);
+      } catch (err) {
+        // 서버에서 못 지웠으면 원래 목록으로 되돌리고 이유를 보여 준다
+        rules = before;
+        renderRules();
+        setRulesMsg('삭제 실패: ' + err.message, true);
+      }
+    };
   });
 }
 
@@ -1448,10 +1582,10 @@ function renderComps() {
   }
 }
 
-$('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); };
-$('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); };
-$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); };
-$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); };
+$('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); if (dailyOpen) renderDailyView(); };
+$('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); if (dailyOpen) renderDailyView(); };
+$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); if (dailyOpen) renderDailyView(); else dailyButtonLabel(); };
+$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); if (dailyOpen) renderDailyView(); else dailyButtonLabel(); };
 
 // 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니룸/대실)으로 받는다. 호실은 미배정으로 들어간다.
 // 1박 요금은 체크인 요일로 자동 계산(일~목 50,000 · 금 65,000 · 토 90,000)하고,

@@ -398,6 +398,59 @@ body.dragging-active{user-select:none}
 .legend .lg{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;color:var(--muted);white-space:nowrap}
 .legend .lg i{width:8px;height:8px;border-radius:3px;display:inline-block}
 
+/* ---------- 일간 일정 (오늘 일정) — 제목을 자르지 않고 전체 보기 --------------
+   [이번주] 옆 [오늘 일정] 버튼으로 주간 달력 바로 아래에 펼친다.
+   주간 달력 칸(.wchip)은 좁아 '…'로 잘리지만, 여기서는 원문 제목이 줄바꿈되어
+   한 글자도 잘리지 않는다 (word-break·overflow-wrap, 말줄임 없음). */
+.week-daily{margin-left:6px;border-color:#e2cf9f;background:linear-gradient(180deg,#fffdf6,#f8efd8);color:#7a5c17;font-weight:900}
+.week-daily:hover{background:linear-gradient(180deg,#fffdf3,#f3e5c2)}
+.week-daily.on{background:linear-gradient(180deg,#f6e3ad,#ecd28f);border-color:var(--gold);color:#5f4712;box-shadow:0 0 0 2px rgba(201,162,74,.28)}
+.daily-view{margin-top:10px;border:1px solid #e6d8b8;border-radius:14px;background:linear-gradient(180deg,#FFFDF9,#FBF5E7);padding:10px 10px 9px;box-shadow:var(--shadow-sm)}
+.dv-head{display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.dv-headtext{flex:1 1 auto;min-width:0}
+.dv-heading{font-size:13.5px;font-weight:900;color:var(--ink);letter-spacing:-.02em;line-height:1.35;overflow-wrap:anywhere}
+.dv-summary{margin-top:2px;font-size:10.5px;font-weight:700;color:var(--muted);line-height:1.4}
+.dv-pill{flex:none;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);border-radius:999px;padding:3px 9px;font-size:10.5px;font-weight:800;cursor:pointer;white-space:nowrap}
+.dv-pill:hover{background:var(--surface-2)}
+.dv-pill.close{color:var(--muted)}
+.dv-list{display:flex;flex-direction:column;gap:6px}
+.dv-row{background:#fff;border:1px solid var(--line);border-left:3px solid var(--gold-2);border-radius:11px;padding:7px 9px;box-shadow:var(--shadow-sm)}
+.dv-row.unassigned{border-left-color:#e07b1a;background:#fffaf2}
+.dv-row.dayuse{border-left-color:#7d6bf2}
+.dv-row.ext{border-left-color:#d8a11f;background:linear-gradient(180deg,#fffdf4,#fdf3d9)}
+.dv-line{display:flex;align-items:center;gap:4px;flex-wrap:wrap;row-gap:3px}
+.dv-room{font-size:12.5px;font-weight:900;letter-spacing:-.02em;color:var(--ink)}
+.dv-room.un{color:#b3620c}
+.dv-type{flex:none;font-size:9.5px;font-weight:800;border-radius:5px;padding:0 4px;line-height:1.5;background:#f3ecd9;color:#6b5d45;white-space:nowrap}
+.dv-type.k-dlx{background:var(--purple-bg);color:#4343b8}
+.dv-type.k-mini,.dv-type.k-mini-up{background:#e9f8f0;color:#0d7a4b}
+.dv-type.k-day{background:var(--purple-bg);color:#4b46c9}
+.dv-kind{flex:none;font-size:9.5px;font-weight:900;border-radius:5px;padding:0 4px;line-height:1.5;background:#fff1d6;color:#a5550d;white-space:nowrap}
+.dv-ch{flex:none;font-size:9.5px;font-weight:900;line-height:1.5;padding:0 5px;border-radius:5px;color:#fff;letter-spacing:-.02em;box-shadow:inset 0 1px 0 rgba(255,255,255,.28);white-space:nowrap}
+.dv-ch.ch-nol{background:#FF3478}
+.dv-ch.ch-yeogi{background:#FF3B5C}
+.dv-ch.ch-agoda{background:#6C2FF2}
+.dv-ch.ch-kkulstay{background:#FFB300;color:#3a2a00}
+.dv-ch.ch-naver{background:#03C75A}
+.dv-ch.ch-direct{background:#607D8B}
+.dv-ch.ch-cash{background:#0E9F6E}
+.dv-ch.ch-card{background:#2563EB}
+.dv-ch.ch-google{background:#4285F4}
+.dv-when{margin-left:auto;font-size:10px;font-weight:800;color:var(--muted);letter-spacing:-.02em}
+.dv-row .dv-title{font-size:12.5px;font-weight:700;color:var(--ink);margin-top:3px;line-height:1.42;
+  white-space:normal;word-break:break-word;overflow-wrap:anywhere;text-overflow:clip;overflow:visible}
+.dv-meta{font-size:10.5px;color:var(--ink-2);margin-top:1px;overflow-wrap:anywhere}
+.dv-ext{margin-top:3px;font-size:10.5px;font-weight:800;color:#8a5a00;background:#fff1c9;border:1px solid #f0dca6;border-radius:6px;padding:1px 6px;display:inline-block;overflow-wrap:anywhere;line-height:1.45}
+.dv-ext.paid{color:#0d7a4b;background:#e7f8ef;border-color:#a9e3c6}
+.dv-empty{font-size:11.5px;font-weight:700;color:var(--muted);background:#fff;border:1px dashed var(--line-strong);border-radius:11px;padding:11px;text-align:center;overflow-wrap:anywhere}
+
+/* 가격 규칙: 사용중지(사용 안 함) 표시 + 두 번 눌러 삭제 */
+.rule-state{flex:none;font-size:9.5px;font-weight:900;border-radius:999px;padding:1px 7px;white-space:nowrap}
+.rule-state.on{background:var(--green-bg);color:#0d7a4b;border:1px solid var(--green-line)}
+.rule-state.off{background:#f1ece1;color:#8a7b62;border:1px solid #e2d8c4}
+.rule-del.armed{background:#b71c1c;border-color:#b71c1c;color:#fff;font-weight:900}
+.rule-del.armed:hover{background:#9a1414}
+
 /* ---------- 미배정 예약 (카드판 안) ---------- */
 /* ---- 호실 연장 칩 바 (미배정 바로 위) ---- */
 .extend-bar{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:9px;padding:5px 6px;border:1px solid #EBD9A6;background:#FFF8E2;border-radius:11px}
@@ -641,6 +694,14 @@ h4{font-size:12px;font-weight:800}
 }
 /* 모바일 · 폴드 접음 */
 @media (max-width:640px){
+  /* 390px 폰: 주간 달력 머리글의 [이번주][오늘 일정][▾]가 한 줄에 들어가게 */
+  .week-card .card-head{gap:5px}
+  .week-card .card-head h2{font-size:14px}
+  .week-card .card-head .sub{display:none}
+  .week-today{margin-left:4px;padding:4px 9px;font-size:10.5px}
+  .daily-view{padding:9px 8px 8px}
+  .dv-when{margin-left:0;flex:1 1 100%;order:9}
+  .rule-del{padding:5px 11px;font-size:11.5px}
   .app-header{padding:10px 12px 8px}
   .logo{width:34px;height:34px;font-size:19px;border-radius:11px}
   .brand h1{font-size:16px}
@@ -767,6 +828,16 @@ body.large-text-mode .wday{min-height:150px}
 body.large-text-mode .wday-head .wd{font-size:12px}
 body.large-text-mode .wday-head .dd{font-size:16px}
 body.large-text-mode .weekcal.collapsed .wday-head .wc-count{font-size:11.5px}
+body.large-text-mode .week-daily,body.large-text-mode .dv-pill{font-size:13px;padding:6px 12px}
+body.large-text-mode .dv-heading{font-size:16px}
+body.large-text-mode .dv-summary{font-size:13px}
+body.large-text-mode .dv-room{font-size:16px}
+body.large-text-mode .dv-row .dv-title{font-size:15px;line-height:1.5}
+body.large-text-mode .dv-type,body.large-text-mode .dv-kind,body.large-text-mode .dv-ch{font-size:12px;padding:1px 6px}
+body.large-text-mode .dv-when{font-size:13px}
+body.large-text-mode .dv-meta{font-size:13px}
+body.large-text-mode .dv-ext{font-size:13px;padding:2px 8px}
+body.large-text-mode .rule-state{font-size:12px}
 body.large-text-mode .wc-name{font-size:11px}
 body.large-text-mode .wchip{min-height:24px;font-size:11.5px}
 body.large-text-mode .wc-ch{width:16px;height:16px;font-size:10px}
