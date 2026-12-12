@@ -19,9 +19,11 @@
 'use strict';
 const parsers = require('../parsers');
 const helpers = require('./helpers');
+const guards = require('../guards');
 
 const BIZ = '878582';
 const ITEM = '4979160';
+const LOGIN_URL = 'https://nid.naver.com/nidlogin.login';
 const PARTNER_URL = `https://partner.booking.naver.com/bizes/${BIZ}`;
 const PUBLIC_URL = `https://booking.naver.com/booking/5/bizes/${BIZ}/items/${ITEM}`;
 const CAPABILITIES = { read: true, open: 'beta', close: 'beta', price: 'beta', allotment: 'beta', dayuse: false, multiDate: 'beta' };
@@ -31,15 +33,17 @@ const SCRAPE_PUBLIC = `(() => {
   const seen = new Set();
   const nodes = [...document.querySelectorAll('button,li,td,div')].filter((el) => {
     const t = el.innerText || '';
-    return __s.isVisible(el) && /(마감|매진|\\\\d+\\\\s*매|예약 가능)/.test(t) && t.length < 140;
+    return __s.isVisible(el) && /(마감|매진|[0-9]+[ \t]*매|예약 가능)/.test(t) && t.length < 140;
   });
   for (const el of nodes) {
     const t = __s.textOf(el);
     const key = t.slice(0, 80);
     if (seen.has(key)) continue;
     seen.add(key);
-    const m = /(\\\\d{1,2})\\\\s*(?:일|\\\\.)/.exec(t) || /^(\\\\d{1,2})\\\\b/.exec(t);
-    days.push({ text: t, day: m ? Number(m[1]) : null, soldOut: /마감|매진|판매\\\\s*종료/.test(t), stock: (/(\\\\d+)\\\\s*매/.exec(t) || [])[1] || null });
+    // '12.13(일) 5매' 처럼 월.일 표기가 있으면 뒤 숫자(일)를 쓴다.
+    const md = /([0-9]{1,2})[.]([0-9]{1,2})/.exec(t);
+    const m = md || /([0-9]{1,2})[ \t]*일/.exec(t) || /^([0-9]{1,2})(?![0-9])/.exec(t);
+    days.push({ text: t, day: m ? Number(m[2] || m[1]) : null, soldOut: /마감|매진|판매[ \t]*종료/.test(t), stock: (/([0-9]+)[ \t]*매/.exec(t) || [])[1] || null });
   }
   return { url: location.href, days };
 })()`;
@@ -56,19 +60,97 @@ async function isLoggedIn(page) {
   return { ok: true, url: r.url };
 }
 
-// 네이버 로그인: 아이디·비밀번호 외에 기기 인증/캡차가 붙는다 → 자동 로그인하지 않는다.
-async function login() {
-  return {
-    ok: false,
-    code: 'manual_login_required',
-    reason: '네이버는 아이디·비밀번호 외에 기기 인증/캡차가 붙을 수 있어 자동 로그인을 켜지 않았습니다.',
-    hint: '실행기 PC에서 partner.booking.naver.com 에 한 번 직접 로그인하면(새 기기 알림 확인 포함) 세션이 유지됩니다.',
-  };
+// 지금 화면이 네이버 로그인(nid.naver.com)인가 — 공개 달력이 로그인으로 리다이렉트되는 경우를 잡는다.
+async function onLoginPage(page) {
+  try {
+    const r = await page.eval(`(() => ({
+      url: location.href,
+      onLogin: location.href.indexOf('nid.naver.com') >= 0 || location.href.indexOf('nidlogin') >= 0,
+      hasPw: !!document.querySelector('input[type="password"]'),
+    }))()`);
+    return Boolean(r && (r.onLogin || r.hasPw));
+  } catch (_) {
+    return false;
+  }
 }
 
-// 공개 예약 달력 읽기(로그인 불필요)
-async function readPublic(page, { month } = {}) {
+// 네이버 로그인 — 저장된 아이디/비밀번호가 있으면 **실제로 로그인해 본다**(2026-12-12 금콩 요청 #4).
+//   예전에는 '기기 인증이 붙을 수 있다'는 이유로 자동 로그인을 아예 켜지 않아,
+//   공개 달력이 nid.naver.com 으로 넘어가면 ui_changed 로만 끝났다.
+//   기기 인증·2단계 인증·캡차·잠금은 풀지 않고 guards 로 **이유를 구분해** 멈춘다.
+async function login(page, { loginId, password } = {}) {
+  if (!page || typeof page.eval !== 'function') {
+    return {
+      ok: false, code: 'manual_login_required',
+      reason: '네이버는 기기 인증/2단계 인증·캡차가 붙을 수 있어 실행기 화면에서 직접 로그인해야 합니다.',
+      hint: '실행기 PC에서 partner.booking.naver.com 에 한 번 직접 로그인하면(새 기기 알림 확인 포함) 세션이 유지됩니다.',
+    };
+  }
+  if (!loginId || !password) {
+    return {
+      ok: false, code: 'manual_login_required',
+      reason: '네이버 아이디·비밀번호가 설정되어 있지 않습니다(기기 인증/2단계 인증이 필요할 수 있음).',
+      hint: 'StayOps 설정 → 예약처 계정에 네이버 아이디/비밀번호를 넣으면 실행기가 다시 로그인을 시도합니다.',
+    };
+  }
+  await page.goto(LOGIN_URL, { settleMs: 2000 });
+  const pre = guards.classifyLoginPage(await guards.readLoginState(page), '네이버');
+  if (pre.code === 'captcha_required' || pre.code === 'otp_required' || pre.code === 'account_locked' || pre.code === 'bot_challenge') {
+    return { ok: false, code: pre.code, reason: pre.error, hint: pre.hint };
+  }
+  const filled = await helpers.fillLogin(page, { loginId, password });
+  if (!filled.ok) return { ok: false, code: filled.code, reason: filled.reason, detail: filled.inputs || null };
+  await page.eval(`__s.click('button', '로그인', { exact: false }) || __s.click('button[type="submit"]') || __s.click('input[type="submit"]')`);
+  try {
+    // 로그인 화면(nid.naver.com)을 벗어나면 성공 후보 — 실제 업체 화면 여부는 부르는 쪽이 확인한다.
+    await page.waitFor("location.href.indexOf('nid.naver.com') === -1 && location.href.indexOf('nidlogin') === -1", { timeoutMs: 25000, label: '네이버 로그인 완료' });
+  } catch (_) {
+    // 기기 인증·캡차·잠금이면 그 코드로 멈춘다(비밀번호 재시도로 계정을 잠그지 않는다).
+    const why = guards.classifyLoginPage(await guards.readLoginState(page), '네이버');
+    if (why.code !== 'bad_credentials' && why.code !== 'login_failed') {
+      return { ok: false, code: why.code, reason: why.error, hint: why.hint };
+    }
+    const msg = await helpers.loginErrorText(page);
+    return {
+      ok: false, code: 'login_failed',
+      reason: `네이버 로그인 실패: ${msg || '로그인 화면에 그대로 있습니다.'}`,
+      hint: '아이디/비밀번호를 확인해 주세요. 새 기기 인증·보안문자가 뜨면 실행기에서 한 번 직접 로그인해 주세요.',
+      detail: { idField: filled.idName || filled.idPlaceholder || null },
+    };
+  }
+  return { ok: true, url: await page.url() };
+}
+
+// 공개 예약 달력 읽기 — 평소에는 로그인 없이 읽힌다.
+// 2026-12-12 실서버: 데이터센터 IP·새 브라우저에서는 공개 달력도 nid.naver.com 로그인으로 넘어간다.
+//  → 그때 저장된 아이디/비밀번호가 있으면 login() 으로 실제 로그인하고, 대상 페이지로 **다시** 들어가 읽는다.
+//    기기 인증·캡차로 막히면 ui_changed 가 아니라 otp_required / captcha_required / bot_challenge 로 알린다.
+async function readPublic(page, { month, login: creds } = {}) {
   await page.goto(PUBLIC_URL, { settleMs: 3000 });
+  let loggedIn = null;
+  if (await onLoginPage(page)) {
+    const attempt = await login(page, creds || {});
+    if (!attempt.ok) {
+      return {
+        ok: false,
+        code: attempt.code || 'login_required',
+        error: `네이버 공개 달력이 로그인 화면으로 넘어갔고 자동 로그인에 실패했습니다: ${attempt.reason || '이유 미상'}`,
+        hint: attempt.hint || null,
+        detail: attempt.detail || null,
+        url: await page.url(),
+      };
+    }
+    loggedIn = true;
+    await page.goto(PUBLIC_URL, { settleMs: 3000 });
+    if (await onLoginPage(page)) {
+      return {
+        ok: false, code: 'session_expired',
+        error: '네이버 로그인은 되었지만 공개 예약 달력으로 다시 들어가지 못했습니다(로그인 화면으로 되돌아감).',
+        hint: '실행기에서 partner.booking.naver.com 에 직접 로그인한 뒤 다시 조회해 주세요.',
+        url: await page.url(),
+      };
+    }
+  }
   const raw = await page.eval(SCRAPE_PUBLIC);
   const days = {};
   for (const d of (raw && raw.days) || []) {
@@ -92,14 +174,16 @@ async function readPublic(page, { month } = {}) {
       url: raw && raw.url,
     };
   }
-  return { ok: true, month, days, url: raw.url, source: 'public-page' };
+  return { ok: true, month, days, url: raw && raw.url, source: 'public-page', loggedIn };
 }
 
-async function readMonth(page, { month } = {}) {
-  return readPublic(page, { month });
+async function readMonth(page, { month, login: creds } = {}) {
+  return readPublic(page, { month, login: creds });
 }
 
 // ---- 쓰기(재고로 열기·닫기·객실 수) ----------------------------------------
+// 파트너센터가 로그인 화면으로 넘어가면 저장된 계정으로 login() 이 한 번 시도한다
+// (ensureSession 이 이미 시도하지만, 그 사이 세션이 끊긴 경우를 위해 openStockDialog 도 확인한다).
 
 // 파트너센터에서 상품의 '재고수정' 창까지 들어간다. 한 단계라도 못 찾으면 그 이름을 그대로 알린다.
 async function openStockDialog(page) {
@@ -191,8 +275,8 @@ async function fillStockDialog(page, { dates, stock }) {
   return { ok: true, steps };
 }
 
-async function verify(page, { dates, rules, month }) {
-  const after = await readPublic(page, { month });
+async function verify(page, { dates, rules, month, login: creds }) {
+  const after = await readPublic(page, { month, login: creds });
   if (!after.ok) return { after, verify: [], unknown: true, why: after.error };
   const verify = [];
   for (const date of dates) {
@@ -212,7 +296,7 @@ async function verify(page, { dates, rules, month }) {
   return { after, verify, unknown: false };
 }
 
-async function apply(page, { dates, rules, allowWrite, month } = {}) {
+async function apply(page, { dates, rules, allowWrite, month, login: creds } = {}) {
   if (!allowWrite) return { ok: false, code: 'not_allowed', error: '쓰기 허용(--allow-live)이 없어 실행하지 않았습니다.' };
   const types = Object.keys(rules || {});
   if (types.length === 0) return { ok: false, code: 'no_rules', error: '바꿀 항목이 없습니다.' };
@@ -232,7 +316,7 @@ async function apply(page, { dates, rules, allowWrite, month } = {}) {
   const filled = await fillStockDialog(page, { dates, stock });
   if (!filled.ok) return { ok: false, code: filled.code, error: filled.error, partial: { steps: { ...opened.steps, ...filled.steps } } };
 
-  const v = await verify(page, { dates, rules, month: monthOf });
+  const v = await verify(page, { dates, rules, month: monthOf, login: creds });
   const allOk = v.verify.length > 0 && v.verify.every((x) => x.ok);
   return {
     ok: true,
@@ -257,7 +341,7 @@ module.exports = {
   bizes: BIZ,
   // 공개 예약 달력은 로그인 없이 읽힌다 — sync 작업은 세션 없이도 실행기를 통과한다.
   publicRead: true,
-  loginUrl: 'https://nid.naver.com/nidlogin.login',
+  loginUrl: LOGIN_URL,
   capabilities: CAPABILITIES,
   isLoggedIn, login, readMonth, readPublic, apply,
 };

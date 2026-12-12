@@ -227,7 +227,9 @@ async function runJob(job, opts = {}) {
 
       // ---- 읽기 전용 동기화 ------------------------------------------------
       if (job.action === 'sync') {
-        const read = await site.readMonth(page, { month, date: job.date });
+        // 저장된 아이디/비밀번호를 함께 넘긴다 — 네이버 공개 달력이 로그인 화면으로 넘어가면
+        // readMonth 가 실제 로그인을 한 번 시도한다(2026-12-12 금콩 요청 #4).
+        const read = await site.readMonth(page, { month, date: job.date, login: (secrets && secrets[site.id]) || {} });
         shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-read.png`)).catch(() => null);
         if (!read.ok) {
           return { ok: false, applied: false, code: read.code || 'read_failed', error: read.error || '읽기 실패', evidence: { ...baseEvidence, code: read.code || 'read_failed', url: read.url || null, detail: read.detail || null, screenshot: shot } };
@@ -236,7 +238,8 @@ async function runJob(job, opts = {}) {
           ok: true, applied: false,
           evidence: {
             ...baseEvidence, url: read.url, source: read.source || 'executor', readOnly: true, screenshot: shot,
-            live: { month: read.month, days: read.days, url: read.url, source: read.source || 'executor', session: { ok: true, at: baseEvidence.checkedAt } },
+            // read.loggedIn — 네이버 공개 달력이 로그인으로 넘어갔다가 저장된 계정으로 다시 들어간 경우.
+            live: { month: read.month, days: read.days, url: read.url, source: read.source || 'executor', session: { ok: true, at: baseEvidence.checkedAt, loggedIn: read.loggedIn === true || undefined } },
             summary: `${site.name} ${month} ${Object.keys(read.days).length}일 상태를 읽었습니다.`,
           },
         };
@@ -257,7 +260,7 @@ async function runJob(job, opts = {}) {
           evidence: { ...baseEvidence, code: 'not_supported', capabilities: site.capabilities, blocked },
         };
       }
-      const result = await site.apply(page, { dates: job.dates || [job.date], rules, allowWrite: true, month });
+      const result = await site.apply(page, { dates: job.dates || [job.date], rules, allowWrite: true, month, login: (secrets && secrets[site.id]) || {} });
       shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-write.png`)).catch(() => null);
       if (!result.ok) {
         return { ok: false, applied: false, code: result.code || 'apply_failed', error: result.error || '적용 실패', evidence: { ...baseEvidence, code: result.code || 'apply_failed', screenshot: shot, partial: result.partial || null } };

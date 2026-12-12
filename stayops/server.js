@@ -282,7 +282,13 @@ function liveSession(state, channelId, now = Date.now()) {
   if (live && live.session && live.session.at) {
     const at = Date.parse(live.session.at);
     if (Number.isFinite(at) && now - at < SESSION_TRUST_MS) {
-      return { hasSession: live.session.ok === true, at: live.session.at, source: 'executor' };
+      return {
+        hasSession: live.session.ok === true,
+        at: live.session.at,
+        source: 'executor',
+        // 실패 원인 코드 — 화면이 '비밀번호/2차 인증/봇 차단'을 구분해 보여 준다.
+        code: live.session.code || null,
+      };
     }
   }
   const b = (state.bridge && state.bridge.channels && state.bridge.channels[channelId]) || null;
@@ -323,6 +329,11 @@ const channelCalendar = require('./lib/channels/calendar');
 const channelLive = require('./lib/channels/live');
 // 채널별 실행 능력(무엇이 자동 반영되는지) — 화면이 '-'로 표시할 근거.
 const channelSites = require('./lib/channels/executor/sites');
+// 채널 카드 '지금 상태' 문구 — 실행기 코드(session_expired·bad_credentials·bot_challenge…)를
+// 한글 원인·다음 행동으로 옮긴다(2026-12-12 태경 님: "무조건 세션 만료로만 뜨지 않게").
+const channelStatusText = require('./lib/channels/status-text');
+// 자동 세션 유지(keep-alive) — 정상 세션 채널만 주기적으로 sync 해 만료를 막는다.
+const channelKeepAlive = require('./lib/channels/keepalive');
 const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 
 // ---- Helpers ---------------------------------------------------------------
@@ -333,6 +344,75 @@ const fmt = D.fmt;
 // 영업일 기준일 — 자정이 아니라 매일 11:00 KST에 날짜가 넘어간다(public/business-day.js).
 const businessToday = D.businessToday;
 const nights = D.nights;
+
+// ---- 자동 세션 유지(keep-alive) ---------------------------------------------
+// 2026-12-12 태경 님 #7: 파트너센터 세션이 몇 시간 쓰지 않으면 만료된다. 정상 세션인 채널만
+// 주기적으로 가벼운 sync(현황 읽기)를 넣어 세션을 따뜻하게 유지한다.
+//  · 이미 정상(hasSession:true 또는 status 'live')인 채널만 대상 — 모르는 채널을 깨우려 로그인하지 않는다.
+//  · 인증·보안 차단(bad_credentials·bot_challenge·otp_required·captcha_required·account_locked 등)은
+//    **절대 제외** — 비밀번호를 반복해 넣어 계정을 잠그는 일을 막는다(lib/channels/keepalive.js).
+//  · 이미 대기 중인 작업이 있으면 건너뛰고, 최근에 읽은 채널도 건너뛴다.
+const channelKeepAliveInfo = { enabled: false, intervalMs: channelKeepAlive.intervalMs(process.env), lastRunAt: null, lastRun: null, created: 0, lastSkipped: [] };
+let channelKeepAliveTimer = null;
+function runChannelKeepAlive({ now = Date.now(), reason = 'timer', dryRun = false } = {}) {
+  const date = businessToday();
+  const fresh = channelKeepAlive.freshMs(process.env);
+  const interval = channelKeepAlive.intervalMs(process.env);
+  const decisions = [];
+  const targets = [];
+  for (const c of channels.LIST) {
+    const entry = (state.channelLive || {})[c.id] || null;
+    const view = channelLive.channelView(state, c.id, { date, now });
+    const sess = liveSession(state, c.id, now);
+    const st = queue.channelStatus(state, c.id, { today: date });
+    const decided = channelKeepAlive.decide({
+      channel: c.id, now, entry, session: sess, status: view.status,
+      pendingJobs: st.pendingJobs,
+      errorCode: (sess && sess.code) || channelKeepAlive.errorCodeOf(entry),
+      error: view.error || (entry && entry.error) || null,
+      intervalMs: interval, freshMs: fresh,
+    });
+    decisions.push(decided);
+    if (decided.run) targets.push(c.id);
+  }
+  let created = [];
+  let skipped = [];
+  if (!dryRun && targets.length) {
+    // queue.createJobs 는 채널 id 가 아니라 어댑터(lib/channels/<id>.js, plan() 보유)를 받는다.
+    const queued = queue.createJobs(state, {
+      channels: channels.resolve(targets), action: 'sync', date, approved: true,
+      requestedBy: 'keepalive', note: '자동 세션 유지(가벼운 현황 읽기)',
+    });
+    created = queued.created || [];
+    skipped = queued.skipped || [];
+    if (created.length) persist();
+  }
+  channelKeepAliveInfo.lastRunAt = new Date(now).toISOString();
+  channelKeepAliveInfo.lastRun = reason;
+  channelKeepAliveInfo.created = created.length;
+  channelKeepAliveInfo.lastSkipped = decisions.filter((x) => !x.run).map((x) => ({ channel: x.channel, reason: x.reason, code: x.code || null }));
+  return { date, reason, targets, created, skipped, decisions, dryRun };
+}
+// 자동 타이머 — 운영(기본 state.json)에서는 켜지고, 테스트처럼 임시 STATE_FILE 이면 꺼진다.
+// STAYOPS_KEEPALIVE=1 강제 / =0 정지, 주기는 STAYOPS_KEEPALIVE_MS(기본 90분).
+function startChannelKeepAlive() {
+  channelKeepAliveInfo.enabled = channelKeepAlive.keepAliveEnabled(process.env);
+  channelKeepAliveInfo.intervalMs = channelKeepAlive.intervalMs(process.env);
+  if (!channelKeepAliveInfo.enabled) {
+    console.log('[keepalive] 자동 세션 유지 꺼짐(테스트/설정)');
+    return null;
+  }
+  channelKeepAliveTimer = setInterval(() => {
+    try {
+      const r = runChannelKeepAlive({ reason: 'timer' });
+      if (r.created.length) console.log(`[keepalive] 세션 유지 sync ${r.created.length}건: ${r.created.map((j) => j.channel).join(',')}`);
+    } catch (err) {
+      console.warn('[keepalive] 실패:', (err && err.message) || err);
+    }
+  }, channelKeepAliveInfo.intervalMs);
+  if (channelKeepAliveTimer.unref) channelKeepAliveTimer.unref();
+  return channelKeepAliveTimer;
+}
 function occupiedOn(roomId, dateStr) {
   return bookings.some(b => b.roomId === roomId && b.status === 'confirmed' &&
     (b.kind === 'dayuse' ? b.checkIn === dateStr : (b.checkIn <= dateStr && dateStr < b.checkOut)));
@@ -1508,14 +1588,28 @@ const server = http.createServer(async (req, res) => {
         const site = channelSites.byId(c.id);
         const st = queue.channelStatus(state, c.id, { today: date });
         const sess = liveSession(state, c.id, now);
+        // 카드에 그릴 상태 문구 — 코드가 있으면 그 코드로, 없으면 상태·화면 글자로 원인을 가른다.
+        const cardState = channelStatusText.stateOf({
+          status: view.status,
+          code: sess.code || (view.session && view.session.code) || null,
+          error: view.error,
+          hasSession: sess.hasSession,
+        });
         return {
           id: c.id, name: c.name, kind: c.kind, partnerUrl: c.partnerUrl,
           capabilities: site ? site.capabilities : null,
           hasSession: sess.hasSession,
           sessionAt: sess.at,
           sessionSource: sess.source,
+          sessionCode: sess.code || null,
           lastSyncAt: st.lastSyncAt,
           pendingJobs: st.pendingJobs,
+          // 2026-12-12 태경 님 #5 — 원인 구분 문구·다음 행동·버튼 이름.
+          stateCode: cardState.code,
+          stateLabel: cardState.label,
+          stateAction: cardState.action,
+          stateTone: cardState.tone,
+          retryLabel: cardState.retryLabel,
           ...view,
         };
       });
@@ -1552,6 +1646,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
     // 현황 새로고침 — 채널별 sync 작업을 큐에 넣는다(실행기가 실제로 읽는다).
+    //   body.channels 에 채널 1개만 넣으면 그 카드만 다시 로그인·조회한다(2026-12-12 #6).
     if (p === '/api/channels/live-status/refresh' && req.method === 'POST') {
       const body = await readJson(req);
       const date = body.date || businessToday();
@@ -1567,6 +1662,19 @@ const server = http.createServer(async (req, res) => {
         note: result.created.length
           ? `${result.created.length}곳 현황 조회를 큐에 넣었습니다. 실행기가 파트너센터를 읽으면 화면 값이 채워집니다.`
           : '이미 대기 중인 조회 작업이 있어 새로 만들지 않았습니다.',
+      });
+    }
+    // 자동 세션 유지(keep-alive)를 지금 한 번 돌린다 — 정상 세션 채널만 대상, 차단 채널은 제외.
+    // 브리지 토큰이 있어야 부르므로 화면(공개)에는 열려 있지 않다.
+    if (p === '/api/channels/keepalive' && req.method === 'POST') {
+      if (!bridgeAuthed()) return needBridge();
+      const body = await readJson(req);
+      const dryRun = body.dryRun === true;
+      const r = runChannelKeepAlive({ reason: body.reason || 'manual', dryRun });
+      return send(res, 200, {
+        ok: true, enabled: channelKeepAliveInfo.enabled, intervalMs: channelKeepAliveInfo.intervalMs,
+        date: r.date, targets: r.targets, jobs: r.created, skipped: r.skipped, decisions: r.decisions, dryRun,
+        note: '정상 세션이 확인된 채널만 가벼운 현황 읽기를 넣습니다. 인증·보안 차단 채널은 제외합니다.',
       });
     }
     // 채널별 로그인 세션 상태(화면 안내용).
@@ -1588,6 +1696,8 @@ const server = http.createServer(async (req, res) => {
             seenAt: b.seenAt || null,
             lastSyncAt: b.lastSyncAt || null,
             lastError: b.lastError || live.error || null,
+            // 카드와 같은 원인 구분 문구(2026-12-12 #5).
+            stateLabel: channelStatusText.stateOf({ code: (live.session && live.session.code) || null, error: b.lastError || live.error || null, hasSession: sess.hasSession }).label,
             configured: readiness.ready,
             configuredSource: readiness.source,
             session: live.session || null,
@@ -1845,7 +1955,7 @@ const server = http.createServer(async (req, res) => {
         if (ev && ev.live) {
           const ingested = channelLive.ingestEvidence(state, r.job.channel, ev);
           if (ingested) channelControlLog.push({ at: new Date().toISOString(), channel: r.job.channel, action: 'live-sync', executor: 'executor', dryRun: false, applied: false, note: `현황 ${Object.keys((ev.live && ev.live.days) || {}).length}일 읽음` });
-        } else if (!body.ok && ev && ['session_expired', 'captcha_required', 'otp_required', 'account_locked', 'bad_credentials', 'login_timeout'].includes(ev.code)) {
+        } else if (!body.ok && ev && ['session_expired', 'captcha_required', 'otp_required', 'account_locked', 'bad_credentials', 'login_timeout', 'bot_challenge', 'login_failed'].includes(ev.code)) {
           channelLive.setError(state, r.job.channel, ev.error || '로그인 세션이 만료되었습니다.', { session: { ok: false, at: new Date().toISOString(), code: ev.code } });
         }
         persist();
@@ -3111,6 +3221,7 @@ server.on('close', sseCloseAll);
 if (require.main === module) {
   server.listen(PORT, () => console.log(`StayOps running at http://localhost:${PORT} (state: ${STATE_FILE}${seeded ? ', seeded sample data' : ''})`));
   startCompetitorAutoCollect();
+  startChannelKeepAlive();
   // 1분 지연 캘린더 큐 — due가 된 쓰기를 실제로 내보낸다(서버가 살아 있는 동안 계속).
   const calFlushTimer = setInterval(() => {
     flushDueCalendarWrites().catch(err => console.warn('[stayops] calendar flush failed:', err && err.message));
@@ -3120,4 +3231,4 @@ if (require.main === module) {
   flushDueCalendarWrites().catch(() => {});
 }
 
-module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, broadcastStateChanged, sseClients, sseCloseAll };
+module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, broadcastStateChanged, sseClients, sseCloseAll, runChannelKeepAlive, startChannelKeepAlive, channelKeepAliveInfo };

@@ -1,12 +1,17 @@
 [Unit]
 # StayOps — 채널 실행기(브리지) 상시 가동.
-#   큐의 작업(마감/열기·금액·객실 수·현황 조회)을 가져와 haemil 서버의 headless Chrome 으로
+#   큐의 작업(마감/열기·금액·객실 수·현황 조회)을 가져와 haemil 서버의 Chrome 으로
 #   실제 파트너센터를 다루고 결과를 서버에 기록한다.
 # 설치:
+#   sudo apt-get install -y xvfb      # 헤드풀(화면 있는) 크롬용 가상 X 서버
 #   sudo cp deploy/stayops-bridge.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now stayops-bridge
 # 토큰: /etc/stayops.env 의 STAYOPS_BRIDGE_TOKEN (stayops.service 와 같은 파일·같은 값).
-Description=StayOps channel executor (headless Chrome bridge)
+#
+# 2026-12-12 실서버 반영: 놀·네이버는 헤드리스·데이터센터 IP 에서 Cloudflare 봇 검사가 뜬다.
+#   실서버에서 쓰던 헤드풀 설정(STAYOPS_HEADLESS=0 + xvfb-run)을 유닛에 그대로 옮겼다.
+#   (헤드리스가 필요하면 STAYOPS_HEADLESS=1 로 바꾸고 ExecStart 의 xvfb-run 을 빼면 된다.)
+Description=StayOps channel executor (headful Chrome via xvfb-run)
 After=network-online.target stayops.service
 Wants=network-online.target stayops.service
 
@@ -19,9 +24,11 @@ EnvironmentFile=-/etc/stayops.env
 Environment=STAYOPS_URL=http://127.0.0.1:3000
 Environment=STAYOPS_BRIDGE_ALLOW_LIVE=1
 Environment=STAYOPS_DATA_DIR=/home/ubuntu/stayops/data
+# 헤드풀(화면 있는 크롬) — Cloudflare 'Performing security verification' 완화.
+Environment=STAYOPS_HEADLESS=0
 # 1GB VM 보호 — 브라우저가 폭주해도 서버 전체가 죽지 않게 상한을 둔다.
 MemoryMax=700M
-ExecStart=/usr/bin/node /home/ubuntu/stayops/bridge/worker.js --allow-live --driver bridge/driver-local.js --interval 20 --bridge-id haemil-executor --limit 2
+ExecStart=/usr/bin/xvfb-run -a /usr/bin/node /home/ubuntu/stayops/bridge/worker.js --allow-live --driver bridge/driver-local.js --interval 20 --bridge-id haemil-executor --limit 2
 Restart=always
 RestartSec=15
 StandardOutput=append:/home/ubuntu/stayops/bridge.log

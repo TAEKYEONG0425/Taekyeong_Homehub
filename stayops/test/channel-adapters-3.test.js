@@ -143,7 +143,8 @@ test('꿀스테이 달력: 디럭스 행의 판매/잔여/금액을 읽는다', 
   const page = scriptedPage([
     LOGGED_IN,
     [/padStart\(2/, '2026-12'],
-    [/leafLines/, {
+    // 2026-12-12: 달력 긁기 스크립트가 leafLines → innerText 기반(날짜 숫자+객실명+판매/잔여)으로 바뀌었다.
+    [/디럭스/, {
       url: 'https://pms.coolstay.co.kr/motel-biz-pc/calendar',
       title: '판매캘린더',
       cells: [

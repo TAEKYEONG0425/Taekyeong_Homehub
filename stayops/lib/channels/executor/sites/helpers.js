@@ -23,11 +23,14 @@ function scopeExpr(scope) {
 
 // labels 중 하나를 글이 포함된 버튼/링크에서 찾아 누른다.
 // scope 를 주면 그 안에서 먼저 찾고, 없으면 문서 전체에서 찾는다.
+// avoid: 이 글자가 들어간 버튼은 건너뛴다 — 예) '숙박 판매'를 찾을 때 '숙박 판매설정'을 누르지 않게.
 // 반환: { clicked:true, label } 또는 { clicked:false, labels:[보이는 버튼 글자…] }
-async function clickByText(page, labels, { exact = false, scope = null, last = false } = {}) {
+async function clickByText(page, labels, { exact = false, scope = null, last = false, avoid = null } = {}) {
   const list = (Array.isArray(labels) ? labels : [labels]).map((x) => String(x)).filter(Boolean);
+  const avoidList = (avoid == null ? [] : (Array.isArray(avoid) ? avoid : [avoid])).map((x) => String(x)).filter(Boolean);
   const script = `(() => {
     const labels = ${JSON.stringify(list)};
+    const avoids = ${JSON.stringify(avoidList)};
     const exact = ${exact ? 'true' : 'false'};
     const last = ${last ? 'true' : 'false'};
     const scopes = ${scopeExpr(scope)};
@@ -38,6 +41,7 @@ async function clickByText(page, labels, { exact = false, scope = null, last = f
       for (const label of labels) {
         const hits = nodes.filter((el) => {
           const t = norm(el.innerText || el.value || '');
+          if (avoids.some((a) => t.includes(a))) return false;
           return exact ? t === label : t.includes(label);
         });
         if (hits.length) return { el: last ? hits[hits.length - 1] : hits[0], label };
@@ -312,8 +316,10 @@ function evidenceLine(ev, { maxButtons = 6, maxText = 90 } = {}) {
   return parts.join(' · ');
 }
 
-// 날짜 칸 고르기(한 달 안에서). 1) data-date 속성 → 2) 달력 칸 첫 글자.
-// 반환: { ok, hits:[일…], via:'data-date'|'grid'|'none', labels? }
+// 날짜 칸 고르기(한 달 안에서). ① data-date 속성 → ② 표·그리드 칸의 첫 글자(날짜 숫자)
+// ③ 글자로만 된 div 그리드(꿀스테이 판매캘린더처럼 div 로 그린 달력) — 이때는 requireText 로 좁힌다.
+//   요일 헤더 7칸('일 월 화 수 목 금 토')은 날짜로 보지 않는다(2026-12-12 꿀스테이 cells=7 오탐).
+// 반환: { ok, hits:[일…], via:'data-date'|'grid'|'grid-div'|'none', labels? }
 async function selectDays(page, days, month, { requireText = null } = {}) {
   const list = (Array.isArray(days) ? days : []).map((d) => String(d)).filter(Boolean);
   const must = requireText ? String(requireText) : '';
@@ -324,10 +330,21 @@ async function selectDays(page, days, month, { requireText = null } = {}) {
     let mustRe = null;
     try { mustRe = must ? new RegExp(must) : null; } catch (_) { mustRe = null; }
     const hits = [];
-    const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
+    const norm = (s) => String(s == null ? '' : s).replace(/[ \\t\\n\\u00a0]+/g, ' ').trim();
     const firstLine = (el) => {
-      const lines = String(el.innerText || '').split(/\\r?\\n/).map(norm).filter(Boolean);
+      const lines = String(el.innerText || '').split(/[\\r\\n]+/).map(norm).filter(Boolean);
       return lines[0] || '';
+    };
+    const WEEKDAY = /^(일|월|화|수|목|금|토)(요일)?$|^(sun|mon|tue|wed|thu|fri|sat)$/i;
+    const DATE_LINE = /^([0-9]{1,2})(?:[.]([0-9]{1,2}))?(?:일)?$/;
+    const dayOfEl = (el) => {
+      const lines = String(el.innerText || '').split(/[\\r\\n]+/).map(norm).filter(Boolean);
+      for (const t of lines.slice(0, 3)) {
+        if (WEEKDAY.test(t)) return null;
+        const m = DATE_LINE.exec(t);
+        if (m) return Number(m[2] || m[1]);
+      }
+      return null;
     };
     // 1) data-date="2026-12-12" 같은 정확한 속성
     for (const d of days) {
@@ -337,23 +354,77 @@ async function selectDays(page, days, month, { requireText = null } = {}) {
       if (els.length) { els.forEach((el) => __s.clickEl(el)); hits.push(Number(full.slice(8, 10))); }
     }
     if (hits.length) return { hits, via: 'data-date' };
-    // 2) 달력 칸(표·그리드)의 첫 글자가 날짜 숫자인 칸
     const want = days.map((d) => Number(String(d).slice(8, 10)));
-    for (const el of document.querySelectorAll('table td, [role="gridcell"]')) {
-      if (!__s.isVisible(el)) continue;
-      if (mustRe && !mustRe.test(el.innerText || '')) continue;
-      const m = /^(\\d{1,2})$/.exec(firstLine(el));
-      if (!m) continue;
-      const day = Number(m[1]);
-      if (!want.includes(day)) continue;
-      __s.clickEl(el);
-      hits.push(day);
+    const pick = (nodes) => {
+      for (const el of nodes) {
+        if (!__s.isVisible(el)) continue;
+        const day = dayOfEl(el);
+        if (!day || !want.includes(day)) continue;
+        if (mustRe && !mustRe.test(el.innerText || '')) continue;
+        __s.clickEl(el);
+        hits.push(day);
+      }
+    };
+    // 2) 표·그리드 칸
+    pick([...document.querySelectorAll('table td, [role="gridcell"], td')]);
+    if (hits.length) return { hits, via: 'grid' };
+    // 3) div 로 그린 달력 — requireText 가 있을 때만(아무 div나 누르지 않게)
+    if (mustRe) {
+      const all = [...document.querySelectorAll('div, li')].filter((el) => {
+        const t = el.innerText || '';
+        return t.length < 1600 && mustRe.test(t);
+      });
+      const inner = all.filter((el) => !all.some((o) => o !== el && el.contains(o)));
+      pick(inner);
+      if (hits.length) return { hits, via: 'grid-div' };
     }
-    return { hits, via: hits.length ? 'grid' : 'none' };
+    return { hits, via: 'none' };
   })()`;
   const r = await page.eval(script);
   const hits = r && Array.isArray(r.hits) ? r.hits : [];
   return { ok: hits.length > 0, hits, via: (r && r.via) || 'none' };
+}
+
+// 날짜 칸 안의 버튼('변경' 등)을 누른다 — 꿀스테이는 칸마다 [변경] 버튼이 있어
+// 페이지 전체에서 첫 번째 '변경'을 누르면 엉뚱한 날짜를 고친다.
+// 반환: { clicked:true, day, label } 또는 { clicked:false, days:[찾은 일…] }
+async function clickInDay(page, { dates = [], month, labels = ['변경'] } = {}) {
+  const list = (Array.isArray(dates) ? dates : [dates]).map((d) => String(d)).filter(Boolean);
+  const script = `(() => {
+    const dates = ${JSON.stringify(list)};
+    const month = ${JSON.stringify(String(month || ''))};
+    const labels = ${JSON.stringify((Array.isArray(labels) ? labels : [labels]).map(String))};
+    const norm = (s) => String(s == null ? '' : s).replace(/[ \\t\\n\\u00a0]+/g, ' ').trim();
+    const WEEKDAY = /^(일|월|화|수|목|금|토)(요일)?$|^(sun|mon|tue|wed|thu|fri|sat)$/i;
+    const DATE_LINE = /^([0-9]{1,2})(?:[.]([0-9]{1,2}))?(?:일)?$/;
+    const linesOf = (el) => String(el.innerText || '').split(/[\\r\\n]+/).map(norm).filter(Boolean);
+    const dayOfEl = (el) => {
+      const lines = linesOf(el);
+      for (const t of lines.slice(0, 3)) {
+        if (WEEKDAY.test(t)) return null;
+        const m = DATE_LINE.exec(t);
+        if (m) return Number(m[2] || m[1]);
+      }
+      return null;
+    };
+    const want = dates.map((d) => Number(String(d).slice(8, 10)));
+    const cells = [...document.querySelectorAll('table td, [role="gridcell"], td, div, li')]
+      .filter((el) => __s.isVisible(el) && (el.innerText || '').length < 1600);
+    const inner = cells.filter((el) => !cells.some((o) => o !== el && el.contains(o)));
+    const found = [];
+    for (const el of inner) {
+      const day = dayOfEl(el);
+      if (!day || !want.includes(day)) continue;
+      found.push(day);
+      const btn = [...el.querySelectorAll('button,[role="button"],a,label,span')]
+        .filter(__s.isVisible)
+        .find((b) => labels.some((l) => norm(b.innerText || b.value || '') === l));
+      if (btn) { __s.clickEl(btn); return { clicked: true, day, label: norm(btn.innerText || btn.value || '') }; }
+    }
+    return { clicked: false, days: found };
+  })()`;
+  const r = await page.eval(script);
+  return r && typeof r === 'object' ? r : { clicked: false, days: [] };
 }
 
 // 화면 아래 확인창(확인/적용/저장)을 누른다. 없으면 false.
@@ -371,4 +442,4 @@ async function confirmDialog(page, labels = ['확인', '적용', '저장', '예'
   return Boolean(clicked);
 }
 
-module.exports = { clickByText, chooseToggle, fillNear, fillRow, fillLogin, loginErrorText, evidence, evidenceLine, selectDays, confirmDialog, PANEL_SCOPE };
+module.exports = { clickByText, chooseToggle, fillNear, fillRow, fillLogin, loginErrorText, evidence, evidenceLine, selectDays, clickInDay, confirmDialog, PANEL_SCOPE };
