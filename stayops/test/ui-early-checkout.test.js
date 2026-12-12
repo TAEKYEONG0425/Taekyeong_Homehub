@@ -87,7 +87,8 @@ test('퇴실 카드는 흐리게(opacity .45~.5) + 작은 퇴실 배지, 끌기 
   const cell = app.slice(app.indexOf('function occupiedCellHtml'), app.indexOf('function renderBoard() {'));
   assert.match(cell, /out \? 'checked-out' : ''/);
   assert.match(cell, /class="rc-tag out"/);
-  assert.match(cell, /draggable="\$\{out \? 'false' : 'true'\}"/);
+  // 퇴실 카드 + 퇴실일 연장 줄(2026-12-13)은 끌기 금지 — 나머지 칸은 자기 id로 끌린다
+  assert.match(cell, /draggable="\$\{\(out \|\| carry\) \? 'false' : 'true'\}"/);
   // 길게 눌러도 드래그가 시작되지 않는다(터치)
   assert.match(app, /el\.classList\.contains\('checked-out'\)\) return null;/);
 });

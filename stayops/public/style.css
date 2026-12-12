@@ -654,6 +654,31 @@ body.dragging-active{user-select:none}
 #roomBoard .room-card.extended .rc-no{color:#3B2E0A}
 #roomBoard .room-card.extended .rc-name{color:#3B2E0A;font-weight:900}
 #roomBoard .room-card.extended .rc-type{background:rgba(255,255,255,.75);color:#4A3600;border-color:rgba(120,90,10,.25)}
+/* ---- 체크아웃 연장 줄 (태경님 2026-12-13) ----
+   퇴실일(11시) 연장 손님을 연장 끝 시각(최대 16:00)까지 그 방 맨 위에 노란 줄로 남긴다.
+   화면 표시 전용 — 끌어서 옮길 수 없고 [퇴실] 버튼만 바로 누를 수 있다.
+   같은 방에 오늘 예약이 있으면 이 줄(위) 아래로 오늘 예약 카드가 선다(2줄). */
+#roomBoard .room-card.carry-over{
+  background:linear-gradient(180deg,#F8DF86,#F4D56D 70%,#EFCB55);
+  box-shadow:0 2px 10px -6px rgba(180,140,20,.8);
+  cursor:default;
+}
+#roomBoard .room-card.carry-over .rc-no,
+#roomBoard .room-card.carry-over .rc-name{color:#3B2E0A;font-weight:900}
+#roomBoard .room-card.carry-over .rc-ch{margin-left:4px}
+/* '연장' 표식 — 오늘 예약 카드(아래줄)와 헷갈리지 않게 */
+.rc-carry-tag{
+  flex:none;font-size:8px;font-weight:900;letter-spacing:-.02em;line-height:1.5;white-space:nowrap;
+  color:#7A5B12;background:rgba(255,255,255,.72);border-radius:5px;padding:0 3px;
+}
+/* 퇴실일 연장 줄의 [퇴실] — 누르는 즉시 퇴실(연장 줄이 사라진다) */
+.rc-out-btn{
+  flex:none;margin-left:auto;font-size:8.5px;font-weight:900;line-height:1.5;white-space:nowrap;
+  padding:0 5px;border-radius:5px;border:1px solid #8A8F98;background:#E7E9ED;color:#2C3239;
+  cursor:pointer;touch-action:manipulation;
+}
+.rc-out-btn:hover{background:#D8DBE1}
+.rc-out-btn:active{background:#C3C8D0}
 /* 연장 칩을 투숙 카드 위로 끌고 왔을 때 */
 #roomBoard .room-card.drop-ext{border-color:#C99A18;box-shadow:0 0 0 3px rgba(233,190,66,.45);background:#FFF7DA}
 #roomBoard .room-card.drop-ext::after{content:'연장';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#8A6410}
