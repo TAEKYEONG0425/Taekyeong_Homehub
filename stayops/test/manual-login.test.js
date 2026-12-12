@@ -15,6 +15,7 @@ const executor = require('../lib/channels/executor');
 const worker = require('../bridge/worker.js');
 
 const ROOT = path.join(__dirname, '..');
+const VNC_EXPECT = '/vnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=vnc/websockify';
 
 // ---- 1) 매니저 단위 테스트 (가짜 크롬) -------------------------------------
 function makeManager(extra = {}) {
@@ -35,7 +36,7 @@ test('직접 로그인: 채널 5곳의 로그인 주소가 스펙과 같다', ()
   assert.equal(ml.LOGIN_URLS.agoda, 'https://portal.agoda.com/');
   assert.equal(ml.LOGIN_URLS.yeogi, 'https://ad.goodchoice.kr/');
   assert.equal(ml.LOGIN_URLS.kkulstay, 'https://pms.coolstay.co.kr/');
-  assert.equal(ml.VNC_URL, '/vnc/vnc.html?autoconnect=1&resize=scale');
+  assert.equal(ml.VNC_URL, VNC_EXPECT, 'noVNC 는 websockify 경로(path=vnc/websockify)를 지정해야 붙는다');
 });
 
 test('직접 로그인: 알 수 없는 채널은 bad_channel 로 거부한다', async () => {
@@ -53,7 +54,7 @@ test('직접 로그인: 브리지와 같은 프로필(userDataDir)·DISPLAY(:99)
   assert.equal(r.active, true);
   assert.equal(r.channelId, 'nol');
   assert.equal(r.url, 'https://partner.yanolja.com/');
-  assert.equal(r.vncUrl, '/vnc/vnc.html?autoconnect=1&resize=scale');
+  assert.equal(r.vncUrl, VNC_EXPECT);
   assert.equal(r.display, ':99');
   assert.equal(r.xauthority, '/tmp/xvfb-run.test/Xauthority');
   assert.ok(r.pid);
@@ -66,6 +67,9 @@ test('직접 로그인: 브리지와 같은 프로필(userDataDir)·DISPLAY(:99)
   assert.ok(call.args.includes(`--user-data-dir=${executor.profileDir(dir, 'nol')}`), call.args.join(' '));
   assert.ok(!call.args.some((a) => a.startsWith('--headless')), '직접 로그인 창은 헤드리스가 아니다');
   assert.ok(call.args.includes('https://partner.yanolja.com/'));
+  // --no-sandbox 경고 띠(unsupported command-line flag)를 띄우지 않는다.
+  assert.ok(call.args.includes('--test-type'), `--test-type 이 크롬 인자에 있어야 한다: ${call.args.join(' ')}`);
+  assert.ok(call.args.includes('--no-sandbox'));
   assert.equal(fs.existsSync(executor.profileDir(dir, 'nol')), true, '프로필 폴더를 만들어 둔다');
 });
 
@@ -238,7 +242,7 @@ test('API: 직접 로그인 상태 — 처음에는 꺼져 있고 채널 5곳을
   assert.equal(status, 200);
   assert.equal(body.active, false);
   assert.equal(body.bridgePaused, false);
-  assert.equal(body.vncUrl, '/vnc/vnc.html?autoconnect=1&resize=scale');
+  assert.equal(body.vncUrl, VNC_EXPECT);
   assert.deepEqual(body.channels.map((c) => c.id).sort(), ['agoda', 'kkulstay', 'naver', 'nol', 'yeogi']);
 });
 
@@ -257,7 +261,7 @@ test('API: 시작하면 브리지가 멈추고(claim 409), worker 는 작업을 
   assert.equal(started.body.active, true);
   assert.equal(started.body.channelId, 'nol');
   assert.equal(started.body.bridgePaused, true);
-  assert.equal(started.body.vncUrl, '/vnc/vnc.html?autoconnect=1&resize=scale');
+  assert.equal(started.body.vncUrl, VNC_EXPECT);
   assert.ok(started.body.pid);
 
   const chStatus = await api('/api/channels/status');
@@ -322,7 +326,9 @@ test('화면: noVNC 를 iframe 모달로 띄우고 새 창 링크를 함께 둔�
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8');
   assert.match(app, /manualLoginFrame/);
-  assert.match(app, /vnc\.html\?autoconnect=1&resize=scale/);
+  assert.match(app, /vnc\.html\?autoconnect=1&resize=scale&reconnect=1&path=vnc\/websockify/);
+  // 서버가 준 vncUrl 의 쿼리(path=vnc/websockify)를 잘라 버리면 안 된다.
+  assert.ok(!app.includes("vncUrl.split('?')"), 'vncUrl 쿼리를 잘라 버리면 noVNC 가 붙지 않는다');
   assert.match(app, /manualLoginOpenTab/);
   assert.match(html, /id="manualLoginModal"/);
   assert.match(html, /id="manualLoginFrame"/);
@@ -330,8 +336,9 @@ test('화면: noVNC 를 iframe 모달로 띄우고 새 창 링크를 함께 둔�
   assert.match(css, /\.manual-login-box/);
   assert.match(css, /#manualLoginFrame\{[^}]*width:100%/);
   // 캐시 버스트 — 예전 index.html 이 iframe 없는 화면을 계속 보여 주지 않게.
-  assert.match(html, /app\.js\?v=20261212u/);
-  assert.match(html, /style\.css\?v=20261212u/);
+  assert.match(html, /app\.js\?v=20261212v/);
+  assert.match(html, /style\.css\?v=20261212v/);
+  assert.ok(!/\?v=20261212u/.test(html), '예전 캐시 버전이 남아 있으면 안 된다');
 });
 
 test('브리지 유닛 파일: 직접 로그인 화면용 Xvfb(:99) 를 문서화한다', () => {
