@@ -14,6 +14,8 @@ const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
 const { parseCalendarTitle, buildCalendarTitle, titleForRoom, isOurRoomNumber, removeRoomNumber, channelFromText } = require('./lib/calendar');
 const boardMeta = require('./public/board-meta');
 const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boardMeta;
+// 메모 날짜·고정(📌) 규칙 — 화면(app.js)과 서버가 같은 파일을 본다.
+const memoView = require('./public/memo-view');
 const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
@@ -120,6 +122,21 @@ let nextUndo = Number(state.nextUndo) || 1;
 // 예약 목록 위 공용 메모 (가족이 함께 보는 인수인계 메모)
 let memos = Array.isArray(state.memos) ? state.memos : [];
 let nextMemo = Number(state.nextMemo) || 1;
+// 예전 메모(날짜 없이 저장된 것)를 작성 시각의 영업일(KST)로 보정한다.
+// 서버를 다시 켜도, 화면을 새로 그려도 예전 메모가 어느 날짜에도 안 뜨는 일이 없어야 한다.
+// 보정이 실제로 있었을 때만 한 번 저장한다(그냥 GET만 해서는 rev가 오르지 않는다).
+function normalizeMemos() {
+  let changed = false;
+  for (const m of memos) {
+    if (!m || typeof m !== 'object') continue;
+    if (!memoView.validDate(m.date)) {
+      const d = memoView.memoDate(m);
+      if (d) { m.date = d; changed = true; }
+    }
+    if (m.pinned !== true && m.pinned !== false) { m.pinned = m.pinned === 1 || m.pinned === 'true'; changed = true; }
+  }
+  return changed;
+}
 // 작업 큐·브리지 상태는 state에 직접 둔다(큐가 배열을 교체할 수 있어 참조를 따로 잡지 않는다).
 if (!Array.isArray(state.channelJobs)) state.channelJobs = [];
 if (!state.channelCalendar || typeof state.channelCalendar !== 'object' || Array.isArray(state.channelCalendar)) state.channelCalendar = {};
@@ -3000,28 +3017,61 @@ const server = http.createServer(async (req, res) => {
     }
     // --- 공용 메모 (예약 목록 위 메모 카드) ---
     // 가족 모두 같은 state.json을 보므로 폰이 달라도 메모가 같이 보인다.
+    // 태경님 요청(2026-12-12): 메모는 **적은 날짜(영업일)에만** 보이고,
+    // 압정(📌)으로 고정한 메모만 날짜가 바뀌어도 목록 맨 위에 계속 보인다.
+    //  · GET /api/memos?date=YYYY-MM-DD → 그 날짜 메모 + 고정 메모(고정 먼저, 최신순)
+    //  · GET /api/memos (날짜 없이) → 전체(고정 먼저, 최신순) — 예전 화면·도구 호환
     if (p === '/api/memos' && req.method === 'GET') {
-      const sorted = [...memos].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-      return send(res, 200, { memos: sorted, count: sorted.length });
+      const want = url.searchParams.get('date');
+      let date = null;
+      if (want != null && String(want).trim() !== '') {
+        date = memoView.validDate(want);
+        if (!date) return send(res, 400, { error: `날짜 형식이 잘못되었습니다: ${want} (YYYY-MM-DD)` });
+      }
+      const sorted = date ? memoView.visibleMemos(memos, date) : memoView.sortMemos(memos);
+      return send(res, 200, { memos: sorted, count: sorted.length, date, pinnedCount: sorted.filter(memoView.isPinned).length });
     }
     if (p === '/api/memos' && req.method === 'POST') {
       const body = await readJson(req);
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!text) return send(res, 400, { error: '메모 내용을 입력해 주세요.' });
       if (text.length > 1000) return send(res, 400, { error: '메모는 1000자까지 적을 수 있습니다.' });
+      // 화면이 지금 보고 있는 영업일(baseDate)을 함께 보낸다. 못 받으면 서버가 영업일로 채운다.
       let date = null;
       if (typeof body.date === 'string' && body.date) {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date) || Number.isNaN(new Date(body.date + 'T00:00:00Z').getTime())) {
-          return send(res, 400, { error: `날짜 형식이 잘못되었습니다: ${body.date} (YYYY-MM-DD)` });
-        }
-        date = body.date;
+        date = memoView.validDate(body.date);
+        if (!date) return send(res, 400, { error: `날짜 형식이 잘못되었습니다: ${body.date} (YYYY-MM-DD)` });
       }
-      const memo = { id: 'M' + String(nextMemo++).padStart(4, '0'), text, at: new Date().toISOString(), date };
+      if (!date) date = businessToday();
+      const memo = { id: 'M' + String(nextMemo++).padStart(4, '0'), text, at: new Date().toISOString(), date, pinned: body.pinned === true };
       memos.push(memo);
-      // 너무 오래 쌓이지 않게 최근 300건만 남긴다(오래된 것부터 정리).
-      if (memos.length > 300) memos = memos.slice(memos.length - 300);
+      // 너무 오래 쌓이지 않게 최근 300건만 남긴다(오래된 것부터 정리, 고정 메모는 남긴다).
+      memos = memoView.trimMemos(memos, 300);
       persist();
       return send(res, 201, memo);
+    }
+    if (p.startsWith('/api/memos/') && req.method === 'PATCH') {
+      // 압정(📌) 고정/해제 — 고정이면 날짜가 바뀌어도 맨 위에 남고,
+      // 해제하면 그 메모의 date 날짜에만 보인다. persist()가 SSE로 다른 폰에 알린다.
+      const id = decodeURIComponent(p.split('/')[3] || '');
+      const memo = memos.find(m => m.id === id);
+      if (!memo) return send(res, 404, { error: `메모가 없습니다: ${id}` });
+      const body = await readJson(req);
+      if (!('pinned' in body) && !('text' in body)) {
+        return send(res, 400, { error: '바꿀 값이 없습니다 (pinned 또는 text).' });
+      }
+      if ('pinned' in body) {
+        if (typeof body.pinned !== 'boolean') return send(res, 400, { error: 'pinned는 true/false입니다.' });
+        memo.pinned = body.pinned;
+      }
+      if ('text' in body) {
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text) return send(res, 400, { error: '메모 내용을 입력해 주세요.' });
+        if (text.length > 1000) return send(res, 400, { error: '메모는 1000자까지 적을 수 있습니다.' });
+        memo.text = text;
+      }
+      persist();
+      return send(res, 200, { ok: true, memo });
     }
     if (p.startsWith('/api/memos/') && req.method === 'DELETE') {
       const id = decodeURIComponent(p.split('/')[3] || '');
@@ -3219,6 +3269,8 @@ const server = http.createServer(async (req, res) => {
 server.on('close', sseCloseAll);
 
 if (require.main === module) {
+  // 예전 메모(날짜·고정 필드가 없던 것)를 보정하고 한 번만 저장한다.
+  if (normalizeMemos()) persist();
   server.listen(PORT, () => console.log(`StayOps running at http://localhost:${PORT} (state: ${STATE_FILE}${seeded ? ', seeded sample data' : ''})`));
   startCompetitorAutoCollect();
   startChannelKeepAlive();

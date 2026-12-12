@@ -30,6 +30,8 @@ const DailyView = (typeof window !== 'undefined' && window.StayOpsDailyView) || 
 const CalEventsView = (typeof window !== 'undefined' && window.StayOpsCalEventsView) || null;
 // 영업일(11:00 KST 기준) 계산은 business-day.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const BusinessDay = (typeof window !== 'undefined' && window.StayOpsBusinessDay) || null;
+// 메모 날짜·고정(📌) 규칙은 memo-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const MemoView = (typeof window !== 'undefined' && window.StayOpsMemoView) || null;
 // 호실 카드 위·아래 2단 구성·방 이동 판정은 room-card.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const RoomCard = (typeof window !== 'undefined' && window.StayOpsRoomCard) || null;
 // 가격 규칙 행·삭제 계산은 rules-view.js 한 곳에서만 (페이지 DOM 없이도 테스트할 수 있다)
@@ -534,8 +536,7 @@ async function loadAll() {
   await loadChannelBlocks();   // 채널 관리 7일 스트립의 '마감' 배지(15실 자동 마감 기록)
   await loadChannelLive();     // 채널 관리 카드(예약처 실시간 현황 + 저장 계획)
   try { memos = ((await api('/api/memos')).memos) || []; } catch (_) { memos = []; }
-  renderMemos();
-  // 채널 목록: '직접/전화'(manual)는 폐지 — 현장 결제는 현금·카드 둘로 나뉜다(태경님 2026-12-12).
+  renderMemos();  // 채널 목록: '직접/전화'(manual)는 폐지 — 현장 결제는 현금·카드 둘로 나뉜다(태경님 2026-12-12).
   // 'Google Calendar'(google)는 예약 채널이 아니라 일정 동기화 원본이라 범례·필터·예약 추가에서 뺀다
   // — 실제 예약 채널 + 현금/카드만 보인다.
   const visibleChannels = channels.filter(c => c.id !== 'google');
@@ -688,6 +689,8 @@ function setBaseDate(d) {
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis();
   // 일간 일정을 펼쳐 둔 채 다른 날짜를 누르면 그 날 일정으로 바로 바뀐다(#39203)
   renderDailyView(); // 접힌 상태여도 아래 바의 건수는 지금 날짜로 갱신
+  // 메모도 같은 날짜 — 그 날짜에 적은 메모만 보이고 고정(📌) 메모는 그대로 맨 위에 남는다.
+  renderMemos();
   // 메모 위 일반 일정 카드도 같은 날짜로 — 배지·머리는 즉시, 목록은 서버에서 그 날치를 다시 읽는다
   renderCalendarEvents();
   loadCalendarEvents(baseDate);
@@ -2514,13 +2517,15 @@ async function moveBooking(id, roomId) {
 function roomNo(id) { const r = rooms.find(x => x.id === id); return (r ? r.number : String(id).replace(/^R/, '')) + '호'; }
 // ---- 공용 메모 (예약 목록 위) ------------------------------------------------
 // state.json에 저장되므로 태경님·가족 폰 어디서 적어도 같이 보인다.
+// 태경님 요청(2026-12-12): 그 날짜(영업일)에 적은 메모만 보이고, 내일로 넘어가면 사라진다.
+//   단, 압정(📌)으로 고정한 메모는 날짜가 바뀌어도 맨 위에 계속 남는다.
+// 화면은 메모를 **전부** 받아 두고(MemoView가 정한 규칙으로) 지금 보는 날짜치만 그린다 —
+// 날짜를 누를 때마다 서버를 다시 부르지 않아도 바로 바뀌고, 고정 메모도 그대로 남는다.
+function memoViewDate() {
+  return baseDate || todayStr || (BusinessDay ? BusinessDay.businessToday() : todayLocal());
+}
 function memoWhen(iso) {
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return '';
-  const now = new Date();
-  const p = n => String(n).padStart(2, '0');
-  const y = d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '.';
-  return `${y}${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return MemoView ? MemoView.whenText(iso) : '';
 }
 function escapeHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2533,19 +2538,31 @@ function memoMsg(text, isErr) {
   el.classList.toggle('err', !!isErr);
 }
 function renderMemos() {
-  const wrap = $('#memoList'), cnt = $('#memoCount');
+  const wrap = $('#memoList'), cnt = $('#memoCount'), day = $('#memoDayLabel');
   if (!wrap) return;
-  const list = [...memos].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  const vd = memoViewDate();
+  const list = MemoView
+    ? MemoView.viewList(memos, vd)
+    : [...memos].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  if (day) day.textContent = MemoView ? MemoView.dayLabel(vd) : vd;
   if (cnt) cnt.textContent = list.length ? list.length + '건' : '0';
   if (!list.length) {
-    wrap.innerHTML = '<li class="memo-empty">아직 적어 둔 메모가 없습니다. 위에 적고 [메모 추가]를 누르면 가족 모두의 폰에 같이 보여요.</li>';
+    wrap.innerHTML = '<li class="memo-empty">' + (MemoView ? MemoView.dayLabel(vd) : vd)
+      + ' 메모가 없습니다. 위에 적고 [메모 추가]를 누르면 가족 모두의 폰에 같이 보여요. (📌로 고정한 메모는 날짜가 바뀌어도 계속 보입니다)</li>';
     return;
   }
-  wrap.innerHTML = list.map(m => `<li class="memo-item">
-      <div class="memo-top"><span class="memo-time">${memoWhen(m.at)}</span><button type="button" class="memo-del" data-memo-del="${m.id}" title="메모 삭제" aria-label="메모 삭제">✕</button></div>
+  wrap.innerHTML = list.map(m => {
+    const pinned = !!(MemoView ? MemoView.isPinned(m) : m.pinned === true);
+    const badge = pinned && MemoView ? MemoView.dateBadge(m) : '';
+    const pinTitle = pinned ? '고정 해제 — 이 메모의 날짜에만 보이게' : '맨 위에 고정 — 날짜가 바뀌어도 계속 보이게';
+    return `<li class="memo-item${pinned ? ' pinned' : ''}" data-memo-id="${m.id}">
+      <button type="button" class="memo-pin" data-memo-pin="${m.id}" aria-pressed="${pinned}" title="${pinTitle}" aria-label="${pinned ? '메모 고정 해제' : '메모 고정'}">📌</button>
+      <div class="memo-top">${badge ? `<span class="memo-date" title="이 날짜에 적은 메모">${badge}</span>` : ''}<span class="memo-time">${memoWhen(m.at)}</span><button type="button" class="memo-del" data-memo-del="${m.id}" title="메모 삭제" aria-label="메모 삭제">✕</button></div>
       <div class="memo-text">${escapeHtml(m.text)}</div>
-    </li>`).join('');
+    </li>`;
+  }).join('');
   wrap.querySelectorAll('[data-memo-del]').forEach(btn => { btn.onclick = () => deleteMemo(btn.dataset.memoDel); });
+  wrap.querySelectorAll('[data-memo-pin]').forEach(btn => { btn.onclick = () => toggleMemoPin(btn.dataset.memoPin); });
 }
 async function reloadMemos() {
   try { memos = ((await api('/api/memos')).memos) || []; } catch (_) { /* 목록 유지 */ }
@@ -2557,15 +2574,31 @@ async function addMemo() {
   const text = (input.value || '').trim();
   if (!text) { memoMsg('메모 내용을 적어 주세요.', true); input.focus(); return; }
   if (btn) btn.disabled = true;
+  const date = memoViewDate();
   try {
-    await api('/api/memos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    await api('/api/memos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, date }) });
     input.value = '';
     await reloadMemos();
-    memoMsg('메모를 저장했어요. 가족 폰에도 같이 보입니다.');
+    memoMsg(`${MemoView ? MemoView.dayLabel(date) : date} 메모로 저장했어요. 가족 폰에도 같이 보입니다.`);
   } catch (err) {
     memoMsg('메모 저장 실패: ' + err.message, true);
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+// 압정(📌) 고정/해제 — 서버(PATCH)에 저장되고 SSE로 다른 폰도 따라온다.
+async function toggleMemoPin(id) {
+  const m = memos.find(x => x.id === id);
+  if (!m) return;
+  const next = !(m.pinned === true);
+  try {
+    await api('/api/memos/' + encodeURIComponent(id), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned: next }),
+    });
+    await reloadMemos();
+    memoMsg(next ? '📌 맨 위에 고정했어요 — 날짜가 바뀌어도 계속 보입니다.' : '고정을 풀었어요 — 이제 적은 날짜에만 보입니다.');
+  } catch (err) {
+    memoMsg('고정 변경 실패: ' + err.message, true);
   }
 }
 async function deleteMemo(id) {
@@ -2866,8 +2899,8 @@ if ($('#compRefreshBtn')) $('#compRefreshBtn').onclick = async () => {
 
 $('#typeFilter') && ($('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); renderDailyView(); });
 $('#channelFilter') && ($('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); renderDailyView(); });
-$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); renderCalendarEvents(); loadCalendarEvents(baseDate); };
-$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); renderCalendarEvents(); loadCalendarEvents(baseDate); };
+$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); renderCalendarEvents(); renderMemos(); loadCalendarEvents(baseDate); };
+$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); renderCalendarEvents(); renderMemos(); loadCalendarEvents(baseDate); };
 
 // 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니룸/대실)으로 받는다. 호실은 미배정으로 들어간다.
 // 1박 요금은 체크인 요일로 자동 계산(일~목 50,000 · 금 65,000 · 토 90,000)하고,
@@ -3741,6 +3774,7 @@ function checkBusinessDay() {
     todayStr = next;
     if (wasOnToday) baseDate = next; // 다른 날을 보고 있었으면 보던 날짜를 유지한다
     renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView();
+    renderMemos(); // 영업일이 넘어가면 어제 메모는 사라지고, 고정(📌) 메모만 남는다
   } catch (_) { /* 화면 갱신 실패는 무시 — 다음 분에 다시 시도 */ }
 }
 setInterval(checkBusinessDay, 60000);
