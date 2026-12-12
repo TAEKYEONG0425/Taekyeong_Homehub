@@ -2766,6 +2766,7 @@ let chvWeekStart = null;   // 7일 스트rip 첫 날(일요일)
 let chvLive = null;        // GET /api/channels/live-status?date=… 응답
 let chvPlan = null;        // GET /api/channels/calendar?month=… 응답(StayOps 저장 계획)
 let chvBlocks = [];        // GET /api/channels/blocks — 15실 자동 마감 기록
+let chvStatus = null;      // GET /api/channels/status?date= — 실행기가 실제로 적용한 마감 여부(todayClosed)
 let chvBusy = false;       // 저장 중복 클릭 방지
 let chvPriceTarget = null; // 금액 수정 중인 { ch, type }
 let chvPickMonth = null;   // [달력] 모달이 보는 달 'YYYY-MM'
@@ -2869,8 +2870,12 @@ function chvRowModel(ch, type) {
   let open = null;
   if (live && (live.open === true || live.open === false)) open = live.open;
   else if (plan.open === true || plan.open === false) open = plan.open;
+  // 예약처 화면을 아직 못 읽었어도, 실행기가 그 날짜에 마감을 실제로 적용했다면(todayClosed)
+  // 마감으로 보여 준다 — 화면이 '확인 중'에 머물러 사장이 두 번 닫는 일이 없게.
+  else if (chvStatus && chvStatus[ch] && chvStatus[ch].todayClosed === true) open = false;
   const source = (live && (live.open != null || liveRemaining != null || live.price != null)) ? 'live'
-    : ((plan.open != null || allot != null || plan.price != null) ? 'plan' : 'none');
+    : ((plan.open != null || allot != null || plan.price != null) ? 'plan'
+      : ((open === false) ? 'job' : 'none'));
   return {
     unsupported: false,
     sold, remaining, price, open, source,
@@ -3011,13 +3016,16 @@ async function loadChannelLive() {
   if (!chvDate) chvDate = chvToday();
   if (!chvWeekStart) chvWeekStart = chvWeekStartOf(chvDate);
   const want = chvDate;
-  let data = null, plan = null;
+  let data = null, plan = null, status = null;
   try { data = await api('/api/channels/live-status?date=' + encodeURIComponent(want)); } catch (_) { data = null; }
   try { plan = await api('/api/channels/calendar?month=' + encodeURIComponent(want.slice(0, 7))); } catch (_) { plan = null; }
+  try { status = await api('/api/channels/status?date=' + encodeURIComponent(want)); } catch (_) { status = null; }
   // 기다리는 사이 날짜가 바뀌었으면 늦게 온 옛 값을 버린다.
   if (want !== chvDate) return;
   chvLive = data;
   chvPlan = plan;
+  chvStatus = {};
+  for (const c of ((status && status.channels) || [])) chvStatus[c.id] = c;
   try { chvBlocks = ((await api('/api/channels/blocks')) || {}).blocks || []; } catch (_) { chvBlocks = []; }
   renderChv2();
 }

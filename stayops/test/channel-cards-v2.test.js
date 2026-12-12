@@ -150,7 +150,10 @@ test('UI: 카드 값은 예약처에서 읽은 값 → 저장한 계획 → 우�
   const live = fnBody('loadChannelLive');
   assert.match(live, /\/api\/channels\/live-status\?date=/);
   assert.match(live, /\/api\/channels\/calendar\?month=/);
+  assert.match(live, /\/api\/channels\/status\?date=/, '실행기가 실제로 적용한 마감(todayClosed)도 받는다');
   assert.match(live, /want !== chvDate/, '늦게 온 옛 날짜 값은 버린다');
+  // 예약처 화면을 못 읽어도 실행기가 마감을 적용했으면 '마감'으로 보여 준다
+  assert.match(m, /chvStatus\[ch\] && chvStatus\[ch\]\.todayClosed === true\) open = false/);
 });
 
 test('UI: 캐시 버스트(?v=)를 이 기능 이전보다 올렸다', () => {
