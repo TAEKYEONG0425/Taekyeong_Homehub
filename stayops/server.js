@@ -2200,7 +2200,9 @@ const server = http.createServer(async (req, res) => {
     }
     // SMP 객실 상태 일괄처리 매크로 — 퇴실·공실 / 숙박입실 / 대실입실.
     //  { action:'checkout_empty'|'checkin_stay'|'checkin_day',
-    //    scope:'room'|'floor3'|'floor5'|'all', room:'302', dryRun?:true }
+    //    scope:'room'|'rooms'|'floor3'|'floor5'|'all', room:'302', rooms:['302','305','501'], dryRun?:true }
+    //  · rooms 배열을 주면 여러 호실을 골라 팝업 행 순서대로 누른다(scope 생략·'rooms'·'room' 모두).
+    //    중복은 한 번만, 없는 호실이 하나라도 섞이면 400(bad_rooms).
     //  · 잘못된 action/scope, scope:'room' 인데 16실 목록에 없는 room → 400
     //  · 프런트 뷰어(smp) 미연결 → 409  (dryRun 은 클릭을 보내지 않으므로 연결 없이도 된다)
     //  · 매크로 실행 중 또 들어오면 → 409(macro_busy)
