@@ -137,6 +137,9 @@ async function runJob(job, opts = {}) {
       };
 
       if (!session.ok) {
+        // 화면이 다 그려진 뒤에 증거를 남긴다(빈 흰 화면 캡처 방지).
+        try { await page.waitFor('document.body.innerText.trim().length > 100', { timeoutMs: 6000 }); } catch (_) { /* 무시 */ }
+        await cdp.sleep(1200);
         shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-session.png`)).catch(() => null);
         return {
           ok: false, applied: false, code: 'session_expired',
