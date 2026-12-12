@@ -154,7 +154,13 @@
     const day = ymd(o.date);
     const outNow = (b) => checkedOutOn(b, day);
     // 취소된 예약은 카드에 올리지 않는다 — 캘린더에서 취소·삭제돼 사라진 일정만큼 카드가 줄어든다.
-    const hits = (Array.isArray(o.hits) ? o.hits : []).filter(b => b && b.status !== 'cancelled');
+    const rawHits = (Array.isArray(o.hits) ? o.hits : []).filter(b => b && b.status !== 'cancelled');
+    // ---- 체크아웃 연장 줄 (태경님 2026-12-13) ------------------------------------
+    //   어제(퇴실일) 11시에 연장한 손님은 연장 끝 시각(최대 16:00)까지 카드에 남는다.
+    //   화면 표시 전용(carryOver) — 판매·배정·잔여 호실 계산에는 끼지 않는다.
+    //   그 방에 오늘 예약이 있으면 위(연장·노랑) / 아래(오늘 예약) 2줄, 없으면 연장 줄 하나.
+    const carry = rawHits.filter(b => b.carryOver === true);
+    const hits = rawHits.filter(b => b.carryOver !== true);
     const stays = hits.filter(b => !isDayuse(b));
     const days = hits.filter(isDayuse);
     // 아랫단: 숙박이 있으면 숙박. 숙박 없이 대실만 있으면 대실이 카드의 주인공.
@@ -189,6 +195,20 @@
     // 카드 한 장이 된다 — 대실 칸은 대실만, 숙박 칸은 숙박만 끌어서 옮길 수 있다.
     // 연장은 숙박에만 걸리므로 숙박 칸에 붙여 둔다(연장 바는 숙박 칸을 따라간다).
     const cells = [];
+    // 체크아웃 연장 줄은 늘 맨 위 — 오늘 새 예약(숙박·대실)이 있으면 그 아래로 내려간다.
+    for (const c of carry) {
+      const e = (c.extension && c.extension.minutes) ? c.extension : null;
+      cells.push({
+        kind: 'carry',
+        bookingId: c.id,
+        booking: c,
+        isDayuse: false,
+        extension: e,
+        extText: (e && B && B.extensionText) ? B.extensionText(e) : '',
+        checkedOut: false,
+        carryOver: true,
+      });
+    }
     for (const d of days) {
       cells.push({ kind: 'dayuse', bookingId: d.id, booking: d, isDayuse: true, extension: null, extText: '', checkedOut: outNow(d) });
     }
@@ -206,7 +226,9 @@
     }
     // 조기 퇴실 카드는 **아래칸** — 새 숙박(위칸) 아래로 내려 보낸다(태경님 2026-12-12).
     //   같은 묶음 안에서만 순서를 바꾼다(위·아래 2단은 CSS가 세로로 세운다).
-    cells.sort((a, b) => (a.checkedOut ? 1 : 0) - (b.checkedOut ? 1 : 0)
+    //   순서: 체크아웃 연장 줄(맨 위) → 대실 → 숙박 → 퇴실한 카드(맨 아래).
+    cells.sort((a, b) => (b.carryOver ? 1 : 0) - (a.carryOver ? 1 : 0)
+      || (a.checkedOut ? 1 : 0) - (b.checkedOut ? 1 : 0)
       || (a.isDayuse ? 0 : 1) - (b.isDayuse ? 0 : 1));
 
     return {
@@ -222,6 +244,8 @@
       cellCount: cells.length,
       // 흐린 퇴실 카드 수 — 화면·테스트가 "퇴실 카드가 아래칸"을 확인한다.
       checkedOutCount: cells.filter(c => c.checkedOut).length,
+      // 체크아웃 연장 줄 수 — 1분 감시·화면이 "연장 줄만 따로" 확인할 때 쓴다.
+      carryOverCount: cells.filter(c => c.carryOver).length,
       move: moveConflict(hits),
     };
   }

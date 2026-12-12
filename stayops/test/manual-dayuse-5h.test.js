@@ -117,7 +117,7 @@ test('+ 예약 추가 모달: 대실 시작~종료 시각 입력이 있고 3시�
   assert.match(INDEX_HTML, /id="fEndTime"/);
   assert.match(INDEX_HTML, /type="time" id="fStartTime"/);
   assert.match(INDEX_HTML, /type="time" id="fEndTime"/);
-  assert.match(INDEX_HTML, /dayuse-time\.js\?v=20261213a/);
+  assert.match(INDEX_HTML, /dayuse-time\.js\?v=20261213b/);
   const modal = INDEX_HTML.slice(INDEX_HTML.indexOf('id="addModal"'), INDEX_HTML.indexOf('id="addModal"') + 2500);
   assert.doesNotMatch(modal, /3시간|4시간/, '해밀스테이는 5시간 대실만 운영 — 3·4시간 버튼을 두지 않는다');
   // 앱 코드: 대실을 고르면 기본값(5시간)을 채우고 시작 변경 시 종료를 다시 맞춘다

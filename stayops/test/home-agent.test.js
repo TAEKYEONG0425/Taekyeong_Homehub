@@ -483,7 +483,7 @@ test('집 PC 역터널: 설정 채널 영역과 채널 관리 카드에 상태 �
   assert.match(css, /\.home-agent-badge\.on/);
   assert.match(css, /\.home-agent-status\.on/);
   // 캐시 버스트 — 예전 화면이 배지 없는 app.js 를 계속 쓰지 않게.
-  assert.match(html, /app\.js\?v=20261213a/);
+  assert.match(html, /app\.js\?v=20261213b/);
 });
 
 test('집 PC 역터널: 문서에 Caddy Basic Auth 예외(/api/home-agent/ws)와 설치 절차가 있다', () => {

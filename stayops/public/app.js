@@ -18,6 +18,7 @@ let generalEventsDate = null;
 let generalEventsSyncedAt = null;
 let generalEventsReq = 0; // 날짜를 빠르게 넘길 때 늦게 온 응답이 새 날짜를 덮어쓰지 않게
 let dragPayload = null; // 지금 끌고 있는 카드 {kind:'u'|'b', id} — 드롭 가능/불가 판정에 쓴다
+let carryOverSig = null; // 퇴실일 연장 줄 서명 — 1분 감시에서 이 값이 바뀌면 카드판을 다시 그린다
 // 미배정 날짜 판정은 unassigned-filter.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassigned) || null;
 // 호실 카드 타입 배지·주간 달력 건수 표기는 board-meta.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
@@ -45,6 +46,8 @@ const BusinessDay = (typeof window !== 'undefined' && window.StayOpsBusinessDay)
 const MemoView = (typeof window !== 'undefined' && window.StayOpsMemoView) || null;
 // 호실 카드 위·아래 2단 구성·방 이동 판정은 room-card.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const RoomCard = (typeof window !== 'undefined' && window.StayOpsRoomCard) || null;
+// 퇴실일 연장 손님의 '체크아웃 연장 줄' 판정은 checkout-extension.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const CheckoutExt = (typeof window !== 'undefined' && window.StayOpsCheckoutExtension) || null;
 // 가격 규칙 행·삭제 계산은 rules-view.js 한 곳에서만 (페이지 DOM 없이도 테스트할 수 있다)
 const RulesView = (typeof window !== 'undefined' && window.StayOpsRulesView) || null;
 const LONG_PRESS_MS = TouchDnd ? TouchDnd.LONG_PRESS_MS : 1000;
@@ -1877,6 +1880,15 @@ function bookingsOn(d, roomId) {
     && (b.kind === 'dayuse' ? b.checkIn === d : (b.checkIn <= d && d < b.checkOut))
     && (!cf || b.channel === cf));
 }
+// ---- 퇴실일 연장 줄 (태경님 2026-12-13) ----------------------------------------
+//   퇴실일(오늘 11시) 연장 손님을 연장 끝 시각(최대 16:00)까지 호실 카드에 남긴다.
+//   화면 표시 전용 — bookings에는 넣지 않고(판매·배정·잔여 호실 비간섭) 카드에만 얹는다.
+//   보는 날짜가 영업일 '오늘'일 때만, 1분마다 시각을 다시 본다(checkCheckoutExtensions).
+function carryOverOn(d, roomId) {
+  if (!CheckoutExt || !d || !todayStr || d !== todayStr) return [];
+  const list = CheckoutExt.carryOverBookings(bookings, { date: d, now: new Date() });
+  return roomId ? list.filter(b => b.roomId === roomId) : list;
+}
 // 주간 달력 범위 — 고정 4주가 아니라 **끝없이** 이어지게 그린다.
 //  - 처음엔 과거 2주 ~ 최소 6개월(구글 캘린더 마지막 예약이 더 뒤면 그 달 끝까지)
 //  - 좌우 끝까지 넘기면 4주(28일)씩 자동으로 더 그려 붙인다(오른쪽은 무한)
@@ -2100,18 +2112,28 @@ function occupiedCellHtml(p) {
   // 조기 퇴실([퇴실]) 카드 — 흐리게(opacity .46) + 작은 '퇴실' 배지. 끌어서 옮기지 않는다(이미 나간 손님).
   const out = !!p.checkedOut;
   const outTime = out && b.checkedOutAt ? String(b.checkedOutAt).slice(11, 16) : '';
+  // 체크아웃 연장 줄(태경님 2026-12-13) — 어제(퇴실일) 연장 건을 연장 끝 시각까지 맨 위에 남긴다.
+  //   화면 표시 전용: 끌어 옮기지 않고(배정·판매에 끼지 않는다) [퇴실]만 바로 누를 수 있다.
+  const carry = !!p.carryOver;
+  const carryEnd = (carry && p.extEndText) ? p.extEndText : '';
   const cls = ['room-card', 'occupied', 'draggable-card', 'droptarget',
     isDay ? 'dayuse' : '', p.move ? 'move' : '', p.extText ? 'extended' : '',
-    tone === 'long' ? 'tone-long' : '', p.moved ? 'just-moved' : '', out ? 'checked-out' : ''].filter(Boolean).join(' ');
+    tone === 'long' ? 'tone-long' : '', p.moved ? 'just-moved' : '', out ? 'checked-out' : '',
+    carry ? 'carry-over' : ''].filter(Boolean).join(' ');
   const tipParts = [`${room.number}호`, chName(b.channel), guestDisplay(b.guestName)];
   if (type) tipParts.push(type.title);
   if (dayTime) tipParts.push('대실 ' + dayTime);
   if (p.extText) tipParts.push(p.extText);
+  if (carry) tipParts.push('퇴실일 연장 · ' + (carryEnd ? carryEnd + '까지 ' : '') + '남아 있음(화면 표시 전용)');
   if (out) tipParts.push('퇴실' + (outTime ? ' ' + outTime : ''));
   if (p.move) tipParts.push('방 이동 필요');
   const tip = escHtml(tipParts.filter(Boolean).join(' · '));
-  return `<div class="${cls}" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="${out ? 'false' : 'true'}" data-booking-id="${escHtml(b.id)}" data-room="${room.id}" data-date="${p.date}">
-      <div class="rc-top"><span class="rc-head">${p.showRoomNo ? `<span class="rc-no">${room.number}</span>` : ''}${typeTag}</span><span class="rc-ch ${chBadgeClass(b.channel)}" title="${escHtml(chName(b.channel))}">${escHtml(chFull(b.channel))}</span></div>
+  // 체크아웃 연장 줄의 [퇴실] — 누르면 바로 checkedOut(연장 줄이 사라진다).
+  const outBtn = carry
+    ? `<button type="button" class="rc-out-btn" data-checkout-btn="${escHtml(b.id)}" title="지금 퇴실 처리 — 연장 줄이 바로 사라집니다">퇴실</button>`
+    : '';
+  return `<div class="${cls}" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="${(out || carry) ? 'false' : 'true'}" data-booking-id="${escHtml(b.id)}" data-room="${room.id}" data-date="${p.date}">
+      <div class="rc-top"><span class="rc-head">${p.showRoomNo ? `<span class="rc-no">${room.number}</span>` : ''}${typeTag}</span>${carry ? '<span class="rc-carry-tag" title="퇴실일 연장 — 연장 끝 시각까지만 보입니다">연장</span>' : ''}${outBtn}<span class="rc-ch ${chBadgeClass(b.channel)}" title="${escHtml(chName(b.channel))}">${escHtml(chFull(b.channel))}</span></div>
       <div class="rc-line"><span class="rc-name">${name}</span>${label.amountText ? `<span class="rc-amt">${escHtml(label.amountText)}</span>` : ''}${dayTime ? `<span class="rc-time">${escHtml(dayTime)}</span>` : ''}${out ? `<span class="rc-tag out" title="조기 퇴실${outTime ? ' · ' + escHtml(outTime) : ''}">퇴실</span>` : ''}${p.move ? '<span class="rc-tag move">이동</span>' : ''}</div>
       ${p.extText ? `<div class="rc-ext${p.extPaid ? ' paid' : ''}">${escHtml(p.extText)}</div>` : ''}
     </div>`;
@@ -2127,10 +2149,15 @@ function renderBoard() {
     const floorOcc = floorRooms.filter(r => bookings.some(b => b.roomId === r.id && occupiesOn(b, baseDate))).length;
     html += `<div class="floor"><div class="floor-head"><b>${floorName}</b><span>투숙 ${floorOcc} · 빈 방 ${floorRooms.length - floorOcc}</span></div><div class="board">`;
     for (const r of floorRooms) {
-      const hits = bookingsOn(baseDate, r.id);
+      // 오늘 예약(배정·판매 계산에 쓰는 진짜 예약) + 퇴실일 연장 줄(화면 표시 전용).
+      //   연장 줄은 여기 카드에만 얹히고 occupiesOn·잔여 호실·배정 계산에는 들어가지 않는다.
+      const own = bookingsOn(baseDate, r.id);
+      const carry = carryOverOn(baseDate, r.id);
+      const hits = carry.length ? own.concat(carry) : own;
       if (hits.length) {
         // 개별 칸 구성·방 이동 판정은 room-card.js 한 곳에서만(브라우저·테스트 공통).
         // 계약: 숙박이 있으면 아래 칸=숙박 손님, 위 칸=대실(들). 숙박+대실은 경고 없음.
+        //   퇴실일 연장 줄은 늘 맨 위(노란 카드), 그 아래 오늘 예약이 선다.
         const card = RoomCard
           ? RoomCard.buildCard({ room: r, hits, formatName: guestDisplay, date: baseDate })
           : null;
@@ -2140,12 +2167,15 @@ function renderBoard() {
             booking: b, bookingId: b.id,
             isDayuse: b.kind === 'dayuse' || b.stayType === '대실',
             extension: (b.kind === 'dayuse' ? null : (b.extension || null)),
+            carryOver: b.carryOver === true,
           }));
         const move = card ? card.move : (hits.length > 1 || bookingHasMove(hits[0]));
         // 대실 칸과 숙박 칸이 위아래로 서는 묶음 — 칸이 둘 이상이면 2단(반틈씩 균형),
         // 3단 이상이면 multi-tier(칸 수만큼 세로로 쌓인다). 각 칸은 따로 끌리고 따로 빠진다.
         const tierCls = cells.length > 2 ? ' multi-tier two-tier' : (cells.length > 1 ? ' two-tier' : '');
-        html += `<div class="room-group droptarget${tierCls}" data-room="${r.id}" data-date="${baseDate}" data-tiers="${cells.length}">`;
+        // 연장 줄만 있는 방 = 아직 오늘 예약이 없는 방 → 미배정 손님을 이 방에 배정할 수 있다
+        const carryOnly = cells.length > 0 && cells.every(c => c.carryOver);
+        html += `<div class="room-group droptarget${tierCls}${carryOnly ? ' carry-only' : ''}" data-room="${r.id}" data-date="${baseDate}" data-tiers="${cells.length}">`;
         cells.forEach((cell, i) => {
           const ext = cell.extension || null;
           html += occupiedCellHtml({
@@ -2153,9 +2183,12 @@ function renderBoard() {
             room: r,
             date: baseDate,
             showRoomNo: true, // 위(대실)·아래(숙박) 칸이 각자 자기 호실 번호를 보여 준다 (태경님 2026-12-12)
-            move: !!(move && !cell.isDayuse && !cell.checkedOut),
+            move: !!(move && !cell.isDayuse && !cell.checkedOut && !cell.carryOver),
             // 조기 퇴실 카드는 흐리게(아래칸) — 새 숙박이 위칸에 선다(태경님 2026-12-12)
             checkedOut: !!cell.checkedOut,
+            // 퇴실일 연장 줄 — 화면 표시 전용(끌기·이동 불가, [퇴실]만)
+            carryOver: !!cell.carryOver,
+            extEndText: cell.carryOver && CheckoutExt ? CheckoutExt.extensionEndText(cell.booking) : '',
             extText: (ext && BoardMeta) ? BoardMeta.extensionText(ext) : '',
             extPaid: !!(ext && ext.payment === 'paid'),
             moved: justMovedIds.includes(cell.booking.id),
@@ -2178,6 +2211,11 @@ function renderBoard() {
   const bs = $('#boardSub');
   if (bs) bs.textContent = `${baseDate.slice(5, 7)}/${baseDate.slice(8)} (${weekdayOf(baseDate)})${baseDate === todayStr ? ' · 오늘' : ''} · 빈 방 ${rooms.length - occAll}`;
   renderBoardChannelCounts();
+  // 퇴실일 연장 줄 서명 — 다음 분에 이 값이 달라지면(연장 끝 시각 도달·연장 취소·퇴실)
+  // 화면을 다시 그린다(checkCheckoutExtensions). 매분 렌더를 피하려고 기준만 잡아 둔다.
+  carryOverSig = (CheckoutExt && todayStr)
+    ? CheckoutExt.signature(bookings, { date: todayStr, now: new Date() })
+    : null;
   // 드롭 대상 = 방 하나(빈 방 카드 · 예약 칸 · 칸 묶음). 대실 칸을 끌면 대실만,
   // 숙박 칸을 끌면 숙박만 움직인다 — 놓을 곳은 늘 '그 방'이고, 같은 종류의 예약이
   // 있는 방이면 두 예약을 맞바꾼다(판정: dropStateFor / handleDropOn).
@@ -2211,6 +2249,9 @@ function renderBoard() {
       if (e && e.stopPropagation) e.stopPropagation(); // 칸 클릭이 방 묶음 클릭으로 번지지 않게
       if (Date.now() < suppressClickUntil) return;
       const free = cell.classList.contains('free');
+      // 퇴실일 연장 줄만 서 있는 방은 오늘 예약이 없는 '빈 방' — 미배정 손님을 배정할 수 있다
+      // (연장 줄은 화면 표시 전용이라 방을 잡고 있지 않다).
+      const freeLike = free || cell.classList.contains('carry-only');
       if (selectedExtend) {
         // 퇴실은 숙박 칸에도 대실 칸에도 놓을 수 있다 — 누를 때마다 퇴실 ↔ 퇴실 취소
         if (selectedExtend === 'checkout') {
@@ -2223,7 +2264,7 @@ function renderBoard() {
         handleDropOn(cell, 'ext', selectedExtend === 'cancel' || selectedExtend === 'vacate' ? selectedExtend : String(selectedExtend));
         return;
       }
-      if (!free) return;
+      if (!freeLike) return;
       if (!selectedUnassignedId) {
         showAssignMsg(cell.dataset.room.replace(/^R/, '') + '호 빈 방 — 배정할 미배정 손님을 먼저 선택하세요.');
         $('#unassignedCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -2247,6 +2288,16 @@ function renderBoard() {
     card.ondragend = () => { card.classList.remove('dragging'); endDragSession(); };
   });
   initTouchDnD();
+  // 퇴실일 연장 줄의 [퇴실] — 누르는 즉시 checkedOut 처리(연장 줄이 사라지고, 오늘 예약 줄은 그대로).
+  //   카드·방 묶음의 탭(연장·배정 선택)으로 번지지 않게 stopPropagation.
+  document.querySelectorAll('#roomBoard [data-checkout-btn]').forEach(btn => {
+    btn.onclick = (e) => {
+      if (e && e.stopPropagation) e.stopPropagation();
+      if (e && e.preventDefault) e.preventDefault();
+      const id = btn.dataset.checkoutBtn;
+      if (id) toggleCheckout(id);
+    };
+  });
 }
 
 // ---- 주간 달력 월 표시 긴 바 ------------------------------------------------
@@ -4204,6 +4255,20 @@ function checkBusinessDay() {
 }
 setInterval(checkBusinessDay, 60000);
 
+// ---- 퇴실일 연장 줄 자동 소멸 감시 (태경님 2026-12-13) --------------------------
+// 연장 끝 시각(최대 16:00)이 지나면 어제(퇴실일) 연장 줄이 1분 안에 저절로 사라져야 한다.
+// 11:00에 줄이 새로 생길 때도(영업일 넘어감) 함께 그린다.
+// 매분 다시 그리지 않고, 연장 줄 서명이 달라질 때만 그린다(깜빡임·스크롤 튐 방지).
+function checkCheckoutExtensions() {
+  try {
+    if (!CheckoutExt || !todayStr || document.hidden || dragPayload) return;
+    const sig = CheckoutExt.signature(bookings, { date: todayStr, now: new Date() });
+    if (sig === carryOverSig) return;
+    renderBoard();
+  } catch (_) { /* 화면 갱신 실패는 무시 — 다음 분에 다시 시도 */ }
+}
+setInterval(checkCheckoutExtensions, 60000);
+
 // ---- 손가락 드래그 (모바일) ---------------------------------------------------
 // HTML5 Drag & Drop은 모바일에서 동작하지 않으므로 Touch Events로 따로 구현.
 // 태경님 요청(2026-12-11): **1초(1000ms) 이상 꾹 눌러야** 드래그가 시작된다.
@@ -4404,6 +4469,8 @@ function draggableCardFrom(target) {
   if (el && el.classList.contains('ext-chip') && el.dataset.ext === 'checkout') return null;
   // 조기 퇴실로 흐려진 카드도 끌지 않는다(이미 나간 손님 — 방 이동·맞바꾸기 대상이 아니다).
   if (el && el.classList.contains('checked-out')) return null;
+  // 퇴실일 연장 줄(화면 표시 전용)도 끌지 않는다 — 배정·이동에 끼지 않는다(태경님 2026-12-13).
+  if (el && el.classList.contains('carry-over')) return null;
   return el;
 }
 function cancelPress() {

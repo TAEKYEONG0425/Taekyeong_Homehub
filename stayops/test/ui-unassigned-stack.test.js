@@ -82,7 +82,7 @@ test('칸은 예약 한 건 = 카드 한 장 — 3단이어도 각자 data-booki
   // 화면은 칸마다 그 예약의 id로 드래그 카드를 그린다
   const cell = app.slice(app.indexOf('function occupiedCellHtml'), app.indexOf('function renderBoard() {'));
   assert.match(cell, /data-booking-id="\$\{escHtml\(b\.id\)\}"/);
-  assert.match(cell, /draggable="\$\{out \? 'false' : 'true'\}"/, '칸은 자기 id로 끌린다(조기 퇴실 카드만 끌기 금지)');
+  assert.match(cell, /draggable="\$\{\(out \|\| carry\) \? 'false' : 'true'\}"/, '칸은 자기 id로 끌린다(조기 퇴실·퇴실일 연장 줄만 끌기 금지)');
   // 끌기 시작도 그 칸의 예약 id — 따로따로 옮겨진다
   assert.match(app, /const id = card\.dataset\.bookingId;/);
   assert.match(app, /dragPayload = \{ kind: 'b', id \}/);
