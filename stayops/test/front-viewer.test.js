@@ -549,39 +549,54 @@ function loadFrontViewerPage(html) {
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('프런트 화면: 1번 창은 16개 객실 타일(501~509·301~309)만 남기고 잘라 낸다', async () => {
+test('프런트 화면: 1번 창 그림은 화면에서 다시 자르지 않고 100% 로 채운다(이중 크롭 없음)', async () => {
   const { body } = await api('/front-viewer/');
   const page = loadFrontViewerPage(body);
   const c = page.crop;
-  assert.ok(c, '크롭 상수가 내보내져야 한다');
-  // 사진 실측값 — 501~509 윗줄·301~309 아랫줄만 남기고 왼쪽 표·아래 여백·오른쪽 메뉴바를 잘라 낸다.
+  assert.ok(c, '좌표 역보정 상수가 내보내져야 한다');
+  // PC(HaemilViewer.exe)가 이미 16실만 잘라 보내므로, 화면에서는 확대·이동 없이 그대로 채운다.
   assert.equal(c.CROP_X, 0.126);
   assert.equal(c.CROP_Y, 0.100);
   assert.equal(c.CROP_W, 0.838);
   assert.equal(c.CROP_H, 0.458);
-  // 크롭 값이 화면(#screen·#screenBuf)에 그대로 적용된다 — 그림을 키우고 왼쪽·위를 밀어 낸다.
-  const left = `${-(0.126 / 0.838) * 100}%`;
-  const top = `${-(0.100 / 0.458) * 100}%`;
-  const width = `${(1 / 0.838) * 100}%`;
-  const height = `${(1 / 0.458) * 100}%`;
   for (const id of ['screen', 'screenBuf']) {
     const el = page.get(id);
-    assert.equal(el.style.left, left, `${id} left`);
-    assert.equal(el.style.top, top, `${id} top`);
-    assert.equal(el.style.width, width, `${id} width`);
-    assert.equal(el.style.height, height, `${id} height`);
+    assert.equal(el.style.left, '0%', `${id} left`);
+    assert.equal(el.style.top, '0%', `${id} top`);
+    assert.equal(el.style.width, '100%', `${id} width`);
+    assert.equal(el.style.height, '100%', `${id} height`);
   }
+  // 예전 이중 크롭(음수 left · 1/CROP_W 배 확대) 계산이 남아 있으면 다시 뭉개진다.
+  const html = String(body);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.equal(script.includes('1 / CROP_W'), false, '그림을 키우는 배율 계산은 없앤다');
+  assert.equal(script.includes('CROP_X / CROP_W'), false, '왼쪽으로 밀어 내는 계산은 없앤다');
+  assert.equal(script.includes('CROP_Y / CROP_H'), false, '위로 밀어 내는 계산은 없앤다');
+  assert.match(script, /object-fit|fill/, '받은 그림을 무대에 꽉 채운다');
+  assert.match(script, /function fillStage\(\)/, '100% 채우기는 fillStage() 하나로 한다');
+  // PC 쪽 같은 값으로 자르는지 — 상수가 어긋나면 터치가 엉뚱한 곳을 눌린다.
+  const cs = fs.readFileSync(path.join(__dirname, '..', '..', 'front-viewer', 'HaemilViewer.cs'), 'utf8');
+  const csNum = (name) => {
+    const m = cs.match(new RegExp(`${name} = ([0-9.]+)`));
+    return m ? Number(m[1]) : NaN;
+  };
+  assert.equal(csNum('SMP_CROP_X'), c.CROP_X, 'PC 크롭 X 가 화면과 같다');
+  assert.equal(csNum('SMP_CROP_Y'), c.CROP_Y, 'PC 크롭 Y 가 화면과 같다');
+  assert.equal(csNum('SMP_CROP_W'), c.CROP_W, 'PC 크롭 W 가 화면과 같다');
+  assert.equal(csNum('SMP_CROP_H'), c.CROP_H, 'PC 크롭 H 가 화면과 같다');
   // 상수는 '덜 잘라 내고 더 남기는' 쪽으로 어긋나면 안 된다 — 타일 밖(표·메뉴바)이 다시 보인다.
   assert.equal(c.CROP_X > 0.10 && c.CROP_X < 0.15, true, `CROP_X=${c.CROP_X}`);
   assert.equal(c.CROP_X + c.CROP_W > 0.95 && c.CROP_X + c.CROP_W < 0.98, true, '오른쪽 메뉴바는 밖으로');
   assert.equal(c.CROP_Y + c.CROP_H < 0.60, true, '아래 빈 여백은 밖으로');
 });
 
-test('프런트 화면: 터치 좌표는 보이는 크롭 영역 기준으로 원본 좌표(0~1)로 되돌린다', async () => {
+test('프런트 화면: 터치 좌표는 PC 원본 창 좌표(0~1)로 되돌린다', async () => {
   const { body } = await api('/front-viewer/');
   const page = loadFrontViewerPage(body);
-  const { CROP_X, CROP_Y, CROP_W, CROP_H, toOrig } = page.crop;
+  const { CROP_X, CROP_Y, CROP_W, CROP_H, toOrig, mapPointToOriginal } = page.crop;
   assert.equal(typeof toOrig, 'function');
+  assert.equal(typeof mapPointToOriginal, 'function', 'mapPointToOriginal 이름으로도 내보낸다');
+  assert.equal(mapPointToOriginal(0.25, 0.25).x, toOrig(0.25, 0.25).x, '같은 계산을 쓴다');
   // 화면 왼쪽 위(0,0) = 원본 크롭 시작점, 오른쪽 아래(1,1) = 크롭 끝점.
   const topLeft = toOrig(0, 0);
   assert.equal(topLeft.x, CROP_X);

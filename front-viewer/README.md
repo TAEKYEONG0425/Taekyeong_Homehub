@@ -81,14 +81,14 @@ GitHub → **Actions** → `front-viewer-exe` → 최근 실행 → **Artifacts*
 | `serverWsUrl` | StayOps 서버 터널 주소 | `wss://stayops.193-123-164-212.sslip.io/api/front-viewer/ws` |
 | `token` | 서버 토큰(같은 값) | (비어 있음) |
 | `forceEveryMs` | 화면이 멈춰 있어도 이 간격마다 한 장 보냄 | `2500` |
-| `slots.smp.width` / `height` | 1번 창이 올라갈 크기 | `720×450` |
+| `slots.smp.width` / `height` | 1번 창은 쓰지 않음 — 창 전체를 줄이지 않고 16개 타일만 잘라 원본 해상도(최대 폭 1600px)로 보냄 | (무시) |
 | `slots.cctv.width` / `height` | 2번 창 크기 — **16:9 로 두세요** | `640×360` |
 | `slots.*.maxFps` | 초당 최대 장수(1~12) | smp `4`, cctv `3` |
-| `slots.*.quality` | JPEG 품질(20~95) | smp `62`, cctv `56` |
+| `slots.*.quality` | JPEG 품질(20~95) — 1번 창은 85 아래로는 내려가지 않음 | smp `62`→실제 85, cctv `56` |
 | `slots.*.titleMatch` | 창을 자동으로 찾을 때 쓰는 제목 키워드 | smp `SMP`, cctv `6-3F` |
 
-> 화면이 뚝뚝 끊기면 `maxFps` 를 낮추고, 글씨가 흐리면 `quality` 를 올리세요.
-> 회선이 느리면 `width`/`height` 를 줄이는 쪽이 효과가 큽니다.
+> 화면이 뚝뚝 끊기면 `maxFps` 를 낮추세요. 1번 창은 **16개 객실 타일만 잘라 고화질(원본 해상도·품질 85)** 로 올리므로,
+> 예전 720×450 보다 그림이 훨씬 선명합니다(글씨가 뭉개지지 않음).
 
 ## 문제가 생기면
 
