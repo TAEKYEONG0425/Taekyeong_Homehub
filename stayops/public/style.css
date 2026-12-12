@@ -854,6 +854,26 @@ h4{font-size:12px;font-weight:800}
 .rule-del{grid-column:2;grid-row:1;align-self:center;background:#fff;border:1px solid #f0c9c9;color:#b71c1c;border-radius:999px;padding:4px 10px;font-size:11px;font-weight:800;cursor:pointer}
 .rule-del:hover{background:#fdecec}
 .rule-del:disabled{opacity:.5;cursor:not-allowed}
+/* ---------- 경쟁사 만실 인상 규칙 (competitorSoldout) ---------- */
+.rule-kind{flex:none;font-size:9.5px;font-weight:900;border-radius:999px;padding:1px 7px;background:#e9eefb;color:#2b3f7a;border:1px solid #cfd9f2;white-space:nowrap}
+.rule-status-pill{flex:none;font-size:9.5px;font-weight:900;border-radius:999px;padding:1px 7px;white-space:nowrap}
+.rule-status-pill.hold{background:#f1ece1;color:#8a6b2a;border:1px solid #e0d2b3}
+.rule-status-pill.preview{background:#fff2cf;color:#8a5a12;border:1px solid #edd7a5}
+.rule-status-pill.none{background:#eef1f6;color:var(--muted);border:1px solid #dfe4ec}
+.rule-status-line{grid-column:1 / -1;font-size:11px;line-height:1.55;margin-top:2px;color:var(--ink-2)}
+.rule-status-line.hold{color:#8a6b2a}
+.rule-status-line.preview{color:#8a5a12;font-weight:700}
+.rule-hint{grid-column:1 / -1;font-size:10.5px;color:var(--muted);margin-top:2px}
+/* 규칙 추가 폼 — 규칙 종류(잔여실/경쟁사 만실)에 따라 보이는 칸을 바꾼다 */
+#ruleForm .r-competitor{display:none}
+#ruleForm.comp-mode .r-competitor{display:flex}
+#ruleForm.comp-mode .r-residual{display:none}
+#ruleForm .r-comp-pick{flex-direction:column;gap:5px}
+#ruleForm .r-comp-title{font-size:11.5px;font-weight:800;color:var(--ink-2)}
+#ruleForm .r-comp-list{display:flex;flex-direction:column;gap:3px;max-height:132px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px 8px;background:var(--surface-2)}
+#ruleForm .r-comp-list label{display:flex;flex-direction:row;align-items:center;gap:6px;width:auto;font-size:11.5px;font-weight:600}
+#ruleForm .r-comp-list input{width:auto}
+#ruleForm .r-comp-list .r-comp-none{padding:2px 0}
 .settings .hint{margin:4px 0 10px}
 #settingsForm{flex-direction:column;align-items:stretch;gap:9px}
 #settingsForm label{display:flex;flex-direction:column;gap:4px}

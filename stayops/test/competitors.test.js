@@ -366,17 +366,22 @@ before(async () => {
 });
 after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
-test('GET /api/competitors: 10곳 · 거리(m)·세 날짜 가격·차액·반경 판정', async () => {
+test('GET /api/competitors: 10곳 · 거리(m)·세 날짜 가격·차액·반경 판정 (+ 하루 4회 수집 스케줄)', async () => {
   const { status, body } = await api('/api/competitors');
   assert.equal(status, 200);
-  assert.equal(body.length, 10);
-  for (const c of body) {
+  // 2026-12-12: 응답은 { ok, competitors, schedule } — 스케줄(nextRunAt·scheduleTimes)을 함께 준다.
+  assert.ok(Array.isArray(body.competitors), 'competitors 배열');
+  assert.equal(body.competitors.length, 10);
+  for (const c of body.competitors) {
     assert.ok(c.distanceM > 0, c.name + ' distanceM');
     assert.equal(c.inRadius, true);
     for (const m of MODES) assert.ok(c.prices[m] > 0, c.name + ' ' + m);
     assert.ok(c.diff && 'weekday' in c.diff && 'weekend' in c.diff && 'sameDay' in c.diff);
   }
-  const first = body[0];
+  // 스케줄 — 하루 4회 11:00·16:00·19:00·22:00 KST
+  assert.deepEqual(body.scheduleTimes, ['11:00', '16:00', '19:00', '22:00']);
+  assert.ok(body.nextRunAt && body.schedule && body.schedule.nextRunAtKst, '다음 실행 시각');
+  const first = body.competitors[0];
   const sum = await api('/api/competitors/summary');
   assert.equal(first.diff.weekday, first.prices.weekday - sum.body.ourListing.prices.weekday, '우리 매물 평일가 기준 차액');
 });
@@ -402,17 +407,24 @@ test('GET /api/competitors/summary: 최저·평균·최고·추천가 + 수집 �
 
 test('GET /api/competitors?radiusKm=1: 반경 밖으로 표시(값은 유지)', async () => {
   const { body } = await api('/api/competitors?radiusKm=1');
+  const list = body.competitors;
+  assert.equal(list.length, 10);
+  assert.ok(list.some((c) => c.inRadius === false), '1km 밖 숙소가 반경 밖으로');
+  assert.ok(list.every((c) => c.prices.weekday > 0), '반경 밖이어도 가격은 그대로');
+});
+
+test('GET /api/competitors?format=array: 예전처럼 배열만 준다(옛 화면 호환)', async () => {
+  const { body } = await api('/api/competitors?format=array');
+  assert.ok(Array.isArray(body));
   assert.equal(body.length, 10);
-  assert.ok(body.some((c) => c.inRadius === false), '1km 밖 숙소가 반경 밖으로');
-  assert.ok(body.every((c) => c.prices.weekday > 0), '반경 밖이어도 가격은 그대로');
 });
 
 test('POST /api/competitors/refresh: 성공하면 새 값으로 바뀌고, 실패하면 이전 데이터를 지킨다', async () => {
-  const before = (await api('/api/competitors')).body;
+  const before = (await api('/api/competitors')).body.competitors;
   const r = await api('/api/competitors/refresh', json({}));
   // 네트워크가 되는 곳에서는 200(실시간 수집), 막힌 곳에서는 502(이전 데이터 유지)
   assert.ok([200, 502, 409].includes(r.status), '예상 밖 응답 ' + r.status);
-  const afterBody = (await api('/api/competitors')).body;
+  const afterBody = (await api('/api/competitors')).body.competitors;
   assert.equal(afterBody.length, 10, '새로고침 뒤에도 10곳');
   for (const c of afterBody) {
     assert.ok(c.distanceM > 0);
@@ -435,6 +447,6 @@ test('POST /api/competitors: 손으로 추가 — 값이 없으면 null로 저�
   assert.equal(body.prices.sameDay, null);
   assert.equal(body.distanceM, 2000);
   assert.equal(body.verified, false);
-  const list = (await api('/api/competitors')).body;
+  const list = (await api('/api/competitors')).body.competitors;
   assert.ok(list.some((c) => c.name === '테스트모텔2'));
 });

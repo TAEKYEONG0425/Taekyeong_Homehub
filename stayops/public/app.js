@@ -650,7 +650,7 @@ async function loadAll() {
     .map(normalizeUnassigned);
   await loadUnassigned(); // 백엔드 미배정 API 시도, 없으면 mock
   rules = await api('/api/pricing/rules');
-  comps = await api('/api/competitors?radiusKm=' + radiusKm);
+  await loadCompetitors();
   // 경쟁가 통계(최저·평균·최고·추천가)·수집 시각·우리 매물 가격은 서버가 한 번에 계산해 준다.
   compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
   compSchedule = st.competitorSchedule || compSchedule;
@@ -2908,6 +2908,8 @@ function renderRules() {
       }
     };
   });
+  // 규칙 종류가 '경쟁사 만실 인상'이면 경쟁 숙소 고르기 칸을 지금 목록으로 채운다.
+  syncRuleFormMode();
 }
 
 // ---- 경쟁가 대시보드 ---------------------------------------------------------
@@ -2976,9 +2978,15 @@ function fmtNextAutoRun(s) {
     `평일 ${m.dates.weekday} · 금 ${m.dates.friday} · 토 ${m.dates.saturday} · 당일 ${m.dates.sameDay}`,
     `반경 ${compSummaryData.radiusKm}km 경쟁 ${compSummaryData.inRadiusCount}곳`,
   ];
-  // 매일 17:00 KST 자동 수집 — 오늘 17:00이면 군더더기 없이, 다른 날이면 '다음 …'을 붙인다.
+  // 하루 4회(11:00·16:00·19:00·22:00 KST) 자동 수집 — 서버 /api/status competitorSchedule.
+  // 다음 실행이 오늘이면 '오늘 22:00'처럼 짧게 쓴다.
   const nextAuto = fmtNextAutoRun(compSchedule);
-  parts.push(nextAuto && nextAuto !== '오늘 17:00' ? `매일 17:00 자동 수집 (다음 ${nextAuto})` : '매일 17:00 자동 수집');
+  const timesText = (compSchedule && (compSchedule.timesText || (compSchedule.scheduleTimes || []).join('·'))) || '';
+  if (timesText) {
+    const perDay = (compSchedule && compSchedule.runsPerDay) || timesText.split('·').filter(Boolean).length;
+    const autoBase = `하루 ${perDay}회 자동 수집 ${escHtml(timesText)}`;
+    parts.push(nextAuto ? `${autoBase} (다음 ${nextAuto})` : autoBase);
+  }
   const ours = compSummaryData.ourListing;
   if (ours && ours.listingName) parts.push(`우리 매물 ‘${escHtml(ours.listingName)}’ (여기어때)`);
   if (m.lastError) parts.push(`<span style="color:#c62828">마지막 새로고침 실패: ${escHtml(m.lastError)}</span>`);
@@ -3077,6 +3085,15 @@ function renderComps() {
   renderCompMeta();
 }
 
+// 경쟁 숙소 목록 — 서버 응답은 { ok, competitors, schedule } (예전 배열 응답도 그대로 받아 준다).
+// schedule(하루 4회 수집 시각·다음 실행)은 카드 머리말에 그대로 쓴다.
+async function loadCompetitors() {
+  const res = await api('/api/competitors?radiusKm=' + radiusKm);
+  comps = Array.isArray(res) ? res : ((res && res.competitors) || []);
+  if (res && res.schedule) compSchedule = res.schedule;
+  return comps;
+}
+
 // 탭 전환 · 반경 적용 · 지금 가격 새로고침
 document.querySelectorAll('#compTabs .comp-tab').forEach(b => {
   b.onclick = () => { compMode = b.dataset.mode; renderComps(); };
@@ -3088,12 +3105,12 @@ if ($('#compRefreshBtn')) $('#compRefreshBtn').onclick = async () => {
   try {
     const r = await api('/api/competitors/refresh?radiusKm=' + radiusKm, { method: 'POST' }).catch(async (err) => {
       // 서버가 502로 이유를 주면 그대로 보여 주고, 이전 데이터는 유지된 상태로 다시 읽는다
-      comps = await api('/api/competitors?radiusKm=' + radiusKm);
+      await loadCompetitors();
       compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
       renderComps();
       throw err;
     });
-    comps = await api('/api/competitors?radiusKm=' + radiusKm);
+    await loadCompetitors();
     compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
     renderComps();
     btn.textContent = `갱신됨 (${r.count}곳)`;
@@ -3205,6 +3222,29 @@ $('#addForm').onsubmit = async e => {
   } catch (err) { $('#addMsg').textContent = '실패: ' + err.message; }
 };
 
+// 규칙 종류(잔여실/경쟁사 만실)에 따라 보이는 칸을 바꾼다.
+function syncRuleFormMode() {
+  const form = $('#ruleForm');
+  if (!form) return;
+  const comp = $('#rType') && $('#rType').value === 'competitorSoldout';
+  form.classList.toggle('comp-mode', comp);
+  if (comp) renderRuleCompPicker();
+}
+// 경쟁 숙소 고르기 — 서버가 준 경쟁 숙소 목록(comps)으로 체크박스를 만든다.
+// 아무것도 고르지 않으면 반경 내 전체가 대상이다(서버 기본값).
+function renderRuleCompPicker() {
+  const box = $('#rCompPick');
+  if (!box) return;
+  const prev = new Set([...box.querySelectorAll('input[data-comp-id]:checked')].map(i => i.dataset.compId));
+  const list = Array.isArray(comps) ? comps : [];
+  if (!list.length) {
+    box.innerHTML = '<span class="r-comp-none hint inline">경쟁 숙소 목록이 아직 없습니다 — [지금 가격 새로고침]으로 받아 오세요. 비워 두면 반경 내 전체가 대상입니다.</span>';
+    return;
+  }
+  box.innerHTML = list.map(c => `<label><input type="checkbox" data-comp-id="${escHtml(c.id)}" ${prev.has(String(c.id)) ? 'checked' : ''}> ${escHtml(c.name)} <span class="hint inline">${escHtml(c.id)}</span></label>`).join('');
+}
+if ($('#rType')) $('#rType').onchange = syncRuleFormMode;
+
 $('#ruleForm').onsubmit = async e => {
   e.preventDefault();
   let startDate = ($('#rStart')?.value || '').trim();
@@ -3212,7 +3252,22 @@ $('#ruleForm').onsubmit = async e => {
   if (startDate && !endDate) endDate = startDate; // 특정일(하루)은 시작일만 넣으면 된다
   if (!startDate && endDate) return setRulesMsg('기간을 쓰려면 시작일도 넣어 주세요.', true);
   if (startDate && endDate < startDate) return setRulesMsg('종료일이 시작일보다 빠릅니다.', true);
-  const body = { name: $('#rName').value, threshold: Number($('#rThreshold').value), compare: $('#rCompare').value, scope: $('#rScope').value, raisePct: Number($('#rRaise').value), lowerPct: Number($('#rLower').value), closeChannels: [] };
+  const type = ($('#rType') && $('#rType').value === 'competitorSoldout') ? 'competitorSoldout' : 'residual';
+  let body;
+  if (type === 'competitorSoldout') {
+    // 경쟁사 만실 인상 — 경쟁 숙소 ID(선택 없으면 반경 내 전체)·인상 %·인상액·상한.
+    // 실제 채널 가격은 바꾸지 않는다(미리보기 전용).
+    const ids = [...document.querySelectorAll('#rCompPick input[data-comp-id]:checked')].map(i => i.dataset.compId);
+    body = {
+      type, name: $('#rName').value,
+      competitorIds: ids, competitorSource: 'yeogi',
+      raisePct: Number($('#rRaise')?.value || 0), raiseKrw: Number($('#rRaiseKrw')?.value || 0),
+      maxRaiseKrw: Number($('#rMaxRaise')?.value || 0), lowerPct: 0, closeChannels: [],
+    };
+    if (!body.raisePct && !body.raiseKrw) return setRulesMsg('경쟁사 만실 규칙은 인상 % 또는 인상액(원)이 필요합니다.', true);
+  } else {
+    body = { type: 'residual', name: $('#rName').value, threshold: Number($('#rThreshold').value), compare: $('#rCompare').value, scope: $('#rScope').value, raisePct: Number($('#rRaise').value), lowerPct: Number($('#rLower').value), closeChannels: [] };
+  }
   if (startDate) { body.startDate = startDate; body.endDate = endDate; }
   try {
     const nr = await api('/api/pricing/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -3222,27 +3277,40 @@ $('#ruleForm').onsubmit = async e => {
     $('#rName').value = '';
     if ($('#rStart')) $('#rStart').value = '';
     if ($('#rEnd')) $('#rEnd').value = '';
+    if (type === 'competitorSoldout') renderRuleCompPicker();
   } catch (err) {
     setRulesMsg('추가 실패: ' + err.message, true);
   }
 };
 
+// 경쟁사 만실 규칙의 판정(보류 / 미리보기(실제 반영 대기) / 조건 미충족) — 시뮬레이션 결과에 붙인다.
+function simRuleStatusHtml(out) {
+  const list = Array.isArray(out && out.ruleStatuses) ? out.ruleStatuses : [];
+  if (!list.length) return '';
+  return '<br>' + list.map(s => {
+    const cls = s.status === '보류' ? 'hold' : (s.status === '조건 미충족' ? 'none' : 'preview');
+    const money = (typeof s.raiseKrw === 'number' && s.raiseKrw > 0) ? ` · +${fmt(s.raiseKrw)}${s.capped ? ' (상한 적용)' : ''}` : '';
+    return `<span class="rule-status-pill ${cls}">${escHtml(s.status)}</span> ${escHtml(s.name || '')}${money} — ${escHtml(s.statusReason || '')}`;
+  }).join('<br>');
+}
+
 $('#simBtn').onclick = async () => {
   const r = await api('/api/pricing/simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: $('#simDate').value, typeId: $('#simType').value }) });
-  $('#simOut').innerHTML = `<div class="summary"><b>시뮬레이션 (dry-run)</b> · ${r.date} ${r.typeName} · 기본가 ${fmt(r.basePrice)} → 적용가 <b>${fmt(r.price)}</b> · 잔여 ${r.remaining}/${r.total}실<br>채널: ${r.channels.map(c => c.name + (c.open ? '(열림)' : '(닫힘)')).join(', ')}<br><pre>${r.log.join('\n')}</pre></div>`;
+  const previewNote = r.previewOnly ? '<br><span class="hint">미리보기 전용 — 실제 채널 가격은 바뀌지 않습니다(사람이 채널 화면에서만 반영).</span>' : '';
+  $('#simOut').innerHTML = `<div class="summary"><b>시뮬레이션 (dry-run)</b> · ${escHtml(r.date)} ${escHtml(r.typeName)} · 기본가 ${fmt(r.basePrice)} → 적용가 <b>${fmt(r.price)}</b> · 잔여 ${r.remaining}/${r.total}실<br>채널: ${r.channels.map(c => escHtml(c.name) + (c.open ? '(열림)' : '(닫힘)')).join(', ')}${simRuleStatusHtml(r)}${previewNote}<br><pre>${r.log.map(l => escHtml(l)).join('\n')}</pre></div>`;
 };
 
 $('#radiusBtn').onclick = async () => {
   radiusKm = Number($('#radiusInput').value) || 3;
   radiusUserSet = true; // 사장이 직접 고른 반경 — 설정값으로 덮어쓰지 않는다.
-  comps = await api('/api/competitors?radiusKm=' + radiusKm);
+  await loadCompetitors();
   compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
   renderComps();
 };
 $('#compForm').onsubmit = async e => {
   e.preventDefault();
   await api('/api/competitors', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('#cName').value, distanceKm: Number($('#cDist').value), prices: { weekday: Number($('#cWeekday').value), weekend: Number($('#cWeekend').value), sameDay: Number($('#cSame').value) } }) });
-  comps = await api('/api/competitors?radiusKm=' + radiusKm);
+  await loadCompetitors();
   compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
   renderComps();
 };
