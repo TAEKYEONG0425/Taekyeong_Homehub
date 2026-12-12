@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212m">
+<link rel="stylesheet" href="style.css?v=20261212n">
 </head>
 <body>
 <header class="app-header">
@@ -163,6 +163,19 @@
         <p class="hint board-hint" id="boardHint">카드를 빈 방에 끌어다 놓으면 배정, 이미 손님이 있는 방에 놓으면 그 방에 겹쳐 쌓입니다(2단·3단 — 칸마다 따로 이동·입실 취소). 반대로 호실 카드를 위 미배정 칸에 놓으면 미배정으로 빠집니다. (마우스·터치 모두)</p>
       </section>
     </div>
+
+    <!-- 구글 캘린더 일반 일정(예약이 아닌 점검·청소·비품·메모성 일정) — 메모 카드 **바로 위**.
+         주간 달력에서 날짜를 누르면 이 카드도 그 날짜 것으로 즉시 바뀐다(태경님 2026-12-12, 금콩 경유).
+         예약·연장 표시 일정은 여기 나오지 않는다 — 예약은 위 호실 카드판·오늘 일정이 맡는다. -->
+    <section class="card cal-events-card" id="calEventsCard" aria-live="polite" aria-labelledby="calEventsTitle">
+      <div class="card-head">
+        <h2 id="calEventsTitle">캘린더 일정 <span class="sub" id="calEventsSub">구글 캘린더 · 예약이 아닌 일정</span></h2>
+        <span id="calEventsBadge" class="ce-badge">—</span>
+      </div>
+      <ul id="calEventsList" class="ce-list">
+        <li class="ce-empty">등록된 일반 일정이 없습니다</li>
+      </ul>
+    </section>
 
     <!-- 공용 메모: 통합 달력의 마지막 카드. state.json에 저장돼 가족 폰에서 모두 같이 보인다. -->
     <section class="card memo-card" id="memoCard">
@@ -568,14 +581,15 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212m"></script>
-<script src="business-day.js?v=20261212m"></script>
-<script src="board-meta.js?v=20261212m"></script>
-<script src="room-card.js?v=20261212m"></script>
-<script src="daily-view.js?v=20261212m"></script>
-<script src="rules-view.js?v=20261212m"></script>
-<script src="competitors-view.js?v=20261212m"></script>
-<script src="touch-dnd.js?v=20261212m"></script>
-<script src="app.js?v=20261212m"></script>
+<script src="unassigned-filter.js?v=20261212n"></script>
+<script src="business-day.js?v=20261212n"></script>
+<script src="board-meta.js?v=20261212n"></script>
+<script src="room-card.js?v=20261212n"></script>
+<script src="daily-view.js?v=20261212n"></script>
+<script src="rules-view.js?v=20261212n"></script>
+<script src="competitors-view.js?v=20261212n"></script>
+<script src="calendar-events-view.js?v=20261212n"></script>
+<script src="touch-dnd.js?v=20261212n"></script>
+<script src="app.js?v=20261212n"></script>
 </body>
 </html>

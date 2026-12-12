@@ -59,7 +59,11 @@ function normalize(ev, i) {
   const summary = ev.summary != null ? ev.summary : (ev.title || '');
   const start = ev.start != null ? ev.start : ev.startDate;
   const end = ev.end != null ? ev.end : ev.endDate;
-  return { id, summary, start, end };
+  // 일반 일정(예약이 아닌 점검·청소·비품 일정)은 설명·장소도 화면에 보여 준다.
+  // 연장·예약 일정은 제목으로 걸러지므로 설명은 그대로 따라가기만 한다.
+  const location = ev.location != null ? ev.location : undefined;
+  const description = ev.description != null ? ev.description : undefined;
+  return { id, summary, start, end, ...(location === undefined ? {} : { location }), ...(description === undefined ? {} : { description }) };
 }
 
 async function main() {

@@ -53,7 +53,7 @@ function authorize({ secret, authorization, headerSecret, bodySecret } = {}) {
 }
 
 // Apps Script가 보내는 이벤트 한 건.
-//   { id, summary|title, start, end, allDay? }
+//   { id, summary|title, start, end, allDay?, location?, description? }
 // start/end 는 'YYYY-MM-DD' 문자열 또는 {date}/{dateTime} 객체, 또는 ISO 문자열.
 // gog(Calendar API) 결과 모양도 그대로 받는다.
 function normalizeEvent(ev) {
@@ -73,6 +73,9 @@ function normalizeEvent(ev) {
   if (ev.status != null) out.status = ev.status;
   if (ev.allDay != null) out.allDay = Boolean(ev.allDay);
   if (ev.location != null) out.location = ev.location;
+  // 일반 일정(예약이 아닌 일정)은 설명·장소를 화면에 그대로 보여 준다.
+  // StayOps 표식([STAYOPS_BOOKING:…])도 여기로 와서 일반 일정에서 걸러진다.
+  if (ev.description != null) out.description = ev.description;
   return out;
 }
 
