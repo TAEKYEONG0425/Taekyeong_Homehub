@@ -120,9 +120,9 @@ async function openCalendar(page, month) {
   return { ok: true, url: check.url, shownMonth: moved || null };
 }
 
-async function readMonth(page, { month } = {}) {
-  const opened = await openCalendar(page, month);
-  if (!opened.ok) return { ok: false, code: opened.code, error: opened.error, url: opened.url };
+// 지금 화면(한 탭)의 달력 칸을 긁어 날짜별 상품으로 묶는다.
+//  tab 'dayuse' 이면 이 탭의 객실(디럭스·미니룸)은 모두 **대실 상품**이다(이름이 같아서 이름으로는 못 가른다).
+async function scrapeMonth(page, { month, tab = 'stay' } = {}) {
   const raw = await page.eval(SCRAPE);
   const days = {};
   let count = 0;
@@ -131,7 +131,7 @@ async function readMonth(page, { month } = {}) {
     const day = dateAttr ? Number(dateAttr.slice(8, 10)) : parsers.dayOf(cell.lines, { month });
     if (!day) continue;
     const date = dateAttr || `${month}-${String(day).padStart(2, '0')}`;
-    const products = parsers.parseKkulstayCell(cell.lines);
+    const products = parsers.parseKkulstayCell(cell.lines, { tab });
     if (!products.length) continue;
     if (!days[date]) days[date] = { products: [] };
     // 같은 칸을 두 번 잡아 같은 상품이 겹치지 않게(잔여 합산이 두 배가 되는 것 방지).
@@ -150,7 +150,47 @@ async function readMonth(page, { month } = {}) {
       url: raw && raw.url,
     };
   }
-  return { ok: true, month, days, url: (raw && raw.url) || opened.url, source: 'executor' };
+  return { ok: true, days, url: (raw && raw.url) || null, via: (raw && raw.via) || null };
+}
+
+// 한 달치 현황 — 숙박 탭을 먼저 읽고, 이어 **대실 탭**도 읽어 더한다(2026-12-13).
+//  대실 탭을 못 열면 숙박 값만 돌려주고 tabs.dayuse 에 이유를 남긴다(숙박 값을 대실로 둔갑시키지 않는다).
+async function readMonth(page, { month } = {}) {
+  const opened = await openCalendar(page, month);
+  if (!opened.ok) return { ok: false, code: opened.code, error: opened.error, url: opened.url };
+  const stay = await scrapeMonth(page, { month, tab: 'stay' });
+  if (!stay.ok) return stay;
+  const out = {
+    ok: true, month, days: stay.days, url: stay.url || opened.url, source: 'executor',
+    tabs: { stay: 'ok', dayuse: null }, warnings: [],
+  };
+  try {
+    const chosen = await chooseTab(page, '대실');
+    if (!chosen) {
+      out.tabs.dayuse = 'tab_not_found';
+      out.warnings.push('꿀스테이 대실 탭을 찾지 못해 대실 현황은 읽지 못했습니다.');
+      return out;
+    }
+    const dayuse = await scrapeMonth(page, { month, tab: 'dayuse' });
+    if (!dayuse.ok) {
+      out.tabs.dayuse = dayuse.code || 'failed';
+      out.warnings.push(`대실 탭을 읽지 못했습니다 — ${dayuse.error || dayuse.code || '알 수 없는 이유'}`);
+      return out;
+    }
+    out.tabs.dayuse = 'ok';
+    for (const [date, day] of Object.entries(dayuse.days || {})) {
+      if (!out.days[date]) out.days[date] = { products: [] };
+      for (const p of day.products || []) {
+        const key = JSON.stringify(p);
+        if (out.days[date].products.some((x) => JSON.stringify(x) === key)) continue;
+        out.days[date].products.push(p);
+      }
+    }
+  } catch (err) {
+    out.tabs.dayuse = 'executor_error';
+    out.warnings.push(`대실 탭을 읽지 못했습니다 — ${String((err && err.message) || err)}`);
+  }
+  return out;
 }
 
 async function selectDates(page, dates, month) {
@@ -185,11 +225,17 @@ async function chooseTab(page, label) {
 // 객실 수·금액 입력 창(구조 미확정, beta) — 찾으면 채우고, 못 찾으면 needs_check.
 // 2026-12-12: 날짜 칸 안의 [변경] 버튼으로 그 날짜의 설정 창이 열리는 화면이 확인되어,
 //   먼저 고른 칸 안의 [변경]을 누르고 창을 찾는다(페이지 전체의 첫 '변경'을 누르면 다른 날짜를 고친다).
-async function applyNumbers(page, { rules, types, dates, month }) {
+async function applyNumbers(page, { rules, types, dates, month, tab = 'stay' }) {
   let via = null;
-  // 대실만 바꾸는 경우에는 [대실] 탭으로 먼저 옴긴다(탭을 바꾸면 달력이 다시 그려져 선택도 다시 한다).
-  if (Array.isArray(types) && types.length === 1 && types[0] === 'dayuse') {
+  // 바꿀 타입의 탭으로 먼저 옮긴다(탭을 바꾸면 달력이 다시 그려져 선택도 다시 한다).
+  //  대실 수량은 **대실 탭 안에서만** 바뀐다 — 숙박 탭에서 대실 줄을 찾으면 못 찾고 멈춘다.
+  if (tab === 'dayuse') {
     await chooseTab(page, '대실');
+    if (Array.isArray(dates) && dates.length) {
+      try { await helpers.selectDays(page, dates, month, { requireText: '잔여|판매|마감' }); } catch (_) { /* 아래에서 다시 고른다 */ }
+    }
+  } else if (tab === 'stay') {
+    await chooseTab(page, '숙박');
     if (Array.isArray(dates) && dates.length) {
       try { await helpers.selectDays(page, dates, month, { requireText: '잔여|판매|마감' }); } catch (_) { /* 아래에서 다시 고른다 */ }
     }
@@ -292,7 +338,15 @@ async function verify(page, { dates, rules, month }) {
     if (!day) { verify.push({ date, ok: false, reason: '다시 읽은 값에 날짜가 없음' }); continue; }
     for (const [type, rule] of Object.entries(rules || {})) {
       const prods = (day.products || []).filter((p) => p.type === type);
-      if (!prods.length) { verify.push({ date, type, ok: true, reason: '이 채널에 없는 상품(적용 대상 아님)' }); continue; }
+      if (!prods.length) {
+        // 상품이 없다고 바로 '대상 아님'으로 넘기지 않는다 — 그 탭을 다시 읽었는지 먼저 본다.
+        // (대실 탭을 못 열었는데 '적용됨'으로 꾸미면 사장님은 안 바뀐 걸 모른다)
+        const tabKey = type === 'dayuse' ? 'dayuse' : 'stay';
+        const tabState = after.tabs ? after.tabs[tabKey] : null;
+        if (tabState && tabState !== 'ok') verify.push({ date, type, ok: false, reason: '해당 탭을 다시 읽지 못함' });
+        else verify.push({ date, type, ok: true, reason: '이 채널에 없는 상품(적용 대상 아님)' });
+        continue;
+      }
       if (rule.open === false && !prods.every((p) => p.open === false)) verify.push({ date, type, ok: false, reason: '아직 닫히지 않음' });
       else if (rule.open === true && !prods.some((p) => p.open === true)) verify.push({ date, type, ok: false, reason: '아직 열리지 않음' });
       else if (rule.price != null && !prods.some((p) => p.price === rule.price)) verify.push({ date, type, ok: false, reason: '금액 미반영' });
@@ -305,7 +359,16 @@ async function verify(page, { dates, rules, month }) {
 
 async function apply(page, { dates, rules, allowWrite, month } = {}) {
   if (!allowWrite) return { ok: false, code: 'not_allowed', error: '쓰기 허용(--allow-live)이 없어 실행하지 않았습니다.' };
-  const types = Object.keys(rules || {});
+  // 화면 [-] 를 0실까지 내리면 `{open:false, allotment:0}` 이 온다 — 0실 저장은 마감이 아니라서
+  //  그때는 마감 버튼([숙박 마감]/[대실 마감])으로 닫는다.
+  const wanted = {};
+  for (const [type, rule] of Object.entries(rules || {})) {
+    const r = { ...rule };
+    if (r.open === false && r.allotment === 0 && r.price == null) delete r.allotment;
+    wanted[type] = r;
+  }
+  rules = wanted;
+  const types = Object.keys(rules);
   if (types.length === 0) return { ok: false, code: 'no_rules', error: '바꿀 항목이 없습니다.' };
   const opens = types.filter((t) => rules[t].open === true).length;
   const closes = types.filter((t) => rules[t].open === false).length;
@@ -319,18 +382,20 @@ async function apply(page, { dates, rules, allowWrite, month } = {}) {
   if (!sel.ok) {
     return { ok: false, code: 'select_failed', error: sel.reason || '판매캘린더에서 날짜를 선택하지 못했습니다.', evidence: await helpers.evidence(page) };
   }
-  const tabs = [];
-  if (types.some((t) => t !== 'dayuse')) tabs.push('stay');
-  if (types.includes('dayuse')) tabs.push('dayuse');
-
-  const needsNumbers = types.some((t) => rules[t].allotment != null || rules[t].price != null);
-  let done = null;
-  if (needsNumbers) {
-    done = await applyNumbers(page, { rules, types, dates, month: monthOf });
-    if (!done.ok) return { ...done, partial: { selected: sel.hits, selectedVia: sel.via } };
-  } else {
-    done = await applyOpenClose(page, { tabs, open: closes === 0, dates, month: monthOf });
-    if (!done.ok) return { ...done, partial: { selected: sel.hits, selectedVia: sel.via } };
+  // 숙박·대실은 탭이 달라서 **탭별로 나눠** 실행한다(대실은 대실 탭에서만 바뀐다).
+  const groups = { stay: {}, dayuse: {} };
+  for (const type of types) groups[type === 'dayuse' ? 'dayuse' : 'stay'][type] = rules[type];
+  const tabList = ['stay', 'dayuse'].filter((t) => Object.keys(groups[t]).length > 0);
+  const steps = [];
+  for (const tab of tabList) {
+    const sub = groups[tab];
+    const subTypes = Object.keys(sub);
+    const needsNumbers = subTypes.some((t) => sub[t].allotment != null || sub[t].price != null);
+    const done = needsNumbers
+      ? await applyNumbers(page, { rules: sub, types: subTypes, dates, month: monthOf, tab })
+      : await applyOpenClose(page, { tabs: [tab], open: closes === 0, dates, month: monthOf });
+    if (!done.ok) return { ...done, partial: { selected: sel.hits, selectedVia: sel.via, steps } };
+    steps.push({ tab, ...done });
   }
   const v = await verify(page, { dates, rules, month: monthOf });
   const allOk = v.verify.length > 0 && v.verify.every((x) => x.ok);
@@ -340,7 +405,7 @@ async function apply(page, { dates, rules, allowWrite, month } = {}) {
     evidence: {
       live: v.after && v.after.ok ? { month: monthOf, days: v.after.days, url: v.after.url, source: 'executor' } : null,
       verification: v.verify,
-      steps: { selected: sel.hits, selectedVia: sel.via, tabs, ...done },
+      steps: { selected: sel.hits, selectedVia: sel.via, tabs: tabList, steps },
       note: allOk
         ? '실행 후 재조회에서 변경이 확인되었습니다.'
         : (v.unknown
