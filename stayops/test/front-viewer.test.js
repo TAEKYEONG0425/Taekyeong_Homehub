@@ -13,6 +13,7 @@ const net = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const hubMod = require('../lib/front-viewer/hub');
 
 const ROOT = path.join(__dirname, '..');
@@ -483,6 +484,182 @@ test('프런트 화면: /front-viewer/ 는 1번 창(보기+터치) 화면을 연
   assert.match(slim, /getBoundingClientRect/, '터치 좌표는 화면 사각형 기준 0~1 비율');
 });
 
+// 1번 창 페이지의 스크립트를 가짜 DOM 위에서 그대로 돌린다 — 크롭 상수·좌표 역보정·재연결을
+//  HTML 문자열이 아니라 **실제 계산 결과**로 확인하기 위해서다(그림·네트워크는 건드리지 않는다).
+function loadFrontViewerPage(html) {
+  const script = String(html).match(/<script>([\s\S]*?)<\/script>/)[1];
+  const els = new Map();
+  const listeners = { document: {}, window: {} };
+  const initialClass = (id) => {
+    const m = String(html).match(new RegExp(`<img[^>]*id="${id}"[^>]*class="([^"]*)"`));
+    return m ? m[1].split(/\s+/).filter(Boolean) : [];
+  };
+  function makeEl(id) {
+    const handlers = {};
+    const classes = new Set(initialClass(id));
+    let src = '';
+    let sets = 0;
+    const el = {
+      id, style: {}, hidden: false, textContent: '', offsetWidth: 0,
+      complete: false, naturalWidth: 0, onload: null, onerror: null, handlers,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      has: (c) => classes.has(c),
+      srcSets: () => sets,
+      addEventListener(type, fn) { (handlers[type] = handlers[type] || []).push(fn); },
+      getAttribute(name) { return name === 'src' ? (src || null) : null; },
+      removeAttribute() { src = ''; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 390, height: 844 }; },
+    };
+    Object.defineProperty(el, 'src', { get: () => src, set: (v) => { src = v; sets += 1; } });
+    return el;
+  }
+  const document = {
+    visibilityState: 'visible',
+    getElementById(id) { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); },
+    addEventListener(type, fn) { (listeners.document[type] = listeners.document[type] || []).push(fn); },
+  };
+  const window = {
+    addEventListener(type, fn) { (listeners.window[type] = listeners.window[type] || []).push(fn); },
+  };
+  const state = { status: { connected: true, slots: { smp: { selected: true, live: true } } } };
+  const sandbox = {
+    window, document, console, Date, JSON, Math, Promise, Object, Array, String, Number, RegExp,
+    setTimeout, clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(state.status) }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(script, sandbox, { filename: 'front-viewer/index.html' });
+  return {
+    els,
+    get: (id) => els.get(id),
+    setStatus: (s) => { state.status = s; },
+    fire: (scope, type, ev = {}) => {
+      const fns = (scope === 'document' ? listeners.document : listeners.window)[type] || [];
+      for (const fn of fns) fn(ev);
+    },
+    crop: window.__frontViewerCrop,
+  };
+}
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('프런트 화면: 1번 창은 16개 객실 타일(501~509·301~309)만 남기고 잘라 낸다', async () => {
+  const { body } = await api('/front-viewer/');
+  const page = loadFrontViewerPage(body);
+  const c = page.crop;
+  assert.ok(c, '크롭 상수가 내보내져야 한다');
+  // 사진 실측값 — 501~509 윗줄·301~309 아랫줄만 남기고 왼쪽 표·아래 여백·오른쪽 메뉴바를 잘라 낸다.
+  assert.equal(c.CROP_X, 0.126);
+  assert.equal(c.CROP_Y, 0.100);
+  assert.equal(c.CROP_W, 0.838);
+  assert.equal(c.CROP_H, 0.458);
+  // 크롭 값이 화면(#screen·#screenBuf)에 그대로 적용된다 — 그림을 키우고 왼쪽·위를 밀어 낸다.
+  const left = `${-(0.126 / 0.838) * 100}%`;
+  const top = `${-(0.100 / 0.458) * 100}%`;
+  const width = `${(1 / 0.838) * 100}%`;
+  const height = `${(1 / 0.458) * 100}%`;
+  for (const id of ['screen', 'screenBuf']) {
+    const el = page.get(id);
+    assert.equal(el.style.left, left, `${id} left`);
+    assert.equal(el.style.top, top, `${id} top`);
+    assert.equal(el.style.width, width, `${id} width`);
+    assert.equal(el.style.height, height, `${id} height`);
+  }
+  // 상수는 '덜 잘라 내고 더 남기는' 쪽으로 어긋나면 안 된다 — 타일 밖(표·메뉴바)이 다시 보인다.
+  assert.equal(c.CROP_X > 0.10 && c.CROP_X < 0.15, true, `CROP_X=${c.CROP_X}`);
+  assert.equal(c.CROP_X + c.CROP_W > 0.95 && c.CROP_X + c.CROP_W < 0.98, true, '오른쪽 메뉴바는 밖으로');
+  assert.equal(c.CROP_Y + c.CROP_H < 0.60, true, '아래 빈 여백은 밖으로');
+});
+
+test('프런트 화면: 터치 좌표는 보이는 크롭 영역 기준으로 원본 좌표(0~1)로 되돌린다', async () => {
+  const { body } = await api('/front-viewer/');
+  const page = loadFrontViewerPage(body);
+  const { CROP_X, CROP_Y, CROP_W, CROP_H, toOrig } = page.crop;
+  assert.equal(typeof toOrig, 'function');
+  // 화면 왼쪽 위(0,0) = 원본 크롭 시작점, 오른쪽 아래(1,1) = 크롭 끝점.
+  const topLeft = toOrig(0, 0);
+  assert.equal(topLeft.x, CROP_X);
+  assert.equal(topLeft.y, CROP_Y);
+  const bottomRight = toOrig(1, 1);
+  assert.equal(bottomRight.x, CROP_X + 1 * CROP_W);
+  assert.equal(bottomRight.y, CROP_Y + 1 * CROP_H);
+  const half = toOrig(0.5, 0.5);
+  assert.equal(half.x, CROP_X + 0.5 * CROP_W);
+  assert.equal(half.y, CROP_Y + 0.5 * CROP_H);
+  // 화면 가운데를 누르면 원본 프레임 가운데(0.5, 0.5) 근처로 간다 — 크롭만 하고 배율을 안 되돌리면 어긋난다.
+  assert.equal(Math.abs(half.x - 0.545) < 0.06, true, `가운데 x=${half.x}`);
+  assert.equal(Math.abs(half.y - 0.329) < 0.06, true, `가운데 y=${half.y}`);
+  // 범위를 벗어난 비율은 0~1 로 잘린다.
+  const outlier = toOrig(-3, 9);
+  assert.equal(outlier.x, topLeft.x);
+  assert.equal(outlier.y, bottomRight.y);
+  const outlier2 = toOrig(9, -3);
+  assert.equal(outlier2.x, bottomRight.x);
+  assert.equal(outlier2.y, topLeft.y);
+});
+
+test('프런트 화면: 백그라운드 복귀 재연결 — 새 프레임이 그려진 뒤에만 층을 바꿔 검은 화면이 없다', async () => {
+  const { body } = await api('/front-viewer/');
+  const page = loadFrontViewerPage(body);
+  await sleepMs(40);   // 첫 상태 확인 → 뒤 층에 스트림 연결
+  const a = page.get('screen');
+  const b = page.get('screenBuf');
+  const first = a.getAttribute('src') ? a : b;
+  assert.match(String(first.getAttribute('src')), /^\/api\/front-viewer\/stream\/smp\?t=\d+$/, '스트림은 뒤 층에 받는다');
+  // 첫 프레임이 그려지면(onload) 그 층이 앞으로 나오고, 이전 층은 감추고 연결을 닫는다.
+  first.onload();
+  const frontEl = a.has('off') ? b : a;
+  const backEl = frontEl === a ? b : a;
+  assert.equal(frontEl.has('off'), false, '그려진 층이 보인다');
+  assert.equal(backEl.has('off'), true, '이전 층은 감춘다');
+  assert.equal(backEl.getAttribute('src'), null, '이전 스트림은 닫는다');
+  const beforeSets = backEl.srcSets();
+  // 복귀(focus) → 300ms 디바운스 → 뒤 층에 새 스트림. 그 사이에도 앞 층은 감추지 않는다.
+  page.fire('window', 'focus');
+  await sleepMs(150);
+  assert.equal(backEl.srcSets(), beforeSets, '디바운스 전에는 새로 붙지 않는다');
+  assert.equal(frontEl.has('off'), false, '재연결 중에도 이전 화면이 그대로 보인다');
+  await sleepMs(260);
+  assert.equal(backEl.srcSets(), beforeSets + 1, '디바운스 뒤 한 번 붙는다');
+  assert.match(String(backEl.getAttribute('src')), /\?t=\d+/, '새 시각으로 다시 연결한다');
+  assert.equal(backEl.src, backEl.getAttribute('src'));
+  assert.equal(frontEl.has('off'), false, '새 프레임이 그려지기 전에는 이전 화면을 감추지 않는다(검은 화면 없음)');
+  assert.notEqual(frontEl.getAttribute('src'), null, '이전 화면도 살아 있다');
+  // 새 층이 그려진 뒤에야 바꾼다.
+  backEl.onload();
+  assert.equal(backEl.has('off'), false);
+  assert.equal(frontEl.has('off'), true);
+  assert.equal(frontEl.getAttribute('src'), null);
+});
+
+test('프런트 화면: 복귀 이벤트(visibilitychange·pageshow·focus)는 300ms 로 모아 한 번만 재연결한다', async () => {
+  const { body } = await api('/front-viewer/');
+  const page = loadFrontViewerPage(body);
+  await sleepMs(40);
+  const a = page.get('screen');
+  const b = page.get('screenBuf');
+  (a.getAttribute('src') ? a : b).onload();
+  const frontEl = a.has('off') ? b : a;
+  const backEl = frontEl === a ? b : a;
+  const beforeSets = backEl.srcSets();
+  assert.equal(page.crop.RECONNECT_DEBOUNCE_MS, 300);
+  // 앱을 내렸다 올리면 세 이벤트가 거의 같이 온다 — 그래도 한 번만 붙는다.
+  page.fire('document', 'visibilitychange', {});
+  page.fire('window', 'pageshow', { persisted: true });
+  page.fire('window', 'focus', {});
+  await sleepMs(120);
+  assert.equal(backEl.srcSets(), beforeSets, '아직 300ms 가 안 지났다');
+  await sleepMs(300);
+  assert.equal(backEl.srcSets(), beforeSets + 1, '세 이벤트가 한 번으로 모인다');
+  assert.equal(frontEl.has('off'), false, '재연결 중에도 화면은 그대로');
+});
+
 test('프런트 화면: /cctv/bright/ 는 2번 창 16:9 읽기 전용 화면을 연다', async () => {
   const { status, body } = await api('/cctv/bright/');
   assert.equal(status, 200);
@@ -516,6 +693,12 @@ test('프런트 화면: /cctv/bright/ 는 2번 창 16:9 읽기 전용 화면을 
 });
 
 test('프런트 화면: MJPEG 스트림이 경계선과 JPEG 프레임을 내보낸다', async () => {
+  // 2번 창은 시청 중일 때만 프레임이 올라온다 — 시청을 시작하고 프레임을 하나 보낸 뒤에 연다.
+  await postJson('/api/front-viewer/watch', { slot: 'cctv', action: 'start' });
+  agent.send({
+    type: 'frame', slot: 'cctv', seq: 10, at: new Date().toISOString(),
+    width: 640, height: 360, format: 'jpeg', data: fakeJpeg(0x5a, 800).toString('base64'),
+  });
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 6000);
   const res = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/front-viewer/stream/cctv`, { signal: ctrl.signal });
