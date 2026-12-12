@@ -76,6 +76,40 @@ function parseSessions(s) {
 
 function log(opts, ...args) { if (!opts.quiet) console.log(...args); }
 
+// 작업 하나를 실행해도 되는지 먼저 본다(claim 전).
+//  - skip:true  → 이 실행기는 처리하지 않는다(claim조차 하지 않는다). 예: 세션 없는 채널.
+//  - ok:false   → 작업 자체가 잘못됐다. claim은 하되 '실패 + 이유'로 닫는다.
+//    (큐에 영원히 매달려 다른 실행기를 계속 막는 일을 막는다.)
+function validateJob(job, sessions = {}) {
+  if (!job || !job.id) return { ok: false, code: 'bad_job', error: '작업 정보가 없습니다.' };
+  const actions = ['close-today', 'open-today', 'sync', 'bulk-apply'];
+  if (!actions.includes(job.action)) {
+    return { ok: false, code: 'unknown_action', error: `알 수 없는 작업입니다: ${job.action || '(없음)'} (${actions.join(' / ')})` };
+  }
+  const isYmd = (s) => {
+    const v = String(s || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const y = Number(v.slice(0, 4)), m = Number(v.slice(5, 7)), d = Number(v.slice(8, 10));
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  };
+  if (!isYmd(job.date)) return { ok: false, code: 'bad_date', error: `작업 날짜가 올바르지 않습니다: ${job.date || '(없음)'}` };
+  if (job.action === 'bulk-apply') {
+    const dates = Array.isArray(job.dates) ? job.dates : [];
+    if (!dates.length) return { ok: false, code: 'bad_plan', error: 'bulk-apply 작업에 날짜(dates)가 없습니다 — 서버에서 다시 만들어 주세요.' };
+    const bad = dates.find((d) => !isYmd(d));
+    if (bad) return { ok: false, code: 'bad_date', error: `bulk-apply 날짜가 올바르지 않습니다: ${bad}` };
+    const rules = job.roomRules || {};
+    if (!Object.keys(rules).length) return { ok: false, code: 'bad_plan', error: 'bulk-apply 작업에 객실 타입 규칙(roomRules)이 없습니다.' };
+  }
+  // --sessions 로 '없다'고 명시한 채널은 가져가지 않는다 — 다른 실행기가 해야 한다.
+  if (sessions && sessions[job.channel] === false) {
+    return { ok: false, skip: true, code: 'no_session', error: `이 실행기는 ${job.channel} 로그인 세션이 없다고 보고했습니다 — 세션이 있는 다른 실행기가 처리해야 합니다.` };
+  }
+  return { ok: true };
+}
+
 function makeApi({ baseUrl, token }) {
   return async function api(p, { method = 'GET', body = null, timeoutMs = 15000 } = {}) {
     const ctrl = new AbortController();
@@ -174,6 +208,11 @@ async function runOnce(opts, ctx = {}) {
       summary.skipped.push({ id: job.id, channel: job.channel, action: job.action, reason: 'safe-mode: 실제 마감/열기는 사람이 붙은 실행기에서만' });
       continue;
     }
+    const check = validateJob(job, sessions);
+    if (!check.ok && check.skip) {
+      summary.skipped.push({ id: job.id, channel: job.channel, action: job.action, reason: `no-session: ${check.error}` });
+      continue;
+    }
     let lease;
     try {
       lease = await api(`/api/channels/jobs/${encodeURIComponent(job.id)}/claim`, { method: 'POST', body: { bridgeId, leaseMs: 120000 } });
@@ -183,23 +222,43 @@ async function runOnce(opts, ctx = {}) {
     }
     summary.claimed += 1;
     const jobId = lease.jobId || job.id;
+    const leased = {
+      ...job,
+      plan: lease.plan || job.plan,
+      dates: lease.dates || job.dates,
+      roomRules: lease.roomRules || job.roomRules,
+      remaining: lease.remaining == null ? job.remaining : lease.remaining,
+    };
+    const finish = (body) => api(`/api/channels/jobs/${encodeURIComponent(jobId)}/complete`, { method: 'POST', body });
+    if (!check.ok) {
+      // 작업 자체가 잘못됨 — 사이트를 건드리지 않고 실패로 닫는다.
+      summary.failed += 1;
+      summary.errors.push(`job ${jobId}: ${check.error}`);
+      try { await finish({ leaseToken: lease.leaseToken, ok: false, applied: false, error: check.error, evidence: { code: check.code, jobId, channel: job.channel } }); } catch (err) { summary.errors.push(`complete ${jobId}: ${err.message}`); }
+      continue;
+    }
     try {
       await api(`/api/channels/jobs/${encodeURIComponent(jobId)}/heartbeat`, { method: 'POST', body: { leaseToken: lease.leaseToken } });
-      const result = await executeJob({ ...job, plan: lease.plan || job.plan }, { allowLive, driver, sessions, log: (m) => log(opts, m) });
-      await api(`/api/channels/jobs/${encodeURIComponent(jobId)}/complete`, {
-        method: 'POST',
-        body: {
-          leaseToken: lease.leaseToken,
-          ok: result.ok === true,
-          applied: result.applied === true,
-          evidence: result.evidence || null,
-          error: result.error || null,
-        },
+      const result = await executeJob(leased, { allowLive, driver, sessions, log: (m) => log(opts, m) });
+      await finish({
+        leaseToken: lease.leaseToken,
+        ok: result.ok === true,
+        applied: result.applied === true,
+        evidence: result.evidence || null,
+        error: result.error || null,
       });
       if (result.ok) summary.done += 1; else summary.failed += 1;
     } catch (err) {
+      // 드라이버가 던진 오류도 '실패'로 큐에 닫는다 — lease 만료까지 매달리지 않게.
       summary.failed += 1;
       summary.errors.push(`job ${jobId}: ${err.message}`);
+      try {
+        await finish({
+          leaseToken: lease.leaseToken, ok: false, applied: false,
+          error: String(err.message || err).slice(0, 300),
+          evidence: { code: err.timeout ? 'timeout' : 'driver_error', jobId, channel: job.channel },
+        });
+      } catch (e2) { summary.errors.push(`complete ${jobId}: ${e2.message}`); }
     }
   }
   return summary;
@@ -291,4 +350,4 @@ if (require.main === module) {
   main().catch(err => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });
 }
 
-module.exports = { runOnce, makeApi, parseArgs, parseSessions, loadToken, VERSION };
+module.exports = { runOnce, makeApi, parseArgs, parseSessions, loadToken, validateJob, VERSION };

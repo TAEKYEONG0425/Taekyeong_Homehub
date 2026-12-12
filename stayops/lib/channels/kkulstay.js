@@ -6,6 +6,7 @@
 //   - 오늘 대실 표: 디럭스 잔여 2, 「마감 3시간 STAY」 / 버튼 「대실 판매」 「대실 마감」
 
 const bulkPlan = require('./bulk-plan');
+const validateInput = require('./validate');
 
 module.exports = {
   id: 'kkulstay',
@@ -67,4 +68,6 @@ module.exports = {
     }
     return null;
   },
+  // 공통 입력 검증(5개 예약처가 같은 규칙) — queue가 작업을 만들기 전에 부른다.
+  validate(action, ctx) { return validateInput.validate(action, ctx); },
 };

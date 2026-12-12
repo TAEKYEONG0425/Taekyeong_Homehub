@@ -175,6 +175,44 @@ test('pushWrite: {ok:true}면 성공, 요청 본문은 {secret,eventId,newSummar
   assert.deepEqual(received[0].body, { secret: SECRET, eventId: 'ev_1', newSummary: '509미니-차유미(때)차 3257. 미리주차' });
 });
 
+test('pushWrite(create): 요청 본문은 {action,summary,date,endDate,allDay,key,description} 계약을 지킨다', async () => {
+  received.length = 0;
+  const r = await calwebhook.pushWrite({ enabled: true, url: WEBHOOK_URL, secret: SECRET }, {
+    kind: 'create', bookingId: 'B0009', summary: '301디럭스-테스트(현)',
+    date: '2026-12-12', endDate: '2026-12-14', marker: '[STAYOPS_BOOKING:B0009]',
+    description: '[STAYOPS_BOOKING:B0009]',
+  });
+  assert.equal(r.ok, true);
+  const body = received[0].body;
+  assert.equal(body.action, 'create');
+  assert.equal(body.summary, '301디럭스-테스트(현)');
+  assert.equal(body.date, '2026-12-12');
+  assert.equal(body.endDate, '2026-12-14');
+  assert.equal(body.allDay, true);
+  assert.equal(body.key, 'B0009');
+  assert.match(body.description, /\[STAYOPS_BOOKING:B0009\]/);
+});
+
+test('pushWrite: 날짜가 실제 달력에 없으면 Apps Script로 보내지 않고 bad_date', async () => {
+  received.length = 0;
+  const cfg = { enabled: true, url: WEBHOOK_URL, secret: SECRET };
+  assert.equal((await calwebhook.pushWrite(cfg, { kind: 'create', summary: 'x', date: '2027-02-30' })).error, 'bad_date');
+  assert.equal((await calwebhook.pushWrite(cfg, { kind: 'create', summary: 'x', date: '2026-12-12', endDate: '2026-12-11' })).ok, true, '끝이 시작보다 빠르면 endDate를 빼고 보낸다');
+  assert.equal(received[0].body.endDate, undefined);
+  assert.equal((await calwebhook.pushWrite(cfg, { kind: 'extension', action: 'upsert', bookingId: 'B1', summary: '301호 연장', date: '2026-13-01' })).error, 'bad_date');
+  assert.equal((await calwebhook.pushWrite(cfg, { kind: 'create', summary: '', date: '2026-12-12' })).error, 'no_new_summary');
+});
+
+test('pushWrite: 요약이 너무 길면 잘라서 보낸다(Apps Script 실패 방지)', async () => {
+  received.length = 0;
+  const long = '가'.repeat(400);
+  const r = await calwebhook.pushWrite({ enabled: true, url: WEBHOOK_URL, secret: SECRET }, {
+    kind: 'create', summary: long, date: '2026-12-12', bookingId: 'B0010',
+  });
+  assert.equal(r.ok, true);
+  assert.equal(received[0].body.summary.length, 200);
+});
+
 test('pushWrite: {ok:false,error:event_not_found}는 실패로 돌려준다', async () => {
   mockMode = 'not_found';
   const cfg = { enabled: true, url: WEBHOOK_URL, secret: SECRET, source: 'test' };

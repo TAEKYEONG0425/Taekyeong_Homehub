@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const cdp = require('./cdp');
 const pageAgent = require('./page-agent');
+const guards = require('./guards');
 const sites = require('./sites');
 
 const TYPES = ['deluxe', 'mini', 'dayuse'];
@@ -85,19 +86,42 @@ async function withPage(channelId, opts, fn) {
 }
 
 // 로그인 보장: 세션이 죽었으면 저장된 계정으로 1회 시도.
+//  - 캡차·2단계 인증·계정 잠김 화면이면 아이디/비밀번호를 넣지 않고 그 이유를 돌려준다.
+//  - 실패하면 페이지 글자를 다시 읽어 captcha_required / otp_required / bad_credentials
+//    같은 구체적인 코드를 남긴다(단순 session_expired 로 뭉개지 않는다).
 async function ensureSession(page, site, opts) {
   // 먼저 파트너센터로 들어가서 세션이 살아 있는지 본다.
   // (안 들어가고 isLoggedIn을 부르면 about:blank를 보고 '세션 없음'으로 잘못 판단한다.)
   try { await page.goto(site.partnerUrl, { settleMs: 2000 }); } catch (err) { /* 아래 판단에서 걸러진다 */ }
   const first = await site.isLoggedIn(page);
   if (first.ok) return { ok: true, loggedIn: false, url: first.url };
+  const state = await guards.readLoginState(page);
+  const pre = guards.classifyLoginPage(state, site.name);
+  // 자동으로 풀면 안 되는 관문(캡차·2단계·잠금)은 시도조차 하지 않는다.
+  if (pre.code === 'captcha_required' || pre.code === 'otp_required' || pre.code === 'account_locked') {
+    return { ok: false, code: pre.code, error: pre.error, hint: pre.hint, url: state.url };
+  }
   const secrets = (opts.secrets || {})[site.id] || {};
   if (!secrets.loginId || !secrets.password) {
-    return { ok: false, code: 'session_expired', error: first.reason || '로그인 세션이 없습니다.', hint: 'StayOps 설정 → 채널 파트너 계정에 아이디/비밀번호를 넣어 주세요.' };
+    return {
+      ok: false, code: pre.code === 'login_failed' ? 'session_expired' : pre.code,
+      error: first.reason || pre.error,
+      hint: pre.hint || 'StayOps 설정 → 채널 파트너 계정에 아이디/비밀번호를 넣어 주세요.',
+    };
   }
-  const login = await site.login(page, { loginId: secrets.loginId, password: secrets.password });
+  let login = null;
+  try {
+    login = await site.login(page, { loginId: secrets.loginId, password: secrets.password });
+  } catch (err) {
+    const why = await guards.explainLoginFailure(page, site.name, {
+      code: err.timeout ? 'login_timeout' : null,
+      reason: `${site.name}: 로그인 중 오류 — ${err.message}`,
+    });
+    return { ok: false, code: why.code, error: why.error, hint: why.hint };
+  }
   if (!login || !login.ok) {
-    return { ok: false, code: 'session_expired', error: (login && login.reason) || first.reason || '로그인에 실패했습니다.', hint: '파트너센터에서 비밀번호/추가 인증을 확인해 주세요.' };
+    const why = await guards.explainLoginFailure(page, site.name, login);
+    return { ok: false, code: why.code, error: why.error || first.reason || '로그인에 실패했습니다.', hint: why.hint };
   }
   return { ok: true, loggedIn: true, url: login.url };
 }
@@ -136,7 +160,7 @@ async function runJob(job, opts = {}) {
         action: job.action,
         startedAt,
         checkedAt: new Date().toISOString(),
-        session: { ok: Boolean(session.ok), loggedIn: Boolean(session.loggedIn) },
+        session: { ok: Boolean(session.ok), loggedIn: Boolean(session.loggedIn), code: session.code || null },
       };
 
       if (!session.ok) {
@@ -144,10 +168,11 @@ async function runJob(job, opts = {}) {
         try { await page.waitFor('document.body.innerText.trim().length > 100', { timeoutMs: 6000 }); } catch (_) { /* 무시 */ }
         await cdp.sleep(1200);
         shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-session.png`)).catch(() => null);
+        const code = session.code || 'session_expired';
         return {
-          ok: false, applied: false, code: 'session_expired',
+          ok: false, applied: false, code,
           error: `${site.name}: ${session.error}`,
-          evidence: { ...baseEvidence, code: 'session_expired', hint: session.hint || null, screenshot: shot },
+          evidence: { ...baseEvidence, code, hint: session.hint || null, screenshot: shot },
         };
       }
 
@@ -156,7 +181,7 @@ async function runJob(job, opts = {}) {
         const read = await site.readMonth(page, { month, date: job.date });
         shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-read.png`)).catch(() => null);
         if (!read.ok) {
-          return { ok: false, applied: false, code: read.code || 'read_failed', error: read.error || '읽기 실패', evidence: { ...baseEvidence, code: read.code || 'read_failed', url: read.url || null, screenshot: shot } };
+          return { ok: false, applied: false, code: read.code || 'read_failed', error: read.error || '읽기 실패', evidence: { ...baseEvidence, code: read.code || 'read_failed', url: read.url || null, detail: read.detail || null, screenshot: shot } };
         }
         return {
           ok: true, applied: false,

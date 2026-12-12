@@ -138,6 +138,7 @@ test('+ 예약 추가: 즉시 캘린더에 종일 일정을 만들고 eventId를
   assert.equal(req.date, '2027-08-01');
   assert.equal(req.endDate, '2027-08-03');
   assert.match(String(req.description), new RegExp(`\\[STAYOPS_BOOKING:${b.id}\\]`));
+  assert.equal(req.key, b.id, 'Apps Script가 같은 예약의 중복 생성을 막도록 key를 함께 보낸다');
   // 저장된 예약에도 eventId가 남아 이후 변경이 같은 일정을 고친다
   const saved = await bookingById(b.id);
   assert.equal(saved.calendarEventId, b.calendarCreate.eventId);
@@ -289,4 +290,56 @@ test('create 응답에 eventId가 없으면 pending으로 남긴다 (옛 Apps Sc
   assert.equal(w.status, 'pending');
   assert.equal(w.lastError, 'no_event_id');
   mockMode = 'ok';
+});
+
+// ---- 6) 입구 검증·중복 방지 ----
+test('예약 추가: 달력에 없는 날짜(2027-02-30)는 400 bad_date로 막는다', async () => {
+  const bad = await api('/api/bookings', json({
+    roomId: 'R301', typeId: 'DLX', channel: 'cash', guestName: '날짜오류',
+    checkIn: '2027-02-30', checkOut: '2027-03-02',
+  }));
+  assert.equal(bad.status, 400, JSON.stringify(bad.body));
+  assert.equal(bad.body.code, 'bad_date');
+  // 시각이 붙은 날짜(ISO)는 날짜만 잘라 저장한다 — 만들 때는 받아 준다.
+  const isoCheckIn = await api('/api/bookings', json({
+    roomId: 'R302', typeId: 'DLX', channel: 'cash', guestName: '날짜시각',
+    checkIn: '2027-03-01T15:00:00', checkOut: '2027-03-02',
+  }));
+  assert.equal(isoCheckIn.status, 201, JSON.stringify(isoCheckIn.body));
+  assert.equal(isoCheckIn.body.checkIn, '2027-03-01', '시각은 떼고 날짜만 저장');
+  // 목 서버로 create가 나가지 않았다(잘못된 날짜)
+  assert.equal(received.filter(x => x.summary && x.summary.includes('날짜오류')).length, 0);
+});
+
+test('생성 응답이 늦어 eventId가 비어도, 표식([STAYOPS_BOOKING]) 일정이 먼저 보이면 연결만 한다(중복 생성 금지)', async () => {
+  mockMode = 'no_id';
+  const b = await createBooking({
+    roomId: 'R305', typeId: 'DLX', channel: 'cash', guestName: '늦은일정',
+    checkIn: '2027-09-01', checkOut: '2027-09-02',
+  });
+  assert.equal(b.calendarEventId, null, '응답에 eventId가 없어 비어 있음');
+  mockMode = 'ok';
+  const r = await fetch(BASE + '/api/calendar/webhook-sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Stayops-Cal-Secret': SECRET },
+    body: JSON.stringify({
+      mode: 'changes',
+      window: { from: '2027-09-01', to: '2027-09-03' },
+      events: [{
+        id: 'evt-late-1', summary: '305디럭스-늦은일정(현)',
+        start: '2027-09-01', end: '2027-09-02',
+        description: `[STAYOPS_BOOKING:${b.id}]`,
+      }],
+    }),
+  });
+  const body = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(body));
+  assert.equal(body.counts.created, 0, '같은 예약을 또 만들면 안 됨');
+  assert.equal(body.counts.linked, 1);
+  assert.equal(body.linked[0].id, b.id);
+  const saved = await bookingById(b.id);
+  assert.equal(saved.calendarEventId, 'evt-late-1', '늦게 도착한 일정만 연결');
+  const sameGuest = (await api('/api/bookings?from=2027-08-31&to=2027-09-03')).body
+    .filter(x => x.guestName === '늦은일정' && x.status === 'confirmed');
+  assert.equal(sameGuest.length, 1, '중복 예약이 생기면 안 됨');
 });

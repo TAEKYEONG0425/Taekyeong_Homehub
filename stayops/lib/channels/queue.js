@@ -46,7 +46,7 @@ function hasOpenDuplicate(state, { channel, action, date, dates, rules }) {
   });
 }
 
-function createJobs(state, { channels = [], action, date, dates = null, rules = null, dryRun = false, approved = false, requestedBy = 'ui', note = null }) {
+function createJobs(state, { channels = [], action, date, dates = null, rules = null, remaining = null, dryRun = false, approved = false, requestedBy = 'ui', note = null }) {
   ensureState(state);
   if (!ACTIONS.includes(action)) throw new Error(`알 수 없는 작업입니다: ${action}`);
   if (!date) throw new Error('date가 필요합니다.');
@@ -54,6 +54,15 @@ function createJobs(state, { channels = [], action, date, dates = null, rules = 
   const skipped = [];
   const now = Date.now();
   for (const adapter of channels) {
+    // 채널별 공통 입력 검증 — 잘못된 날짜·규칙은 작업을 만들지 않고 이유를 남긴다.
+    // (5개 어댑터가 lib/channels/validate.js 한 곳의 같은 규칙을 쓴다.)
+    const input = adapter.validate
+      ? adapter.validate(action, { date, dates, rules, remaining })
+      : { ok: true };
+    if (input.ok === false) {
+      skipped.push({ channel: adapter.id, reason: 'invalid', code: input.code || 'invalid', error: input.error || '입력이 올바르지 않습니다.' });
+      continue;
+    }
     if (hasOpenDuplicate(state, { channel: adapter.id, action, date, dates, rules })) { skipped.push({ channel: adapter.id, reason: 'duplicate' }); continue; }
     const plan = adapter.plan(action, { date, dates, rules });
     if (!plan) { skipped.push({ channel: adapter.id, reason: 'no-plan' }); continue; }
@@ -67,6 +76,8 @@ function createJobs(state, { channels = [], action, date, dates = null, rules = 
       // bulk-apply 전용 — 날짜 배열과 타입별 규칙(다른 동작이면 null).
       dates: Array.isArray(dates) && dates.length ? dates.slice() : null,
       roomRules: action === 'bulk-apply' ? (rules || null) : null,
+      // open-today 전용 — 열어 둘 객실 수(없으면 실행기가 1로 본다).
+      remaining: remaining == null ? null : Number(remaining),
       dryRun: Boolean(dryRun),
       approved: Boolean(approved),
       status,
@@ -134,7 +145,7 @@ function claimJob(state, id, { bridgeId = null, leaseMs = LEASE_MS, now = Date.n
   job.claimedBy = bridgeId;
   job.attempts += 1;
   job.updatedAt = new Date(now).toISOString();
-  return { jobId: job.id, channel: job.channel, action: job.action, date: job.date, dryRun: job.dryRun, plan: job.plan, leaseToken: job.leaseToken, leaseUntil: job.leaseUntil, attempts: job.attempts };
+  return { jobId: job.id, channel: job.channel, action: job.action, date: job.date, dryRun: job.dryRun, plan: job.plan, dates: job.dates || null, roomRules: job.roomRules || null, remaining: job.remaining == null ? null : job.remaining, leaseToken: job.leaseToken, leaseUntil: job.leaseUntil, attempts: job.attempts };
 }
 
 function heartbeatJob(state, id, { leaseToken, leaseMs = LEASE_MS, now = Date.now() } = {}) {

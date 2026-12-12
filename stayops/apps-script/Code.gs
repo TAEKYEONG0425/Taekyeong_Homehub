@@ -75,7 +75,7 @@ function handle(body) {
 // ---- 1) 예약 일정 제목만 바꾸기 ----------------------------------------------
 function updateTitle(cal, body) {
   var eventId = cleanId(body.eventId);
-  var newSummary = String(body.newSummary || '');
+  var newSummary = String(body.newSummary || body.title || '');
   if (!eventId) return { ok: false, error: 'no_event_id' };
   if (!newSummary) return { ok: false, error: 'no_new_summary' };
   var ev = getEvent(cal, eventId);
@@ -87,10 +87,10 @@ function updateTitle(cal, body) {
 // ---- 2) 연장 노란 일정 만들기/고치기 ----------------------------------------
 // 처음에는 eventId가 없다 — 그 날짜에서 표식(설명)으로 찾고, 없으면 새로 만든다.
 function upsertExtension(cal, body) {
-  var summary = String(body.summary || '');
-  var date = String(body.date || '').slice(0, 10);
+  var summary = String(body.summary || body.title || '');
+  var date = String(body.startDate || body.date || '').slice(0, 10);
   if (!summary) return { ok: false, error: 'no_new_summary' };
-  if (!isYmd(date)) return { ok: false, error: 'no_date' };
+  if (!isRealYmd(date)) return { ok: false, error: 'bad_date' };
   var colorId = String(body.colorId || SETUP.EXTENSION_COLOR_ID);
   var marker = SETUP.EXT_MARKER_PREFIX + cleanId(body.key || '') + ']';
 
@@ -111,24 +111,50 @@ function upsertExtension(cal, body) {
 // ---- 3) 연장 노란 일정 지우기 ------------------------------------------------
 function deleteExtension(cal, body) {
   var date = String(body.date || '').slice(0, 10);
-  var marker = SETUP.EXT_MARKER_PREFIX + cleanId(body.key || '') + ']';
+  var key = cleanId(body.key || body.bookingId || '');
+  var marker = SETUP.EXT_MARKER_PREFIX + key + ']';
   var ev = body.eventId ? getEvent(cal, cleanId(body.eventId)) : null;
-  if (!ev && isYmd(date)) ev = findByMarker(cal, marker, date);
+  if (!ev && isRealYmd(date) && key) ev = findByMarker(cal, marker, date);
   if (!ev) return { ok: true, deleted: false, note: 'already_gone' };
+  var deletedId = String(ev.getId()).replace('@google.com', '');
   ev.deleteEvent();
-  return { ok: true, deleted: true, eventId: String(body.eventId || '') };
+  return { ok: true, deleted: true, eventId: deletedId };
 }
 
 // ---- 4) + 예약 추가 → 새 종일 일정 ------------------------------------------
 // endDate는 종일 일정의 '끝(제외)', 즉 체크아웃 날이다. 없으면 체크인 다음 날.
+//  - 서버(lib/calwebhook.js)는 { action:'create', summary, date, endDate, allDay, description }
+//    을 보낸다. 예전 요청과의 호환을 위해 title/startDate 별칭도 받는다.
+//  - 설명의 [STAYOPS_BOOKING:<예약ID>] 표식으로 이미 만든 일정이 있는지 먼저 찾는다.
+//    응답이 유실되어 서버가 같은 create를 다시 보내도 일정을 두 개 만들지 않는다.
 function createAllDay(cal, body) {
-  var summary = String(body.summary || '');
-  var date = String(body.date || '').slice(0, 10);
+  var summary = String(body.summary || body.title || '');
+  var date = String(body.startDate || body.date || '').slice(0, 10);
   var endDate = String(body.endDate || '').slice(0, 10);
   if (!summary) return { ok: false, error: 'no_new_summary' };
-  if (!isYmd(date)) return { ok: false, error: 'no_date' };
-  if (!isYmd(endDate) || endDate <= date) endDate = addDays(date, 1);
+  if (!isRealYmd(date)) return { ok: false, error: 'bad_date' };
+  if (!isRealYmd(endDate) || endDate <= date) endDate = addDays(date, 1);
+
+  var key = cleanId(body.key || body.bookingId || '');
+  var marker = key ? SETUP.BOOKING_MARKER_PREFIX + key + ']' : '';
   var description = String(body.description || '');
+  if (marker && description.indexOf(marker) < 0) description = description ? description + ' ' + marker : marker;
+
+  if (marker) {
+    var found = findByMarkerRange(cal, marker, date, endDate);
+    if (found) {
+      // 이미 있는 일정 — 제목·설명만 최신으로 맞추고 새로 만들지 않는다.
+      found.setTitle(summary);
+      if (String(found.getDescription() || '').indexOf(marker) < 0) found.setDescription(description);
+      return {
+        ok: true, action: 'create',
+        eventId: String(found.getId()).replace('@google.com', ''),
+        title: summary, date: date, endDate: endDate, allDay: true,
+        created: false, existed: true
+      };
+    }
+  }
+
   var ev = cal.createAllDayEvent(summary, parseYmd(date), parseYmd(endDate), description ? { description: description } : {});
   return {
     ok: true,
@@ -156,7 +182,7 @@ function getEvent(cal, eventId) {
 }
 
 function findByMarker(cal, marker, date) {
-  if (!isYmd(date)) return null;
+  if (!isRealYmd(date)) return null;
   var events = cal.getEventsForDay(parseYmd(date));
   for (var i = 0; i < events.length; i++) {
     if (String(events[i].getDescription() || '').indexOf(marker) >= 0) return events[i];
@@ -164,7 +190,27 @@ function findByMarker(cal, marker, date) {
   return null;
 }
 
+// 종일 일정 구간(date ~ endDate 제외)에서 표식이 같은 일정을 찾는다 — create 중복 방지.
+// 하루 단위 조회를 최대 60일까지만 돈다(잘못된 긴 구간으로 느려지지 않게).
+function findByMarkerRange(cal, marker, date, endDate) {
+  var cur = date;
+  for (var i = 0; i < 60 && cur < endDate; i++) {
+    var ev = findByMarker(cal, marker, cur);
+    if (ev) return ev;
+    cur = addDays(cur, 1);
+  }
+  return null;
+}
+
 function isYmd(s) { return /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')); }
+// 형식 뿐 아니라 달력에 실제로 있는 날짜인지(2027-02-31 같은 값 거부).
+function isRealYmd(s) {
+  if (!isYmd(s)) return false;
+  var p = String(s).split('-');
+  var y = Number(p[0]), m = Number(p[1]), d = Number(p[2]);
+  var dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
 
 // 시간대 흔들림 없이 '그 날'을 만든다 (setHours로 로컬 자정 고정).
 function parseYmd(s) {
