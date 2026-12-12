@@ -422,12 +422,23 @@
   <section id="tab-competitors" class="tabpage">
     <section class="card">
       <h2>경쟁가 대시보드</h2>
-      <div class="form">
-        <label>반경 <input type="number" id="radiusInput" value="3" min="1" max="20" step="0.5"> km</label>
-        <button id="radiusBtn" type="button">반경 적용</button>
+      <!-- 경쟁 숙소 가격은 서버가 여기어때 공개 검색에서 실시간으로 받아 옵니다.
+           [지금 가격 새로고침]은 실제 수집을 다시 돌리고, 실패하면 이전 수집분을 그대로 보여 줍니다. -->
+      <p class="comp-lead" id="compMeta">아직 실시간 수집 전입니다.</p>
+      <div class="comp-bar">
+        <div class="comp-tabs" id="compTabs" role="tablist" aria-label="가격 기준">
+          <button type="button" class="comp-tab active" data-mode="weekday" role="tab" aria-selected="true">평일</button>
+          <button type="button" class="comp-tab" data-mode="weekend" role="tab" aria-selected="false">금·토 주말</button>
+          <button type="button" class="comp-tab" data-mode="sameDay" role="tab" aria-selected="false">당일</button>
+        </div>
+        <label class="comp-radius">반경 <input type="number" id="radiusInput" value="3" min="1" max="20" step="0.5"> km</label>
+        <button id="radiusBtn" type="button" class="comp-btn">반경 적용</button>
+        <button id="compRefreshBtn" type="button" class="comp-btn-gold">지금 가격 새로고침</button>
       </div>
-      <div class="tablewrap"><table id="compTable"><thead><tr><th>모텔</th><th>거리</th><th>평일</th><th>주말</th><th>당일</th><th>내 평일가와 차이</th><th>추천 평일가</th></tr></thead><tbody></tbody></table></div>
+      <div class="comp-stats" id="compStats"></div>
+      <div class="tablewrap"><table id="compTable"><thead><tr><th>숙소</th><th>거리</th><th>평일</th><th>주말(금·토)</th><th>당일</th><th>우리와 차이</th></tr></thead><tbody></tbody></table></div>
       <div id="compChart" class="chart"></div>
+      <p class="comp-summary" id="compSummary"></p>
     </section>
     <section class="card">
       <h3>경쟁 모텔 추가</h3>
@@ -557,13 +568,14 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212l"></script>
-<script src="business-day.js?v=20261212l"></script>
-<script src="board-meta.js?v=20261212l"></script>
-<script src="room-card.js?v=20261212l"></script>
-<script src="daily-view.js?v=20261212l"></script>
-<script src="rules-view.js?v=20261212l"></script>
-<script src="touch-dnd.js?v=20261212l"></script>
+<script src="unassigned-filter.js?v=20261212m"></script>
+<script src="business-day.js?v=20261212m"></script>
+<script src="board-meta.js?v=20261212m"></script>
+<script src="room-card.js?v=20261212m"></script>
+<script src="daily-view.js?v=20261212m"></script>
+<script src="rules-view.js?v=20261212m"></script>
+<script src="competitors-view.js?v=20261212m"></script>
+<script src="touch-dnd.js?v=20261212m"></script>
 <script src="app.js?v=20261212m"></script>
 </body>
 </html>

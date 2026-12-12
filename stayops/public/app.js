@@ -479,7 +479,7 @@ async function loadAll() {
       note.textContent = '이 화면의 예약·가격·경쟁가 숫자는 모두 샘플/데모 데이터입니다. 실제 예약이 아닙니다.';
     } else {
       badge.textContent = '실데이터';
-      note.textContent = '예약은 구글 캘린더에서 가져온 실제 예약입니다. 가격 규칙·경쟁가는 아직 샘플/미확정입니다.';
+      note.textContent = '예약은 구글 캘린더에서 가져온 실제 예약이고, 경쟁가는 여기어때에서 실시간으로 받아 온 실제 판매가입니다. 가격 규칙은 아직 샘플입니다.';
     }
   }
   const rb = $('#remainBadge');
@@ -506,6 +506,8 @@ async function loadAll() {
   await loadUnassigned(); // 백엔드 미배정 API 시도, 없으면 mock
   rules = await api('/api/pricing/rules');
   comps = await api('/api/competitors?radiusKm=' + radiusKm);
+  // 경쟁가 통계(최저·평균·최고·추천가)·수집 시각·우리 매물 가격은 서버가 한 번에 계산해 준다.
+  compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
   await loadChannelStatus();
   await loadChannelJobs();
   await loadChannelCalendar();
@@ -2544,52 +2546,173 @@ function renderRules() {
   });
 }
 
-// 경쟁가 대시보드 표시 — 서버(lib/competitors.js)는 확인되지 않은 값을 null로 내려 준다
-// (가격 미확인 3곳, 좌표 미확인 7곳 → inRadius: null '판정 불가').
-// 예전 화면은 숫자를 전제로 계산해 null - 85,000 = -85,000 처럼 속이거나 fmt(null)에서 터졌다.
-// 여기서는 모르는 값을 '—'로 두고, 거리 미확인을 '(반경 밖)'으로 바꿔 부르지 않는다.
+// ---- 경쟁가 대시보드 ---------------------------------------------------------
+// 서버(lib/competitors.js)가 여기어때에서 실제로 받아 온 값만 내려 준다.
+//  · 확인되지 않은 가격은 null → '—'. 0원이나 지어낸 값으로 채우지 않는다.
+//  · 거리는 서버가 계산한 m 단위(해밀스테이 좌표 ↔ 여기어때 숙소 좌표).
+//  · 탭(평일/금·토 주말/당일)으로 같은 10곳을 다른 날짜 가격으로 본다.
+let compMode = 'weekday';
+let compSummaryData = null; // /api/competitors/summary (통계·수집 시각·우리 매물 가격)
+// 막대·표·통계 계산은 competitors-view.js 한 곳에서만 (Node 테스트도 같은 파일을 쓴다)
+const CompView = (typeof window !== 'undefined' && window.StayOpsCompetitors) || null;
+const COMP_MODES = CompView ? CompView.MODES : ['weekday', 'weekend', 'sameDay'];
+const COMP_MODE_LABEL = CompView ? CompView.MODE_LABEL : { weekday: '평일', weekend: '금·토 주말', sameDay: '당일' };
+
 function compPrice(c, key) {
   const v = c && c.prices ? c.prices[key] : null;
-  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  return typeof v === 'number' && v > 0 ? v : null;
+}
+// 우리 가격: 여기어때에 올라간 해밀스테이 매물 가격 → 없으면 디럭스 기본가.
+function compOurPrice(mode) {
+  const base = types.find(t => t.id === 'DLX')?.basePrice;
+  if (CompView) return CompView.ourPrice(compSummaryData && compSummaryData.ourListing, mode, base);
+  const live = compSummaryData && compSummaryData.ourListing ? compSummaryData.ourListing.prices[mode] : null;
+  return typeof live === 'number' && live > 0 ? live : (typeof base === 'number' ? base : 0);
+}
+function compStat(mode) {
+  const s = compSummaryData && compSummaryData.stats ? compSummaryData.stats[mode] : null;
+  return s || { count: 0, min: null, max: null, avg: null, recommended: null };
+}
+function fmtDist(c) {
+  if (CompView) return CompView.distanceText(c);
+  return typeof c.distanceKm === 'number' ? c.distanceKm + 'km' : '—';
+}
+function compShortName(name) {
+  return CompView ? CompView.shortName(name) : String(name || '');
+}
+function fmtCollectedAt(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function renderCompMeta() {
+  const el = $('#compMeta');
+  if (!el) return;
+  const m = compSummaryData && compSummaryData.meta;
+  if (!m || !m.dates) {
+    el.innerHTML = comps.length
+      ? `저장된 경쟁 숙소 ${comps.length}곳을 보여 주고 있습니다. [지금 가격 새로고침]을 누르면 여기어때에서 최신 가격을 다시 받아 옵니다.`
+      : '아직 수집된 경쟁 숙소가 없습니다. [지금 가격 새로고침]을 누르면 여기어때에서 실제 가격을 받아 옵니다.';
+    return;
+  }
+  const parts = [
+    `여기어때 실시간 수집 · <b>${fmtCollectedAt(m.collectedAt)} 기준</b>`,
+    `평일 ${m.dates.weekday} · 금 ${m.dates.friday} · 토 ${m.dates.saturday} · 당일 ${m.dates.sameDay}`,
+    `반경 ${compSummaryData.radiusKm}km 경쟁 ${compSummaryData.inRadiusCount}곳`,
+  ];
+  const ours = compSummaryData.ourListing;
+  if (ours && ours.listingName) parts.push(`우리 매물 ‘${escHtml(ours.listingName)}’ (여기어때)`);
+  if (m.lastError) parts.push(`<span style="color:#c62828">마지막 새로고침 실패: ${escHtml(m.lastError)}</span>`);
+  el.innerHTML = parts.join(' · ');
 }
 function renderComps() {
-  const ours = types.find(t => t.id === 'DLX')?.basePrice || 85000;
-  const money = v => (typeof v === 'number' && Number.isFinite(v) ? fmt(v) : '—');
-  const inR = comps.filter(c => c.inRadius === true);
-  const pricedInR = inR.filter(c => compPrice(c, 'weekday') != null);
-  const avg = pricedInR.length ? Math.round(pricedInR.reduce((s, c) => s + compPrice(c, 'weekday'), 0) / pricedInR.length) : 0;
-  const rec = avg > 0 ? avg : null;
-  const unknownDist = comps.filter(c => c.inRadius == null).length;
-  $('#compTable tbody').innerHTML = comps.map(c => {
-    const wd = compPrice(c, 'weekday');
-    const diff = wd == null ? null : wd - ours;
-    const where = c.inRadius === true ? '' : (c.inRadius === false ? ' (반경 밖)' : ' (거리 미확인)');
-    const dist = typeof c.distanceKm === 'number' ? c.distanceKm + 'km' : '거리 미확인';
-    return `<tr><td>${escHtml(c.name || '')}${where}</td><td>${dist}</td><td>${money(wd)}</td><td>${money(compPrice(c, 'weekend'))}</td><td>${money(compPrice(c, 'sameDay'))}</td><td>${diff == null ? '—' : (diff > 0 ? '+' : '') + fmt(diff)}</td><td>${c.inRadius === true ? money(rec) : '—'}</td></tr>`;
-  }).join('');
-  const prices = pricedInR.map(c => compPrice(c, 'weekday'));
-  const minP = prices.length ? Math.min(...prices) : null;
-  const maxP = prices.length ? Math.max(...prices) : null;
-  const inSorted = [...pricedInR].sort((a, b) => compPrice(b, 'weekday') - compPrice(a, 'weekday'));
-  const max = Math.max(1, ours, ...prices);
-  const barHtml = (price, label, sub, cls) =>
-    `<div class="bar ${cls}"><span class="val">${money(price)}</span><div class="barwrap"><i style="height:${Math.max(2, Math.round((price || 0) / max * 100))}px"></i></div><span class="lbl">${escHtml(label)}<br>${escHtml(sub)}</span></div>`;
-  $('#compChart').innerHTML =
-    barHtml(ours, '우리(디럭스)', '기준', 'ours') +
-    inSorted.map(c => barHtml(compPrice(c, 'weekday'), c.name, typeof c.distanceKm === 'number' ? c.distanceKm + 'km' : '거리 미확인', '')).join('') +
-    (avg > 0 ? `<div class="avg-line" id="avgLine"><span>평균 ${fmt(avg)}</span></div>` : '') +
-    `<div class="summary">반경 ${radiusKm}km 내 ${inR.length}곳(평일가 확인 ${pricedInR.length}곳) · 평일 최저 ${money(minP)} · 최고 ${money(maxP)} · 평균 ${money(avg > 0 ? avg : null)} · 추천 평일가 ${money(rec)} (평균 기준, 최종 가격은 사장 결정)${unknownDist ? ` · 거리 미확인 ${unknownDist}곳` : ''}</div>`;
-  // 평균선 위치: 실제 렌더된 막대 영역 기준으로 측정해 배치 (반응형 대응)
-  const avgEl = document.getElementById('avgLine');
-  if (avgEl) {
-    const chartEl = $('#compChart');
-    const wrap = chartEl.querySelector('.barwrap');
-    if (wrap) {
-      const cr = chartEl.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
-      avgEl.style.top = (wr.bottom - cr.top - avg / max * 100) + 'px';
+  if (!$('#compChart')) return;
+  const mode = COMP_MODES.includes(compMode) ? compMode : 'weekday';
+  const money = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? fmt(v) : '—');
+  const ourListing = compSummaryData && compSummaryData.ourListing;
+  const basePrice = types.find(t => t.id === 'DLX')?.basePrice;
+  const ours = compOurPrice(mode);
+  const stats = compStat(mode);
+  const opts = { mode, ourListing, fallbackPrice: basePrice };
+
+  // 탭 상태
+  document.querySelectorAll('#compTabs .comp-tab').forEach(b => {
+    const on = b.dataset.mode === mode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+
+  // 통계 카드 (최저·평균·최고·추천가)
+  const statsEl = $('#compStats');
+  if (statsEl) {
+    const cards = CompView ? CompView.statCards(stats) : [
+      { label: '최저', value: stats.min }, { label: '평균', value: stats.avg },
+      { label: '최고', value: stats.max }, { label: '추천가', value: stats.recommended, highlight: true },
+    ];
+    statsEl.innerHTML = cards.map(c => `<div class="comp-stat${c.highlight ? ' hi' : ''}"><b>${c.label}</b><span>${money(c.value)}</span></div>`).join('');
+  }
+
+  // 표 — 수집한 경쟁 숙소 전부. 거리·세 날짜 가격·우리와 차이(활성 탭)
+  const tbody = $('#compTable tbody');
+  if (tbody) {
+    const rows = CompView ? CompView.tableModel(comps, opts) : [];
+    tbody.innerHTML = rows.map(r => `<tr class="${r.outOfRadius ? 'comp-out-row' : ''}">`
+      + `<td><b>${escHtml(r.name)}</b>${r.outOfRadius ? '<span class="comp-out">반경 밖</span>' : ''}${r.sub ? `<div class="comp-src">${escHtml(r.sub)}</div>` : ''}</td>`
+      + `<td>${r.distance}</td>`
+      + `<td>${money(r.weekday)}</td>`
+      + `<td>${money(r.weekend)}</td>`
+      + `<td>${money(r.sameDay)}</td>`
+      + `<td class="${r.diff > 0 ? 'comp-up' : (r.diff < 0 ? 'comp-down' : '')}">${r.diff == null ? '—' : (r.diff > 0 ? '+' : '') + fmt(r.diff)}</td>`
+      + '</tr>').join('') || '<tr><td colspan="6">수집된 경쟁 숙소가 없습니다. [지금 가격 새로고침]을 눌러 주세요.</td></tr>';
+  }
+
+  // 차트 — 경쟁 숙소 + 우리(해밀스테이) 기준 막대를 한 줄에 나란히
+  const chart = $('#compChart');
+  if (chart) {
+    const model = CompView ? CompView.chartModel(comps, { ...opts, stats }) : { bars: [], avg: null };
+    const barHtml = (b) => `<div class="bar ${b.cls || ''}" title="${escHtml(b.name + ' · ' + COMP_MODE_LABEL[mode] + ' ' + money(b.price))}">`
+      + `<span class="val">${money(b.price)}</span>`
+      + `<div class="barwrap"><i style="height:${b.pct || 3}%"></i></div>`
+      + `<span class="lbl">${escHtml(b.label)}<br><em>${escHtml(b.sub)}</em></span>`
+      + '</div>';
+    chart.innerHTML = '<div class="comp-bars" id="compBars">'
+      + model.bars.map(barHtml).join('')
+      + (model.avg ? `<div class="avg-line" id="avgLine"><span>평균 ${fmt(model.avg)}</span></div>` : '')
+      + '</div>';
+    // 평균선: 실제로 그려진 막대 영역 기준으로 높이를 잰다(반응형·가로스크롤 대응)
+    const avgEl = document.getElementById('avgLine');
+    const barsEl = document.getElementById('compBars');
+    if (avgEl && barsEl) {
+      const wrap0 = barsEl.querySelector('.barwrap');
+      if (wrap0) {
+        const br = barsEl.getBoundingClientRect();
+        const wr = wrap0.getBoundingClientRect();
+        avgEl.style.top = Math.round(wr.top - br.top + wr.height * (1 - model.avg / model.max)) + 'px';
+      }
     }
   }
+
+  // 요약 문구 — 가로 스크롤 영역 밖에 둬서 모바일에서 잘리지 않게 한다
+  const sumEl = $('#compSummary');
+  if (sumEl) {
+    sumEl.innerHTML = `<b>${COMP_MODE_LABEL[mode]}</b> 기준 · 경쟁 ${stats.count}곳`
+      + ` · 최저 ${money(stats.min)} · 평균 ${money(stats.avg)} · 최고 ${money(stats.max)}`
+      + ` · <b>추천가 ${money(stats.recommended)}</b> (경쟁 평균 — 최종 가격은 사장 결정)`
+      + ` · 우리 ${COMP_MODE_LABEL[mode]} ${money(ours)}`;
+  }
+  renderCompMeta();
 }
+
+// 탭 전환 · 반경 적용 · 지금 가격 새로고침
+document.querySelectorAll('#compTabs .comp-tab').forEach(b => {
+  b.onclick = () => { compMode = b.dataset.mode; renderComps(); };
+});
+if ($('#compRefreshBtn')) $('#compRefreshBtn').onclick = async () => {
+  const btn = $('#compRefreshBtn');
+  const before = btn.textContent;
+  btn.disabled = true; btn.textContent = '받아 오는 중…';
+  try {
+    const r = await api('/api/competitors/refresh?radiusKm=' + radiusKm, { method: 'POST' }).catch(async (err) => {
+      // 서버가 502로 이유를 주면 그대로 보여 주고, 이전 데이터는 유지된 상태로 다시 읽는다
+      comps = await api('/api/competitors?radiusKm=' + radiusKm);
+      compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
+      renderComps();
+      throw err;
+    });
+    comps = await api('/api/competitors?radiusKm=' + radiusKm);
+    compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
+    renderComps();
+    btn.textContent = `갱신됨 (${r.count}곳)`;
+    setTimeout(() => { btn.textContent = before; }, 1600);
+  } catch (err) {
+    btn.textContent = '새로고침 실패';
+    setTimeout(() => { btn.textContent = before; }, 2200);
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 $('#typeFilter') && ($('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); renderDailyView(); });
 $('#channelFilter') && ($('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); renderDailyView(); });
@@ -2715,11 +2838,18 @@ $('#simBtn').onclick = async () => {
   $('#simOut').innerHTML = `<div class="summary"><b>시뮬레이션 (dry-run)</b> · ${r.date} ${r.typeName} · 기본가 ${fmt(r.basePrice)} → 적용가 <b>${fmt(r.price)}</b> · 잔여 ${r.remaining}/${r.total}실<br>채널: ${r.channels.map(c => c.name + (c.open ? '(열림)' : '(닫힘)')).join(', ')}<br><pre>${r.log.join('\n')}</pre></div>`;
 };
 
-$('#radiusBtn').onclick = async () => { radiusKm = Number($('#radiusInput').value) || 3; comps = await api('/api/competitors?radiusKm=' + radiusKm); renderComps(); };
+$('#radiusBtn').onclick = async () => {
+  radiusKm = Number($('#radiusInput').value) || 3;
+  comps = await api('/api/competitors?radiusKm=' + radiusKm);
+  compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
+  renderComps();
+};
 $('#compForm').onsubmit = async e => {
   e.preventDefault();
   await api('/api/competitors', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('#cName').value, distanceKm: Number($('#cDist').value), prices: { weekday: Number($('#cWeekday').value), weekend: Number($('#cWeekend').value), sameDay: Number($('#cSame').value) } }) });
-  comps = await api('/api/competitors?radiusKm=' + radiusKm); renderComps();
+  comps = await api('/api/competitors?radiusKm=' + radiusKm);
+  compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
+  renderComps();
 };
 $('#icsBtn').onclick = async () => {
   const r = await api('/api/calendar/ics', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: $('#icsText').value });

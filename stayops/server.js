@@ -17,7 +17,7 @@ const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boa
 const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
-const { enrichCompetitors, competitorSummary, refreshCompetitors } = require('./lib/competitors');
+const { enrichCompetitors, competitorSummary, refreshCompetitors, collectCompetitors } = require('./lib/competitors');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const PUBLIC = path.join(__dirname, 'public');
@@ -100,6 +100,10 @@ const { state, seeded } = loadState(STATE_FILE);
 let bookings = state.bookings;
 let pricingRules = state.pricingRules;
 let competitors = state.competitors;
+// 경쟁가 마지막 수집 정보(수집 시각·기준 날짜·우리 매물 가격). refresh가 갱신한다.
+let competitorMeta = state.competitorMeta || null;
+// 동시에 두 번 수집하지 않는다(새로고침 연타·자동 수집 겹침 방지).
+let competitorRefreshing = false;
 let nextBooking = state.nextBooking;
 let settings = state.settings;
 let roomControlLog = state.roomControlLog;
@@ -172,6 +176,7 @@ function sseCloseAll() {
 function persist() {
   state.bookings = bookings; state.pricingRules = pricingRules;
   state.competitors = competitors;
+  state.competitorMeta = competitorMeta;
   // 예약 번호 카운터는 둘 중 큰 값을 쓴다.
   // lib/calsync.js reconcile 이 새 예약을 만들며 state.nextBooking 을 올리는데,
   // 예전엔 여기서 모듈 변수 값으로 덮어써 번호가 되돌아가고 서로 다른 예약이
@@ -1223,6 +1228,54 @@ function readJson(req) {
   return readBody(req).then(t => (t ? JSON.parse(t) : {}));
 }
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.ics': 'text/calendar' };
+
+// ---- 경쟁가 실시간 수집 -----------------------------------------------------
+// 여기어때 공개 검색 API를 실제로 호출해 경쟁 숙소 10곳의 오늘/평일/금·토 가격과
+// 좌표를 받아 state.json에 저장한다(lib/competitors.js). 실패하면 기존 데이터 유지.
+async function runCompetitorCollection(radiusKm) {
+  if (competitorRefreshing) {
+    return { ok: false, busy: true, refreshed: false, error: '이미 가격을 받아 오는 중입니다.', count: competitors.length, meta: competitorMeta };
+  }
+  competitorRefreshing = true;
+  const startedAt = new Date().toISOString();
+  try {
+    const snap = await collectCompetitors({ radiusKm });
+    competitors = refreshCompetitors(competitors, snap);
+    competitorMeta = { ...snap.meta, ours: snap.ours };
+    persist();
+    console.log(`[competitors] 여기어때 실시간 ${competitors.length}곳 수집 (${snap.meta.durationMs}ms)`);
+    return {
+      ok: true, refreshed: true, count: competitors.length, collectedAt: snap.collectedAt,
+      ...competitorSummary(competitors, radiusKm, { ours: snap.ours, meta: competitorMeta }),
+    };
+  } catch (err) {
+    const msg = String((err && err.message) || err);
+    competitorMeta = { ...(competitorMeta || {}), lastError: msg, lastAttemptAt: startedAt };
+    persist();
+    console.warn('[competitors] 수집 실패 — 저장된 이전 데이터를 유지합니다:', msg);
+    return {
+      ok: false, refreshed: false, keptPrevious: true, count: competitors.length,
+      error: '여기어때 실시간 수집 실패: ' + msg,
+      meta: competitorMeta,
+    };
+  } finally {
+    competitorRefreshing = false;
+  }
+}
+// 시작 직후 · 3시간마다 자동 수집. 테스트(임시 STATE_FILE)에서는 돌지 않는다.
+// STAYOPS_COMPETITOR_AUTOCOLLECT=1 로 강제하거나 =0 으로 끌 수 있다.
+function startCompetitorAutoCollect() {
+  const flag = process.env.STAYOPS_COMPETITOR_AUTOCOLLECT;
+  const defaultFile = !process.env.STATE_FILE;
+  const enabled = flag === '0' ? false : (flag === '1' ? true : defaultFile);
+  if (!enabled) return;
+  const run = () => runCompetitorCollection(CONFIG.radiusKmDefault).catch(() => {});
+  const delay = competitors.length && competitorMeta ? 60 * 1000 : 3000;
+  const t = setTimeout(run, delay);
+  if (t.unref) t.unref();
+  const iv = setInterval(run, 3 * 60 * 60 * 1000);
+  if (iv.unref) iv.unref();
+}
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -2399,22 +2452,24 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       return send(res, 200, simulate(body.date || businessToday(), body.typeId || 'DLX'));
     }
-    // 경쟁 모텔 목록: 반경 안/밖 + 해밀스테이(디럭스 85,000원) 대비 차액 보강.
-    // 거리 미확인 곳은 inRadius: null(판정 불가). 가격 미확인은 null(확인 불가).
-    // 배열 형태 유지 (프론트가 배열로 받는다).
+    // 경쟁 숙소 목록: 저장된 최신 실데이터(여기어때 수집분)를 반환한다.
+    // 반경 안/밖과 우리 가격 대비 차액을 붙인다. 배열 형태 유지(프론트가 배열로 받는다).
     if (p === '/api/competitors' && req.method === 'GET') {
       const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
-      return send(res, 200, enrichCompetitors(competitors, r));
+      return send(res, 200, enrichCompetitors(competitors, r, competitorMeta && competitorMeta.ours));
     }
     if (p === '/api/competitors/summary' && req.method === 'GET') {
       const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
-      return send(res, 200, competitorSummary(competitors, r));
+      return send(res, 200, competitorSummary(competitors, r, {
+        ours: competitorMeta && competitorMeta.ours, meta: competitorMeta,
+      }));
     }
+    // [지금 가격 새로고침] — 여기어때에서 실제로 다시 받아 온다(수집 10초 안팎).
+    // 실패하면 저장된 이전 수집분을 그대로 두고 502와 이유를 돌려준다.
     if (p === '/api/competitors/refresh' && req.method === 'POST') {
-      competitors = refreshCompetitors(competitors);
-      persist();
       const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
-      return send(res, 200, { refreshed: true, count: competitors.length, ...competitorSummary(competitors, r) });
+      const out = await runCompetitorCollection(r);
+      return send(res, out.ok ? 200 : (out.busy ? 409 : 502), out);
     }
     if (p === '/api/competitors' && req.method === 'POST') {
       const body = await readJson(req);
@@ -2423,8 +2478,21 @@ const server = http.createServer(async (req, res) => {
         if (c) { Object.assign(c, body); persist(); return send(res, 200, c); }
         return send(res, 404, { error: '경쟁 모텔이 없습니다.' });
       }
-      // 새 경쟁 모텔: 가격을 모르면 null(확인 불가)로 둔다 — 지어내지 않는다.
-      const nc = { id: 'C' + Date.now(), name: body.name || '새 모텔', distanceKm: body.distanceKm == null ? null : Number(body.distanceKm), prices: body.prices || { weekday: null, weekend: null, sameDay: null }, collectedAt: new Date().toISOString(), verified: false };
+      // 새 경쟁 숙소(손으로 추가): 가격을 모르면 null(확인 불가)로 둔다 — 지어내지 않는다.
+      // 수집기 항목(live: true)과 구분해 새로고침에도 지워지지 않는다.
+      const pos = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
+      const inPrices = body.prices || {};
+      const nc = {
+        id: 'M' + Date.now(),
+        name: body.name || '새 숙소',
+        distanceKm: body.distanceKm == null || body.distanceKm === '' ? null : Number(body.distanceKm),
+        distanceM: Number.isFinite(Number(body.distanceKm)) ? Math.round(Number(body.distanceKm) * 1000) : null,
+        prices: { weekday: pos(inPrices.weekday), weekend: pos(inPrices.weekend), sameDay: pos(inPrices.sameDay), friday: null, saturday: null },
+        collectedAt: new Date().toISOString(),
+        sourceName: '직접 입력',
+        verified: false,
+        live: false,
+      };
       competitors.push(nc);
       persist();
       return send(res, 201, nc);
@@ -2844,6 +2912,7 @@ server.on('close', sseCloseAll);
 
 if (require.main === module) {
   server.listen(PORT, () => console.log(`StayOps running at http://localhost:${PORT} (state: ${STATE_FILE}${seeded ? ', seeded sample data' : ''})`));
+  startCompetitorAutoCollect();
   // 1분 지연 캘린더 큐 — due가 된 쓰기를 실제로 내보낸다(서버가 살아 있는 동안 계속).
   const calFlushTimer = setInterval(() => {
     flushDueCalendarWrites().catch(err => console.warn('[stayops] calendar flush failed:', err && err.message));
