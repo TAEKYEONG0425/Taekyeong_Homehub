@@ -361,6 +361,8 @@ const homeAgent = require('./lib/home-agent/hub');
 const homeAgentWs = require('./lib/home-agent/ws');
 // 프런트 PC '객실 화면 보기' 역터널 — 1번 창(SMP, 보기+터치)·2번 창(CCTV, 읽기 전용).
 const frontViewer = require('./lib/front-viewer/hub');
+// SMP '일괄처리' 매크로 — 퇴실·공실 / 숙박입실 / 대실입실을 정해진 좌표로 순서대로 클릭한다.
+const smpMacroLib = require('./lib/front-viewer/smp-macro');
 const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 
 // ---- 직접 로그인(noVNC 원격 화면) ------------------------------------------
@@ -568,6 +570,14 @@ function broadcastFrontViewer() {
 }
 // 연결·끊김·창 선택을 화면에 바로 알린다(SSE).
 frontViewerHub.on('change', () => { try { broadcastFrontViewer(); } catch (_) { /* 알림 실패는 무시 */ } });
+
+// 프런트 PC 1번 창에 순서대로 클릭을 넣는 매크로. 좌표는 lib/front-viewer/smp-macro.js 의
+// SMP_MACRO_COORDS 한 곳에 모여 있고, 단계 간격은 STAYOPS_SMP_MACRO_STEP_MS 로 줄일 수 있다(테스트용).
+const smpMacro = smpMacroLib.createMacro({
+  hub: frontViewerHub,
+  stepDelayMs: Number(process.env.STAYOPS_SMP_MACRO_STEP_MS) >= 0 ? Number(process.env.STAYOPS_SMP_MACRO_STEP_MS) : undefined,
+  log: (m) => console.log(`[stayops][smp-macro]${m}`),
+});
 
 // 실시간 화면 — MJPEG(multipart/x-mixed-replace). 브라우저 <img> 가 그대로 그린다.
 const frontViewerStreams = new Set();
@@ -2187,6 +2197,28 @@ const server = http.createServer(async (req, res) => {
       }
       const out = frontViewerHub.control(body && body.slot, body || {});
       return send(res, out.status || 400, out);
+    }
+    // SMP 객실 상태 일괄처리 매크로 — 퇴실·공실 / 숙박입실 / 대실입실.
+    //  { action:'checkout_empty'|'checkin_stay'|'checkin_day',
+    //    scope:'room'|'floor3'|'floor5'|'all', room:'302', dryRun?:true }
+    //  · 잘못된 action/scope, scope:'room' 인데 16실 목록에 없는 room → 400
+    //  · 프런트 뷰어(smp) 미연결 → 409  (dryRun 은 클릭을 보내지 않으므로 연결 없이도 된다)
+    //  · 매크로 실행 중 또 들어오면 → 409(macro_busy)
+    if (p === '/api/front-viewer/smp-macro' && req.method === 'POST') {
+      let body = {};
+      try { body = await readJson(req); } catch (_) {
+        return send(res, 400, { ok: false, code: 'bad_json', error: '요청 형식이 올바르지 않습니다.' });
+      }
+      const bad = smpMacroLib.validateRequest(body || {});
+      if (bad) return send(res, bad.status, { ok: false, ...bad });
+      if (!(body && body.dryRun) && !frontViewerHub.status().connected) {
+        return send(res, 409, {
+          ok: false, code: 'front_viewer_offline',
+          error: '프런트 PC 뷰어가 연결되어 있지 않습니다. 프런트 PC 에서 HaemilViewer.exe 를 실행해 주세요.',
+        });
+      }
+      const out = await smpMacro.run(body || {});
+      return send(res, out.status || 200, out);
     }
     // 창 다시 고르기 — 프런트 PC 화면에 선택 창을 띄운다(제어가 아니라 어느 창이든 허용).
     if (p === '/api/front-viewer/select' && req.method === 'POST') {
