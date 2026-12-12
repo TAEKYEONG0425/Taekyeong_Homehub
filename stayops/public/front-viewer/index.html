@@ -10,10 +10,11 @@
   · 화면은 /api/front-viewer/stream/smp (MJPEG) 로 받고, 터치·클릭·스크롤은
     /api/front-viewer/control 로 보낸다(좌표는 원본 프레임 기준 0~1 비율).
   · 상단 제목줄·하단 정보줄을 두지 않는다 — 화면이 폰 화면을 꽉 채우고, 우측 상단 [↻] 하나만 남긴다.
-  · 크롭: SMP 창 전체를 그대로 보여 주면 왼쪽 시계·객실상태·집계표와 아래 빈 여백, 오른쪽 메뉴바가
-    화면의 큰 부분을 차지한다. 그래서 **501~509 · 301~309 16개 객실 타일만** 남기고 잘라 낸다.
-      자르는 값은 아래 스크립트의 CROP_X / CROP_Y / CROP_W / CROP_H 네 상수 하나뿐이고,
-      화면 크롭(#screen·#screenBuf 위치·크기)과 터치 좌표 역보정이 모두 그 값을 함께 쓴다.
+  · 크롭: 이제 **프런트 PC(HaemilViewer.exe)가 먼저** 501~509 · 301~309 16개 객실 타일만 잘라서
+    원본 해상도(최대 1600px) 고화질로 보내 준다. 그래서 화면에서는 다시 잘라 내지 않고
+    받은 그림을 100% 그대로 채운다(이중 크롭 없음 — 글씨가 뭉개지지 않는다).
+      CROP_X / CROP_Y / CROP_W / CROP_H 네 상수는 **터치 좌표 역보정에만** 쓴다.
+      (PC 쪽 같은 값: front-viewer/HaemilViewer.cs 의 SMP_CROP_X·Y·W·H — 두 값이 같아야 좌표가 맞다)
       실측(프런트 화면 사진): 가로 12.6% ~ 96.4%, 세로 10.0% ~ 55.8% → X 0.126 / Y 0.100 / W 0.838 / H 0.458
   · 좌표: 보이는 크롭 영역(.stage) 안의 비율 (rx, ry) 를 원본 좌표로 되돌려 보낸다.
       origX = CROP_X + rx * CROP_W,  origY = CROP_Y + ry * CROP_H   (0~1 clamp)
@@ -32,11 +33,11 @@
     overflow: hidden; }
   body { display: flex; min-height: 100vh; min-height: 100dvh; }
 
-  /* 무대는 화면 전체 — 크롭 상자(overflow: hidden)가 영상 밖을 잘라 낸다. */
+  /* 무대는 화면 전체 — 받은 그림(이미 16실만 잘린 것)을 그대로 꽉 채운다. */
   main { position: relative; flex: 1; display: block; background: #05080b; overflow: hidden; touch-action: none; }
 
-  /* 두 층(#screen = 보이는 층, #screenBuf = 뒤 버퍼) — 위치·크기는 스크립트가 상수로 계산해 넣는다.
-     기본값은 크롭 없음(전체) 과 같은 값이라, 스크립트가 돌기 전에도 그림이 어긋나지 않는다. */
+  /* 두 층(#screen = 보이는 층, #screenBuf = 뒤 버퍼) — 스크립트의 fillStage() 가 같은 값을 넣는다.
+     크롭은 프런트 PC 가 이미 했으므로 확대·이동 없이 100% 로 채운다(이중 크롭 없음). */
   #screen, #screenBuf { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block;
     object-fit: fill; background: transparent; image-rendering: auto;
     user-select: none; -webkit-user-drag: none; }
@@ -101,10 +102,11 @@
   var URL_STREAM = '/api/front-viewer/stream/' + SLOT;
   var URL_CONTROL = '/api/front-viewer/control';
 
-  // ---- 크롭 기준 (원본 프레임 0~1) -------------------------------------------
-  // 501~509 · 301~309 16개 타일 구역만 남긴다. 값을 고치면 화면 크롭과 터치 좌표가 함께 움직인다.
-  var CROP_X = 0.126;   // 왼쪽 시계·객실상태·집계표를 잘라 내는 지점
-  var CROP_Y = 0.100;   // 위 툴바를 잘라 내는 지점
+  // ---- 크롭 기준 (원본 창 0~1) -------------------------------------------
+  //  프런트 PC(HaemilViewer.exe)가 이미 16개 타일만 잘라 보내므로 **화면은 다시 자르지 않는다.**
+  //  이 값은 터치 좌표 역보정에만 쓴다 — PC 쪽 SMP_CROP_X·Y·W·H 와 반드시 같은 값이어야 한다.
+  var CROP_X = 0.126;   // 왼쪽 시계·객실상태·집계표를 잘라 낸 지점
+  var CROP_Y = 0.100;   // 위 툴바를 잘라 낸 지점
   var CROP_W = 0.838;   // 타일 구역 가로 폭 (오른쪽 좁은 메뉴바는 밖으로)
   var CROP_H = 0.458;   // 타일 구역 세로 높이 (아래 빈 여백은 밖으로)
 
@@ -146,18 +148,15 @@
   }
   function hideWaiting() { waiting.hidden = true; }
 
-  // ---- 크롭: 두 층에 같은 값을 넣는다 ---------------------------------------
-  //  무대에 꽉 차게: 그림을 1/CROP_W, 1/CROP_H 배로 키우고 왼쪽·위를 그만큼 밀어 낸다.
-  function applyCrop() {
-    var left = -(CROP_X / CROP_W) * 100;
-    var top = -(CROP_Y / CROP_H) * 100;
-    var width = (1 / CROP_W) * 100;
-    var height = (1 / CROP_H) * 100;
+  // ---- 화면 채우기: 두 층에 같은 값을 넣는다 -------------------------------
+  //  받은 그림은 이미 16실만 잘린 고화질 그림이라 **잘라 내지 않고 100% 그대로** 채운다.
+  //  (예전처럼 left:-15% · width:119% 로 확대·이동하면 이중 크롭이 되어 다시 뭉개진다.)
+  function fillStage() {
     for (var i = 0; i < layers.length; i += 1) {
-      layers[i].style.left = left + '%';
-      layers[i].style.top = top + '%';
-      layers[i].style.width = width + '%';
-      layers[i].style.height = height + '%';
+      layers[i].style.left = '0%';
+      layers[i].style.top = '0%';
+      layers[i].style.width = '100%';
+      layers[i].style.height = '100%';
     }
   }
 
@@ -293,19 +292,21 @@
 
   function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 
-  // 보이는 크롭 영역 안의 비율 (rx, ry) → 원본 프레임 좌표(0~1)로 되돌린다.
-  function toOrig(rx, ry) {
+  // 보이는 화면 안의 비율 (rx, ry) → PC 원본 창 좌표(0~1)로 되돌린다.
+  //  받은 그림은 이미 크롭된 16실 구역이므로, PC 창 전체 기준 좌표로 되돌려야 클릭이 맞는다.
+  function mapPointToOriginal(rx, ry) {
     return {
       x: clamp01(CROP_X + clamp01(rx) * CROP_W),
       y: clamp01(CROP_Y + clamp01(ry) * CROP_H),
     };
   }
+  var toOrig = mapPointToOriginal;   // 옛 이름 그대로 쓰는 곳(테스트 포함)을 위함
 
-  // 무대(.stage) 사각형 = 지금 보이는 크롭 영역. 이 상자 안의 비율을 원본 좌표로 되돌려 보낸다.
+  // 무대(.stage) 사각형 안의 비율을 PC 원본 창 좌표로 되돌려 보낸다.
   function pointOf(ev) {
     var r = stage.getBoundingClientRect();
     if (!r.width || !r.height) return null;
-    return toOrig((ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height);
+    return mapPointToOriginal((ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height);
   }
 
   var down = null;      // {x,y,t,moved,scroll}
@@ -397,7 +398,7 @@
   window.addEventListener('pageshow', function () { reconnectStream(); });
   window.addEventListener('focus', function () { reconnectStream(); });
 
-  applyCrop();
+  fillStage();
   poll();
   pollTimer = setInterval(poll, 2500);
   window.addEventListener('beforeunload', function () {
@@ -407,11 +408,12 @@
     clearTimeout(reconnectTimer);
   });
 
-  // 테스트에서 크롭·역보정 값을 그대로 확인할 수 있게 내보낸다(동작에는 쓰이지 않는다).
+  // 테스트에서 좌표 역보정 값을 그대로 확인할 수 있게 내보낸다(동작에는 쓰이지 않는다).
   window.__frontViewerCrop = {
     CROP_X: CROP_X, CROP_Y: CROP_Y, CROP_W: CROP_W, CROP_H: CROP_H,
     RECONNECT_DEBOUNCE_MS: RECONNECT_DEBOUNCE_MS,
     toOrig: toOrig,
+    mapPointToOriginal: mapPointToOriginal,
     layers: layers,
     frontIndex: function () { return front; },
   };

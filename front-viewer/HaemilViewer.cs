@@ -359,6 +359,8 @@ internal sealed class AppConfig
     {
         ServerWsUrl = DefaultServerUrl;
         Token = "";
+        // 1번 창(SMP)은 창 전체를 줄이지 않고 16개 객실 타일만 잘라 고화질로 보낸다 —
+        // 이 Width/Height 는 상태 표시용으로만 쓰고, 캡처 크기는 잘린 원본 해상도(최대 폭 1600)가 정한다.
         Smp = new SlotConfig("SMP", 720, 450, 4, 62);
         Cctv = new SlotConfig("6-3F", 640, 360, 3, 56);
         ForceEveryMs = 2500;
@@ -685,17 +687,33 @@ internal static class Win32
 }
 
 // ============================================================================
-// 5. 화면 캡처 — 창 그림 → 작은 JPEG (비율 유지)
+// 5. 화면 캡처 — 창 그림 → JPEG
+//    2번 창(CCTV)은 창 전체를 목표 크기(640×360) 안에 맞춰 줄이고,
+//    1번 창(SMP)은 창 전체를 줄이지 않고 16개 객실 타일 구역만 먼저 잘라 낸다(고화질).
 // ============================================================================
 internal static class ScreenCapture
 {
     private const int SIG_W = 24;
     private const int SIG_H = 14;
 
-    // 창을 잡아 목표 크기 안에 맞춰 줄인 Bitmap 을 돌려준다(없으면 null).
+    // ---- 1번 창(SMP) 크롭 기준 (원본 창 기준 0~1 비율) ----------------------
+    //  프런트 화면 사진 실측: 가로 12.6%~96.4%, 세로 10.0%~55.8%.
+    //  왼쪽 시계·객실상태·집계표, 위 툴바, 오른쪽 좁은 메뉴바, 아래 빈 여백을 잘라 낸다.
+    //  stayops/public/front-viewer/index.html 의 CROP_X·CROP_Y·CROP_W·CROP_H 와 같은 값이어야
+    //  터치 좌표 역보정(원본 창 0~1)이 PC 창 위치와 정확히 맞는다.
+    public const double SMP_CROP_X = 0.126;
+    public const double SMP_CROP_Y = 0.100;
+    public const double SMP_CROP_W = 0.838;
+    public const double SMP_CROP_H = 0.458;
+    // 잘라 낸 폭이 이 값을 넘을 때만 이 폭으로 줄인다 — 그 이하(1440px 등)는 원본 해상도 그대로.
+    public const int SMP_MAX_WIDTH = 1600;
+    // 1번 창은 글자가 작아 720px 로 줄이면 뭉개진다 — 고화질(85)로 보낸다.
+    public const int SMP_QUALITY = 85;
+
+    // 창을 잡아 **원본 크기 그대로** 돌려준다(없으면 null).
     //  · PrintWindow(PW_RENDERFULLCONTENT) 로 뒤에 가려진 창도 잡는다.
     //  · 실패하면 창 DC 에서 BitBlt 로 한 번 더 시도한다(GPU 가속 창 대비).
-    public static Bitmap Scaled(IntPtr hWnd, int targetW, int targetH)
+    private static Bitmap Grab(IntPtr hWnd)
     {
         Win32.RECT rect;
         if (!Win32.GetWindowRect(hWnd, out rect)) return null;
@@ -727,8 +745,29 @@ internal static class ScreenCapture
                     }
                 }
             }
-            if (!ok) return null;
+            if (!ok)
+            {
+                src.Dispose();
+                return null;
+            }
+            return src;
+        }
+        catch (Exception)
+        {
+            src.Dispose();
+            return null;
+        }
+    }
 
+    // 창 전체를 목표 크기 안에 맞춰 줄인 Bitmap 을 돌려준다(2번 창 CCTV 용).
+    public static Bitmap Scaled(IntPtr hWnd, int targetW, int targetH)
+    {
+        Bitmap src = Grab(hWnd);
+        if (src == null) return null;
+        try
+        {
+            int sw = src.Width;
+            int sh = src.Height;
             int tw = Math.Max(160, targetW);
             int th = Math.Max(120, targetH);
             double scale = Math.Min((double)tw / sw, (double)th / sh);
@@ -754,9 +793,68 @@ internal static class ScreenCapture
             }
             return dstBmp;
         }
-        catch (Exception)
+        finally
         {
-            return null;
+            src.Dispose();
+        }
+    }
+
+    // 원본 창에서 크롭 구역만 잘라 낸 Bitmap 을 돌려준다(1번 창 SMP 용).
+    //  · 잘라 낸 폭이 maxWidth 이하면 **원본 해상도 그대로** 둔다 — 줄이지도 늘리지도 않는다.
+    //  · 그보다 넓을 때만 최대 폭(maxWidth)으로 줄인다(비율 유지).
+    public static Bitmap Cropped(IntPtr hWnd, double nx, double ny, double nw, double nh, int maxWidth)
+    {
+        Bitmap src = Grab(hWnd);
+        if (src == null) return null;
+        try
+        {
+            int x = (int)Math.Round(nx * src.Width);
+            int y = (int)Math.Round(ny * src.Height);
+            int w = (int)Math.Round(nw * src.Width);
+            int h = (int)Math.Round(nh * src.Height);
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+            if (x + w > src.Width) w = src.Width - x;
+            if (y + h > src.Height) h = src.Height - y;
+            if (w < 8 || h < 8) return null;
+
+            Bitmap cut = null;
+            try
+            {
+                // 확대·축소가 아니라 잘라 내기만 하므로 Clone 이 픽셀 그대로 가장 정확하다.
+                cut = src.Clone(new Rectangle(x, y, w, h), PixelFormat.Format24bppRgb);
+            }
+            catch (Exception)
+            {
+                if (cut != null) cut.Dispose();
+                return null;
+            }
+
+            int limit = maxWidth < 320 ? 320 : maxWidth;
+            if (w <= limit) return cut;   // 잘라 낸 폭이 1600 이하 — 원본 해상도 그대로 보낸다
+
+            int dw = limit;
+            int dh = (int)Math.Round((double)h * limit / w);
+            if (dh < 8) dh = 8;
+            Bitmap small = null;
+            try
+            {
+                small = new Bitmap(dw, dh, PixelFormat.Format24bppRgb);
+                using (Graphics g2 = Graphics.FromImage(small))
+                {
+                    g2.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                    g2.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g2.DrawImage(cut, new Rectangle(0, 0, dw, dh));
+                }
+            }
+            catch (Exception)
+            {
+                if (small != null) small.Dispose();
+                cut.Dispose();
+                return null;
+            }
+            cut.Dispose();
+            return small;
         }
         finally
         {
@@ -1812,10 +1910,14 @@ internal sealed class FormMain : Form
         if (bmp == null) return;
         try
         {
+            // 변화 감지(24×14 지문)는 **보내는 그림 그대로**에서 뽑는다 — 1번 창은 잘라 낸 16실
+            // 비트맵 기준이라, 잘린 구역 안에서만 달라졌는지를 본다.
             byte[] sig = ScreenCapture.Signature(bmp);
             bool force = (now - rt.LastSentMs) >= _config.ForceEveryMs;
             if (!force && !ScreenCapture.Differs(rt.LastSignature, sig, 8)) return;
-            byte[] jpg = ScreenCapture.Encode(bmp, rt.Config.Quality);
+            // 1번 창은 잘라 낸 고화질 그림이라 품질 85 이상으로 보낸다(글자가 뭉개지지 않게).
+            int quality = (rt.Id == "smp") ? Math.Max(rt.Config.Quality, ScreenCapture.SMP_QUALITY) : rt.Config.Quality;
+            byte[] jpg = ScreenCapture.Encode(bmp, quality);
             if (jpg == null || jpg.Length == 0) return;
 
             rt.LastSignature = sig;
@@ -1862,6 +1964,9 @@ internal sealed class FormMain : Form
         IntPtr handle = rt.Handle;
         int width = rt.Config.Width;
         int height = rt.Config.Height;
+        // 1번 창(SMP)은 창 전체를 720×450 으로 줄이지 않는다 — 원본 창에서 16개 객실 타일만
+        // 먼저 잘라 고화질로 보낸다(웹에서는 이중 크롭 없이 100%로 채운다).
+        bool hdCrop = (rt.Id == "smp");
         Task<Bitmap> job;
         rt.CaptureBusy = true;
         rt.CaptureStartedMs = NowMs();
@@ -1869,7 +1974,17 @@ internal sealed class FormMain : Form
         {
             job = Task.Run(delegate
             {
-                try { return ScreenCapture.Scaled(handle, width, height); }
+                try
+                {
+                    if (hdCrop)
+                    {
+                        return ScreenCapture.Cropped(handle,
+                            ScreenCapture.SMP_CROP_X, ScreenCapture.SMP_CROP_Y,
+                            ScreenCapture.SMP_CROP_W, ScreenCapture.SMP_CROP_H,
+                            ScreenCapture.SMP_MAX_WIDTH);
+                    }
+                    return ScreenCapture.Scaled(handle, width, height);
+                }
                 catch (Exception) { return null; }
                 finally { rt.CaptureBusy = false; }
             });
