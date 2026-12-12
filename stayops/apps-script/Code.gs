@@ -15,6 +15,15 @@
  *   4) 새 예약 일정 만들기     { secret, action:'create', summary, date:'YYYY-MM-DD', endDate:'YYYY-MM-DD', allDay:true, description? }
  *   5) 예약 일정 지우기        { secret, action:'delete', eventId }  (= deleteExtension과 같음)
  *
+ * 반대 방향(캘린더 → StayOps, lib/calinbound.js 계약) — 이 파일의 onCalendarChange
+ *   · 설치형 트리거 onCalendarChange(e)가 캘린더 변경을 받으면, 그 캘린더의 일정 목록을
+ *     읽어 아래 JSON을 StayOps의 POST /api/calendar/webhook-sync 로 보낸다.
+ *   { events:[{ id, summary, start:'YYYY-MM-DD', end:'YYYY-MM-DD', allDay, description, location }],
+ *     window:{ from:'YYYY-MM-DD', to:'YYYY-MM-DD' }, mode:'full', source:'apps-script', trigger:'onCalendarChange' }
+ *   · 인증은 요청 헤더 X-Stayops-Cal-Secret: <SECRET>.
+ *   · 트리거는 [편집기에서 installInboundTrigger() 를 한 번 실행]해 달면 된다(아래).
+ *   . 이 방향이 없으면 사장님이 구글 캘린더에 직접 넣은 수기 예약이 StayOps에 바로 뜨지 않는다.
+ *
  * 응답은 항상 JSON 하나 — { ok:true, ... } 또는 { ok:false, error:'...' }.
  * Apps Script는 POST에 302를 돌려주고 결과가 리다이렉트 주소에 있으므로,
  * StayOps는 redirect:'follow'로 최종 JSON을 읽는다.
@@ -30,7 +39,17 @@ var SETUP = {
   EXTENSION_COLOR_ID: '5',
   // StayOps가 만든 일정을 찾는 설명(description) 표식
   EXT_MARKER_PREFIX: '[STAYOPS_EXT:',
-  BOOKING_MARKER_PREFIX: '[STAYOPS_BOOKING:'
+  BOOKING_MARKER_PREFIX: '[STAYOPS_BOOKING:',
+  // ---- 캘린더 → StayOps (수기 예약·변경을 몇 초 안에 반영) ----
+  // StayOps 주소(끝에 / 없이). 예: 'https://stayops.example.com'
+  // 비워 두면 onCalendarChange는 아무 것도 보내지 않는다(트리거를 달아도 안전).
+  STAYOPS_URL: '',
+  // 전체 목록으로 보낼 구간 — 지난 60일 ~ 앞 550일(README의 인버운드 구간과 같다).
+  INBOUND_BACK_DAYS: 60,
+  INBOUND_FORWARD_DAYS: 550,
+  // 'full' = 이번 목록에 없는 예약은 취소 후보로 본다(StayOps가 연속 누락·당일 보호를 한다).
+  // 'changes' = 목록에 없는 예약을 절대 취소하지 않는다.
+  INBOUND_MODE: 'full'
 };
 
 function doPost(e) {
@@ -70,6 +89,168 @@ function handle(body) {
     default:
       return { ok: false, error: 'unknown_action: ' + body.action };
   }
+}
+
+// ---- 인버운드: 캘린더 변경 → StayOps (lib/calinbound.js 계약) ---------------------
+// 설치형 트리거(캘린더 이벤트 업데이트)가 부르는 함수.
+//  - 트리거로 불릴 때는 e 가 오고(값은 안 쓴다 — 시간 범위로 다시 읽는다),
+//  - 편집기에서 직접 실행해도 되는 빈칸 보수를 위해 e 는 선택이다.
+//  - STAYOPS_URL·SECRET 이 비어 있으면 아무 것도 보내지 않는다(트리거를 잘못 달아도 안전).
+//  - 전체 목록을 보내므로, StayOps 쪽 연속 누락 가드·당일 보호·구간(window) 규칙이 취소를 결정한다.
+function onCalendarChange(e) {
+  var base = stayopsBase();
+  if (!base) return { ok: false, error: 'stayops_url_not_set' };
+  if (!isSecretSet()) return { ok: false, error: 'secret_not_set' };
+  var cal = CalendarApp.getCalendarById(SETUP.CALENDAR_ID);
+  if (!cal) return { ok: false, error: 'calendar_not_found' };
+
+  var today = new Date();
+  today.setHours(0, 0, 0, 0);
+  var from = addDaysToDate(today, -Math.abs(Number(SETUP.INBOUND_BACK_DAYS) || 0));
+  var to = addDaysToDate(today, Math.abs(Number(SETUP.INBOUND_FORWARD_DAYS) || 0));
+  var events = readEventsInChunks(cal, from, to);
+
+  var out = pushInbound(events, { from: ymdOfDate(from), to: ymdOfDate(to) });
+  // 트리거 실행 기록에 남겨 두면 [실행 기록]에서 성공·실패를 바로 본다.
+  console.log('[stayops] inbound ' + (out.ok ? 'ok' : 'fail') +
+    ' events=' + events.length + ' status=' + (out.status == null ? '-' : out.status) +
+    (out.ok ? '' : ' error=' + (out.error || out.body)));
+  return out;
+}
+
+// 설치형 트리거를 단다. Apps Script 편집기에서 이 함수를 한 번 실행하면 된다.
+//  - 기존 같은 핸들러 트리거는 지우고 새로 단다(중복 발동 방지).
+function installInboundTrigger() {
+  var cal = CalendarApp.getCalendarById(SETUP.CALENDAR_ID);
+  if (!cal) throw new Error('calendar_not_found');
+  var old = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < old.length; i++) {
+    if (old[i].getHandlerFunction() === 'onCalendarChange') ScriptApp.deleteTrigger(old[i]);
+  }
+  ScriptApp.newTrigger('onCalendarChange')
+    .forUserCalendar(SETUP.CALENDAR_ID)
+    .onEventUpdated()
+    .create();
+  return { ok: true, trigger: 'onCalendarChange', calendarId: SETUP.CALENDAR_ID };
+}
+
+// 트리거를 뺄 때(점검·중지용).
+function removeInboundTrigger() {
+  var removed = 0;
+  var all = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < all.length; i++) {
+    if (all[i].getHandlerFunction() === 'onCalendarChange') { ScriptApp.deleteTrigger(all[i]); removed += 1; }
+  }
+  return { ok: true, removed: removed };
+}
+
+// 설정이 채였는지 확인하는 상태 함수 — 편집기에서 실행해 보면 된다.
+function inboundStatus() {
+  return {
+    ok: Boolean(stayopsBase()) && isSecretSet(),
+    stayopsUrlSet: Boolean(stayopsBase()),
+    secretSet: isSecretSet(),
+    calendarSet: Boolean(SETUP.CALENDAR_ID) && !/^YOUR_/.test(String(SETUP.CALENDAR_ID)),
+    mode: SETUP.INBOUND_MODE || 'full',
+    windowDays: { back: Number(SETUP.INBOUND_BACK_DAYS) || 0, forward: Number(SETUP.INBOUND_FORWARD_DAYS) || 0 },
+    triggers: (function () {
+      var out = [];
+      var all = ScriptApp.getProjectTriggers();
+      for (var i = 0; i < all.length; i++) if (all[i].getHandlerFunction() === 'onCalendarChange') out.push(all[i].getUniqueId());
+      return out;
+    })()
+  };
+}
+
+function stayopsBase() {
+  var url = String(SETUP.STAYOPS_URL || '').trim().replace(/\/+$/, '');
+  if (!url || /^YOUR_/.test(url)) return '';
+  if (!/^https?:\/\//i.test(url)) return '';
+  return url;
+}
+function isSecretSet() {
+  return Boolean(SETUP.SECRET) && String(SETUP.SECRET) !== 'CHANGE_ME';
+}
+
+// 캘린더의 일정을 StayOps가 읽는 모양으로 바꿔 목록으로 만든다.
+//  - start/end 는 'YYYY-MM-DD' — StayOps는 날짜(영업일) 기준으로만 맞춘다.
+//  - 종일 일정의 end(CalendarApp getAllDayEndDate)는 '제외' 날짜라 그대로 체크아웃이 된다.
+//  - 취소된 일정은 CalendarApp.getEvents 가 주지 않으므로 목록에 없음 = 취소 후보가 된다.
+function readEventsInChunks(cal, from, to) {
+  // 610일을 한 번에 읽으면 느리거나 잘릴 수 있어 60일씩 끊어 읽는다.
+  var out = [];
+  var cur = new Date(from.getTime());
+  var guard = 0;
+  while (cur < to && guard < 24) {
+    var chunkEnd = addDaysToDate(cur, 60);
+    if (chunkEnd > to) chunkEnd = to;
+    var list = cal.getEvents(cur, chunkEnd) || [];
+    for (var i = 0; i < list.length; i++) {
+      var ev = inboundEvent(list[i]);
+      if (ev) out.push(ev);
+    }
+    cur = chunkEnd;
+    guard += 1;
+  }
+  return out;
+}
+
+function inboundEvent(ev) {
+  if (!ev) return null;
+  var id = cleanId(ev.getId());
+  if (!id) return null;
+  var allDay = false;
+  try { allDay = Boolean(ev.isAllDayEvent && ev.isAllDayEvent()); } catch (err) { allDay = false; }
+  var start = '';
+  var end = '';
+  try {
+    if (allDay) {
+      start = ymdOfDate(ev.getAllDayStartDate());
+      end = ymdOfDate(ev.getAllDayEndDate());
+    } else {
+      start = ymdOfDate(ev.getStartTime());
+      end = ymdOfDate(ev.getEndTime());
+    }
+  } catch (err) { return null; }
+  if (!isYmd(start)) return null;
+  return {
+    id: id,
+    summary: String(ev.getTitle() || ''),
+    start: start,
+    end: isYmd(end) ? end : start,
+    allDay: allDay,
+    description: String(ev.getDescription() || '').slice(0, 500),
+    location: String(ev.getLocation() || '').slice(0, 200)
+  };
+}
+
+function pushInbound(events, win) {
+  var payload = {
+    events: events,
+    window: win || null,
+    mode: String(SETUP.INBOUND_MODE || 'full').toLowerCase() === 'changes' ? 'changes' : 'full',
+    source: 'apps-script',
+    trigger: 'onCalendarChange'
+  };
+  var res = UrlFetchApp.fetch(stayopsBase() + '/api/calendar/webhook-sync', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'X-Stayops-Cal-Secret': String(SETUP.SECRET) },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  });
+  var status = res.getResponseCode();
+  var text = res.getContentText() || '';
+  var body = null;
+  try { body = JSON.parse(text); } catch (err) { body = null; }
+  var ok = status >= 200 && status < 300 && body && body.ok === true;
+  return {
+    ok: Boolean(ok),
+    status: status,
+    sent: events.length,
+    counts: body && body.counts ? body.counts : null,
+    error: ok ? null : ((body && body.error) || ('http_' + status + (text ? ': ' + text.slice(0, 200) : '')))
+  };
 }
 
 // ---- 1) 예약 일정 제목만 바꾸기 ----------------------------------------------
@@ -226,4 +407,20 @@ function addDays(s, n) {
   var m = String(d.getMonth() + 1);
   var day = String(d.getDate());
   return d.getFullYear() + '-' + (m.length < 2 ? '0' + m : m) + '-' + (day.length < 2 ? '0' + day : day);
+}
+
+// Date 를 'YYYY-MM-DD' 로 (로컬 성분 기준 — 시간대 흘들림 없음).
+function ymdOfDate(dateObj) {
+  if (!dateObj) return '';
+  var d = new Date(dateObj.getTime());
+  var m = String(d.getMonth() + 1);
+  var day = String(d.getDate());
+  return d.getFullYear() + '-' + (m.length < 2 ? '0' + m : m) + '-' + (day.length < 2 ? '0' + day : day);
+}
+
+function addDaysToDate(dateObj, n) {
+  var d = new Date(dateObj.getTime());
+  d.setDate(d.getDate() + Number(n || 0));
+  d.setHours(0, 0, 0, 0);
+  return d;
 }

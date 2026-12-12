@@ -261,10 +261,15 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 
 구글 캘린더에서 일정이 추가·수정·삭제되면 **피클을 거치지 않고** 몇 초 안에 StayOps 예약에 반영된다.
 
-1. Apps Script(`haemil`, 사장님 계정)에 설치형 트리거 `onCalendarChange`를 단다:
-   `ScriptApp.newTrigger('onCalendarChange').forUserCalendar('<캘린더 ID>').onEventUpdated().create()`.
-   캘린더가 바뀔 때만 발동하며, 트리거 안에서 그 캘린더의 이벤트 목록(지난 60일~앞 550일)을 읽어
+1. Apps Script(`haemil`, 사장님 계정)에 설치형 트리거 `onCalendarChange`를 단다.
+   `apps-script/Code.gs`에 그 함수가 들어 있다 — `SETUP.STAYOPS_URL`·`SETUP.SECRET`을 채우고
+   편집기에서 **`installInboundTrigger()`를 한 번 실행**하면 설치형 트리거가 달린다(중복 방지).
+   (직접 달려면 `ScriptApp.newTrigger('onCalendarChange').forUserCalendar('<캘린더 ID>').onEventUpdated().create()`.)
+   캘린더가 바뀔 때만 발동하며, 트리거 안에서 그 캘린더의 이벤트 목록(지난 60일~앞 550일, 60일씩 나눠 읽기)을 읽어
    `POST https://<stayops>/api/calendar/webhook-sync` 로 보낸다(`X-Stayops-Cal-Secret` 헤더).
+   `SETUP.STAYOPS_URL`이 비어 있으면 아무 것도 보내지 않는다(트리거를 잘못 달아도 안전).
+   `inboundStatus()`를 실행하면 URL·secret·달린 트리거를 한 번에 확인할 수 있다.
+   **인버운드용으로 고친 Code.gs는 Apps Script에 다시 붙여 넣고 [배포 관리]에서 새 버전으로 배포해야 반영된다.**
 2. StayOps는 `/api/calendar/sync` 와 **같은 파서·기준**(`lib/calsync.js` `reconcile`)으로
    새 예약 생성 / 바뀐 예약 갱신 / 사라진 예약 취소를 한다. 캘린더에 없는 게 아니라
    "이번 목록에 없다"는 것만으로 취소하므로 구간(window) 밖 예약은 건드리지 않는다.

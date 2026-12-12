@@ -237,3 +237,12 @@ test('UI: 캐시 버스트(?v=)를 이 기능 이전보다 올렸다', () => {
   assert.ok(appV && appV[1] > '20261212l', `app.js 캐시 버스트: ${appV && appV[1]}`);
   assert.ok(cssV && cssV[1] > '20261212l', `style.css 캐시 버스트: ${cssV && cssV[1]}`);
 });
+
+test('UI: 실행기가 못 하는 조작(open/close=false)은 카드에 "자동 반영 미지원 — 계획만 저장"으로 밝힌다', () => {
+  const body = fnBody('renderChvCards');
+  assert.match(body, /liveCh\.capabilities/, 'live-status의 실행 능력을 카드가 본다');
+  assert.match(body, /caps\.open === false && caps\.close === false/, '문자열(beta)은 미지원으로 보지 않는다');
+  assert.match(body, /자동 반영은 아직 미지원 — 계획만 저장/);
+  // same-origin API가 capabilities를 실제로 준다(화면이 볼 근거가 있다)
+  assert.match(fnBody('loadChannelLive'), /\/api\/channels\/live-status\?date=/);
+});

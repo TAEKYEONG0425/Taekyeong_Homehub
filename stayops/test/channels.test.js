@@ -215,3 +215,42 @@ test('작업 목록: 상태 필터와 limit이 동작한다', async () => {
   const done = await bridgeGet('/api/channels/jobs?status=done&limit=5');
   assert.ok(done.body.jobs.every(j => j.status === 'done'));
 });
+
+// ---- [동기화] 버튼: 보고 있는 날짜로, 사장이 누른 승인으로 큐에 들어간다 (2026-12-12 전수 점검) ----
+// 예전 화면은 dateFrom/dateTo(기간)를 보냈고 서버는 그 필드를 읽지 않아,
+// 12/20을 보며 [동기화]를 눌러도 늘 '오늘' 날짜가 큐에 들어갔다. 또 confirm이 없어
+// 승인 대기(needs_approval)로만 남아 실행기가 가져가지 않았다.
+test('채널 동기화: date(또는 구버전 dateFrom)로 그 날짜 작업을 만들고, 같은 날짜면 중복 생성하지 않는다', async () => {
+  const r = await api('/api/channels/sync', json({ channels: ['yeogi'], date: '2026-12-20', confirm: true }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.action, 'sync');
+  assert.equal(r.body.date, '2026-12-20');
+  assert.equal(r.body.approved, true, '사장이 누른 동기화는 승인된 작업');
+  const job = r.body.jobs[0];
+  assert.equal(job.date, '2026-12-20', '보고 있던 날짜로 들어간다');
+  assert.equal(job.status, 'pending_bridge', '실행기가 가져갈 수 있는 상태');
+
+  // 구버전 화면이 보내던 dateFrom도 시작일로 읽는다(오늘로 새지 않게).
+  const legacy = await api('/api/channels/sync', json({ channels: ['nol'], dateFrom: '2026-12-21', dateTo: '2026-12-27' }));
+  assert.equal(legacy.status, 200, JSON.stringify(legacy.body));
+  assert.equal(legacy.body.date, '2026-12-21');
+  assert.equal(legacy.body.jobs[0].date, '2026-12-21');
+
+  // 같은 날짜·채널·동작을 다시 요청하면 중복 작업을 만들지 않는다
+  const again = await api('/api/channels/sync', json({ channels: ['nol'], dateFrom: '2026-12-21' }));
+  assert.equal(again.body.jobs.length, 0);
+  assert.equal(again.body.skipped[0].reason, 'duplicate');
+});
+
+test('화면: [동기화]는 선택한 날짜(date)와 confirm:true를 보낸다 (기간 필드 아님)', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  const i = app.indexOf("$('#syncBtn').onclick");
+  assert.ok(i >= 0, '$(\'#syncBtn\').onclick 이 없습니다');
+  const body = app.slice(i, app.indexOf('};', i));
+  assert.match(body, /'\/api\/channels\/sync'/);
+  assert.match(body, /date: d/, '보고 있는 날짜를 date로 보낸다');
+  assert.match(body, /confirm: true/, '사장이 누른 조작은 승인으로 보낸다');
+  assert.doesNotMatch(body, /dateFrom/, '서버가 읽지 않는 기간 필드를 보내지 않는다');
+});

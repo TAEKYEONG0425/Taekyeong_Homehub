@@ -81,3 +81,52 @@ test('StayOps → Apps Script: 종류별 요청 본문이 Code.gs가 읽는 필�
   assert.equal(del.eventId, 'evt-4');
   assert.equal(del.key, 'B0003');
 });
+
+// ---- 반대 방향(캘린더 → StayOps): 설치형 트리거 onCalendarChange 구현·계약 검사 ----
+// 2026-12-12 전수 점검에서 발견: lib/calinbound.js·README는 트리거 onCalendarChange가
+// 이벤트 목록을 POST /api/calendar/webhook-sync 로 보낸다고 설명하는데,
+// 저장소의 Code.gs에는 인버운드 함수가 없어 그 부분만 배포된 Apps Script에 손으로 있어야 했다.
+// 이제 Code.gs가 그 구현을 함께 담고, 필드 이름이 서버(lib/calinbound.js)와 맞는지 확인한다.
+test('Code.gs: 인버운드 onCalendarChange·설치 함수가 있고, 트리거가 없으면 아무 것도 보내지 않는다', () => {
+  for (const piece of ['function onCalendarChange', 'function installInboundTrigger', 'function removeInboundTrigger', 'function inboundStatus']) {
+    assert.ok(CODE_GS.includes(piece), `Code.gs에 ${piece}가 있어야 함`);
+  }
+  // 설치형 트리거는 캘린더 이벤트 업데이트로 단다(중복 방지로 기존 것은 지운다)
+  assert.match(CODE_GS, /ScriptApp\.newTrigger\('onCalendarChange'\)/);
+  assert.match(CODE_GS, /\.forUserCalendar\(SETUP\.CALENDAR_ID\)/);
+  assert.match(CODE_GS, /\.onEventUpdated\(\)/);
+  assert.match(CODE_GS, /deleteTrigger/);
+  // SETUP이 비어 있으면 조용히 멈춘다(트리거를 잘못 달아도 외부로 안 나간다)
+  const fn = CODE_GS.slice(CODE_GS.indexOf('function onCalendarChange'), CODE_GS.indexOf('function installInboundTrigger'));
+  assert.match(fn, /stayops_url_not_set/);
+  assert.match(fn, /secret_not_set/);
+  assert.match(fn, /readEventsInChunks/, '구간을 나눠 읽는다');
+  // 60일 뒤부터 550일 앞까지 — README 인버운드 구간
+  assert.match(CODE_GS, /INBOUND_BACK_DAYS: 60/);
+  assert.match(CODE_GS, /INBOUND_FORWARD_DAYS: 550/);
+});
+
+test('Code.gs 인버운드: 요청 본문·헤더가 서버(lib/calinbound.js)가 읽는 필드와 일치한다', () => {
+  const push = CODE_GS.slice(CODE_GS.indexOf('function pushInbound'), CODE_GS.indexOf('// ---- 1) 예약 일정 제목만 바꾸기'));
+  assert.match(push, /'\/api\/calendar\/webhook-sync'/, '서버 인버운드 경로');
+  assert.match(push, /'X-Stayops-Cal-Secret'/, '인증은 헤더로');
+  for (const k of ['events', 'window', 'mode', 'source', 'trigger']) {
+    assert.match(push, new RegExp(`${k}:`), `본문 ${k}`);
+  }
+  // 이벤트 한 건 모양 — lib/calinbound.normalizeEvent가 받는 이름
+  const ev = CODE_GS.slice(CODE_GS.indexOf('function inboundEvent'), CODE_GS.indexOf('function pushInbound'));
+  for (const k of ['id', 'summary', 'start', 'end', 'allDay', 'description', 'location']) {
+    assert.match(ev, new RegExp(`\\b${k}:`), `이벤트 ${k}`);
+  }
+  assert.match(ev, /isAllDayEvent/, '종일/시간 일정 구분');
+  assert.match(ev, /getAllDayEndDate/, '종일 일정 끝(제외) 날짜 = 체크아웃');
+  // 서버가 받는 이벤트로 실제로 정규화되는지 — 계약을 코드로 확인
+  const calinbound = require('../lib/calinbound');
+  const norm = calinbound.normalizeEvents({
+    events: [{ id: 'abc123@google.com', summary: '306디럭스-김손님(현)도', start: '2026-12-20', end: '2026-12-22', allDay: true, description: '', location: '' }],
+  });
+  assert.equal(norm.length, 1);
+  assert.equal(norm[0].id, 'abc123@google.com');
+  assert.equal(norm[0].start, '2026-12-20');
+  assert.equal(norm[0].end, '2026-12-22');
+});
