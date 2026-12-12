@@ -45,6 +45,10 @@ const sync = (body) => api('/api/calendar/sync', {
 // gog 결과와 같은 모양(all-day: {date}, 종일 아님: {dateTime})
 const ev = (id, summary, start, end) => ({ id, summary, status: 'confirmed', start: { date: start }, end: { date: end } });
 const WINDOW = { from: '2027-03-01', to: '2027-04-01' };
+const addDaysStr = (s, n) => {
+  const d = new Date(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, Number(s.slice(8, 10)) + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 before(async () => { await startServer(); });
 after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
@@ -97,20 +101,96 @@ test('sync: 이름·날짜·방이 바뀌면 같은 예약을 갱신', async () 
   assert.equal(mine.status, 'confirmed');
 });
 
-test('sync: 캘린더에서 사라진 예약은 취소, 구간 밖 예약은 그대로', async () => {
+test('sync: 캘린더에서 사라진 예약은 연속 2회 누락에 취소, 구간 밖 예약은 그대로', async () => {
   const out = await sync({ events: [ev('e2', '309미니-김밖(아)도', '2027-05-01', '2027-05-02')], window: WINDOW });
   assert.equal(out.body.counts.created, 1);
-  assert.equal(out.body.counts.cancelled, 1, '구간 안 e1 취소');
-  const cancelled = out.body.cancelled[0];
-  assert.ok(cancelled.title.includes('홍길순'));
-  // 5월 예약은 이번 구간(3월) 밖 — 다음 동기화에서 목록에 없어도 취소하지 않는다
+  // 1회 누락은 일시적일 수 있어 취소하지 않는다(505호 오탐 방지).
+  assert.equal(out.body.counts.cancelled, 0, '1회 누락은 유지');
+  assert.equal(out.body.counts.missed, 1);
+  assert.equal(out.body.missed[0].missCount, 1);
+  const kept = await api('/api/bookings?from=2027-03-02&to=2027-03-04');
+  const e1kept = kept.body.find(b => b.calendarEventId === 'e1');
+  assert.equal(e1kept.status, 'confirmed', '1회 누락으로 취소되면 안 됨');
+  assert.equal(e1kept.calendarMissCount, 1, '누락 횟수를 예약에 남긴다');
+
   const again = await sync({ events: [ev('e2', '309미니-김밖(아)도', '2027-05-01', '2027-05-02')], window: WINDOW });
-  assert.equal(again.body.counts.cancelled, 0, '구간 밖 예약은 목록에 없어도 취소하지 않음');
+  assert.equal(again.body.counts.cancelled, 1, '2회 연속 누락이면 취소');
+  const cancelled = again.body.cancelled[0];
+  assert.ok(cancelled.title.includes('홍길순'));
+  assert.equal(cancelled.missCount, 2);
+  // 5월 예약은 이번 구간(3월) 밖 — 다음 동기화에서 목록에 없어도 취소하지 않는다
+  const third = await sync({ events: [ev('e2', '309미니-김밖(아)도', '2027-05-01', '2027-05-02')], window: WINDOW });
+  assert.equal(third.body.counts.cancelled, 0, '구간 밖 예약은 목록에 없어도 취소하지 않음');
   const may = await api('/api/bookings?from=2027-05-01&to=2027-05-02');
   assert.ok(may.body.some(b => b.calendarEventId === 'e2' && b.status === 'confirmed'));
   const mar = await api('/api/bookings?from=2027-03-02&to=2027-03-04');
   const e1 = mar.body.find(b => b.calendarEventId === 'e1');
   assert.equal(e1.status, 'cancelled');
+});
+
+test('sync: 다시 목록에 나타나면 누락 카운터가 0으로 리셋된다', async () => {
+  const win = { from: '2027-09-01', to: '2027-10-01' };
+  const made = await sync({ events: [ev('e20', '305디럭스-리셋손님(때)도', '2027-09-05', '2027-09-07')], window: win });
+  assert.equal(made.body.counts.created, 1);
+  // 다른 일정만 보내 1회 누락
+  const miss1 = await sync({ events: [ev('e21', '306디럭스-다른손님(때)도', '2027-09-10', '2027-09-11')], window: win });
+  assert.equal(miss1.body.counts.cancelled, 0);
+  assert.equal(miss1.body.counts.missed, 1);
+  // e20이 다시 목록에 나타남 → 카운터 0
+  const back = await sync({
+    events: [
+      ev('e20', '305디럭스-리셋손님(때)도', '2027-09-05', '2027-09-07'),
+      ev('e21', '306디럭스-다른손님(때)도', '2027-09-10', '2027-09-11'),
+    ],
+    window: win,
+  });
+  assert.equal(back.body.counts.unchanged, 2);
+  assert.ok(back.body.counts.missReset >= 1, '다시 나타난 예약의 누락 카운터 리셋');
+  const list = await api('/api/bookings?from=2027-09-05&to=2027-09-07');
+  const e20 = list.body.find(b => b.calendarEventId === 'e20');
+  assert.equal(e20.status, 'confirmed');
+  assert.equal(e20.calendarMissCount, undefined, '카운터가 지워져야 함');
+  // 리셋 뒤 1회 누락으로는 취소되지 않는다(= 이전 카운터가 남아 2회로 오판하지 않음)
+  const after = await sync({ events: [ev('e21', '306디럭스-다른손님(때)도', '2027-09-10', '2027-09-11')], window: win });
+  assert.equal(after.body.counts.cancelled, 0);
+  assert.equal(after.body.counts.missed, 1);
+});
+
+test('sync: 당일 체크인·체크아웃·투숙 중 예약은 몇 번 누락돼도 자동 취소하지 않는다', async () => {
+  const today = (await api('/api/status')).body.today;
+  const win = { from: addDaysStr(today, -2), to: addDaysStr(today, 3) };
+  const inHouse = addDaysStr(today, -1), out = addDaysStr(today, 1);
+  const todayCheckin = addDaysStr(today, 2);
+  const created = await sync({
+    events: [
+      ev('e30', '305디럭스-투숙중(때)도', inHouse, out),
+      ev('e31', '306디럭스-오늘입실(때)도', today, addDaysStr(today, 1)),
+      ev('e32', `307디럭스-모레입실(때)도`, todayCheckin, addDaysStr(todayCheckin, 1)),
+    ],
+    window: win,
+  });
+  assert.equal(created.body.counts.created, 3);
+  // 투숙 중·오늘 입실·모레 입실을 모두 목록에서 빼고 두 번 동기화
+  const other = [ev('e33', '308디럭스-다른손님(때)도', addDaysStr(today, 1), addDaysStr(today, 2))];
+  await sync({ events: other, window: win });
+  const second = await sync({ events: other, window: win });
+  assert.equal(second.body.counts.cancelled, 1, '당일·투숙 중이 아닌 예약(e32)만 취소');
+  assert.ok(second.body.counts.cancelHeld >= 2, JSON.stringify(second.body.cancelHeld));
+  const held = second.body.cancelHeld.map(x => x.id);
+  assert.equal(held.length, 2, '투숙 중·당일 체크인 예약만 보호(모레 입실은 취소)');
+  const list = await api(`/api/bookings?from=${inHouse}&to=${addDaysStr(today, 3)}`);
+  const e30 = list.body.find(b => b.calendarEventId === 'e30');
+  const e31 = list.body.find(b => b.calendarEventId === 'e31');
+  const e32 = list.body.find(b => b.calendarEventId === 'e32');
+  assert.equal(e30.status, 'confirmed', '투숙 중 예약 유지');
+  assert.equal(e31.status, 'confirmed', '당일 체크인 예약 유지');
+  assert.equal(e32.status, 'cancelled', '당일이 아닌 예약은 2회 누락에 취소');
+  assert.match(String(e30.calendarHoldReason), /보류/);
+  // 보호된 예약이 다시 목록에 나타나면 보류 메모도 지워진다
+  const back = await sync({ events: [ev('e30', '305디럭스-투숙중(때)도', inHouse, out)], window: win });
+  assert.equal(back.status, 200);
+  const again = await api(`/api/bookings?from=${inHouse}&to=${out}`);
+  assert.equal(again.body.find(b => b.calendarEventId === 'e30').calendarHoldReason, undefined);
 });
 
 test('sync: 빈 목록이면 아무것도 취소하지 않는다', async () => {

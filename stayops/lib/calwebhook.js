@@ -27,6 +27,20 @@ const os = require('os');
 const path = require('path');
 
 const DEFAULT_TIMEOUT_MS = 4000;
+const MAX_SUMMARY_LEN = 200;
+
+// 'YYYY-MM-DD' 형식이면서 실제 달력에 있는 날짜인가.
+// 잘못된 날짜를 Apps Script로 보내면 그 쪽에서 일정을 못 만들고 실패만 남기므로,
+// 보내기 전에 막고 이유(bad_date)를 돌려준다.
+function isYmd(v) {
+  const s = String(v == null ? '' : v).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const y = Number(s.slice(0, 4)), m = Number(s.slice(5, 7)), d = Number(s.slice(8, 10));
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+function ymd(v) { return String(v == null ? '' : v).slice(0, 10); }
 
 function readJsonFile(file) {
   try {
@@ -122,7 +136,7 @@ async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs =
     payload.action = 'deleteExtension';
     if (eventId) payload.eventId = eventId;
     if (key) payload.key = key;
-    if (write && write.date) payload.date = String(write.date).slice(0, 10);
+    if (write && write.date) payload.date = ymd(write.date);
   } else if (kind === 'extension') {
     const action = (write && write.action === 'delete') ? 'deleteExtension' : 'upsertExtension';
     const key = String((write && write.bookingId) || '').trim();
@@ -130,26 +144,36 @@ async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs =
     payload.action = action;
     if (eventId) payload.eventId = eventId;
     if (key) payload.key = key;
-    if (write && write.date) payload.date = String(write.date).slice(0, 10);
+    if (write && write.date) payload.date = ymd(write.date);
     if (action === 'upsertExtension') {
-      const summary = String((write && (write.summary || write.newSummary)) || '');
+      if (!isYmd(write && write.date)) return { ok: false, error: 'bad_date' };
+      const summary = String((write && (write.summary || write.newSummary)) || '').slice(0, MAX_SUMMARY_LEN);
       if (!summary) return { ok: false, error: 'no_new_summary' };
       payload.summary = summary;
       payload.colorId = String((write && write.colorId) || '5');
     }
   } else if (kind === 'create') {
     // 새 예약 일정 — eventId 없이 만들고, 만든 eventId를 돌려받는다.
-    const summary = String((write && (write.summary || write.newSummary)) || '');
+    // 계약(Code.gs createAllDay): { action:'create', summary, date, endDate, allDay, description, key? }
+    //  - date = 체크인, endDate = 체크아웃(종일 일정의 끝, 제외) — 대실은 체크인+1일.
+    //  - description 의 [STAYOPS_BOOKING:<예약ID>] 표식으로 같은 예약의 중복 생성을 막는다.
+    const summary = String((write && (write.summary || write.newSummary)) || '').slice(0, MAX_SUMMARY_LEN);
     if (!summary) return { ok: false, error: 'no_new_summary' };
+    if (!isYmd(write && write.date)) return { ok: false, error: 'bad_date' };
     payload.action = 'create';
     payload.summary = summary;
-    if (write && write.date) payload.date = String(write.date).slice(0, 10);
-    if (write && write.endDate) payload.endDate = String(write.endDate).slice(0, 10);
+    payload.date = ymd(write.date);
+    if (write && isYmd(write.endDate) && ymd(write.endDate) > ymd(write.date)) payload.endDate = ymd(write.endDate);
     payload.allDay = true;
-    if (write && write.description) payload.description = String(write.description);
+    const key = String((write && write.bookingId) || '').trim();
+    if (key) payload.key = key;
+    const marker = String((write && write.marker) || (key ? `[STAYOPS_BOOKING:${key}]` : '')).trim();
+    const description = String((write && write.description) || marker).trim();
+    if (description) payload.description = description.slice(0, 500);
+    if (marker && payload.description.indexOf(marker) < 0) payload.description = (payload.description + ' ' + marker).trim().slice(0, 500);
   } else {
     if (!eventId) return { ok: false, error: 'no_event_id' };
-    const newSummary = String((write && write.newSummary) || '');
+    const newSummary = String((write && write.newSummary) || '').slice(0, MAX_SUMMARY_LEN);
     if (!newSummary) return { ok: false, error: 'no_new_summary' };
     payload.eventId = eventId;
     payload.newSummary = newSummary;
@@ -182,4 +206,4 @@ async function pushWrite(cfg, write, { fetchImpl = globalThis.fetch, timeoutMs =
   }
 }
 
-module.exports = { loadConfig, describe, pushWrite, normalizeConfig, inboundSecret, DEFAULT_TIMEOUT_MS };
+module.exports = { loadConfig, describe, pushWrite, normalizeConfig, inboundSecret, isYmd, DEFAULT_TIMEOUT_MS };

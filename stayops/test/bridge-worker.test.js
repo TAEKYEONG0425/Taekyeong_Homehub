@@ -119,3 +119,62 @@ test('worker: 드라이버가 있으면(--allow-live) 결과를 그대로 comple
   const st = await api('/api/channels/status');
   assert.equal(st.body.channels.find(c => c.id === 'nol').todayClosed, true);
 });
+
+// ---- 2026-12-12 추가: 잘못된 작업·세션 없는 채널·드라이버 오류 ----
+test('validateJob: 알 수 없는 action·날짜·bulk 계획 누락을 실행 전에 걸러낸다', () => {
+  assert.equal(worker.validateJob({ id: 'J1', action: 'nope', date: '2026-12-12' }).code, 'unknown_action');
+  assert.equal(worker.validateJob({ id: 'J2', action: 'sync', date: '2026-02-30' }).code, 'bad_date');
+  assert.equal(worker.validateJob({ id: 'J3', action: 'sync' }).code, 'bad_date');
+  const bulk = worker.validateJob({ id: 'J4', action: 'bulk-apply', date: '2026-12-12' });
+  assert.equal(bulk.code, 'bad_plan');
+  assert.equal(worker.validateJob({ id: 'J5', action: 'bulk-apply', date: '2026-12-12', dates: ['2026-12-12'] }).code, 'bad_plan');
+  assert.equal(worker.validateJob({
+    id: 'J6', action: 'bulk-apply', date: '2026-12-12', dates: ['2026-12-12'], roomRules: { deluxe: { open: false } },
+  }).ok, true);
+  // --sessions 로 '없다'고 보고한 채널은 가져가지 않는다(skip)
+  const skip = worker.validateJob({ id: 'J7', action: 'close-today', channel: 'yeogi', date: '2026-12-12' }, { yeogi: false });
+  assert.equal(skip.skip, true);
+  assert.equal(skip.code, 'no_session');
+  assert.equal(worker.validateJob({ id: 'J8', action: 'close-today', channel: 'yeogi', date: '2026-12-12' }, {}).ok, true);
+});
+
+test('worker: 세션이 없는 채널의 작업은 claim하지 않고 다른 실행기에 남긴다', async () => {
+  const created = await api('/api/channels/sync', json({ channels: ['naver'], confirm: true }));
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const job = created.body.jobs[0];
+  assert.equal(job.status, 'pending_bridge');
+
+  const summary = await worker.runOnce({ limit: 10, quiet: true, bridgeId: 'test-bridge' },
+    { baseUrl: BASE, token: TOKEN, sessions: { naver: false } });
+  assert.ok(summary.skipped.some(s => s.id === job.id && String(s.reason).includes('no-session')), JSON.stringify(summary.skipped));
+
+  const jobs = await api('/api/channels/jobs?channel=naver&limit=5');
+  const still = jobs.body.jobs.find(j => j.id === job.id);
+  assert.equal(still.status, 'pending_bridge');
+  assert.equal(still.attempts, 0, '가져가지 않았으니 시도 횟수도 0');
+});
+
+test('worker: 드라이버가 던진 오류는 failed로 닫고 이유를 남긴다(lease 만료 대기 없음)', async () => {
+  const created = await api('/api/channels/close-today', json({ channels: ['kkulstay'], confirm: true }));
+  const job = created.body.jobs[0];
+  const driver = {
+    async execute() { const e = new Error('브라우저 프로필 잠김'); e.timeout = false; throw e; },
+  };
+  const summary = await worker.runOnce({ limit: 10, quiet: true, allowLive: true, bridgeId: 'test-bridge' },
+    { baseUrl: BASE, token: TOKEN, sessions: {}, driver });
+  assert.ok(summary.failed >= 1);
+  const jobs = await api('/api/channels/jobs?channel=kkulstay&limit=5');
+  const failed = jobs.body.jobs.find(j => j.id === job.id);
+  assert.equal(failed.status, 'failed');
+  assert.match(String(failed.error), /브라우저 프로필 잠김/);
+  assert.equal(failed.applied, false);
+});
+
+test('API: 잘못된 날짜로는 채널 작업을 만들지 않고 400 + 이유를 돌려준다', async () => {
+  const bad = await api('/api/channels/close-today', json({ channels: ['yeogi'], confirm: true, date: '2026-02-30' }));
+  assert.equal(bad.status, 400, JSON.stringify(bad.body));
+  assert.equal(bad.body.code, 'bad_date');
+  assert.match(String(bad.body.error), /날짜/);
+  const okDate = await api('/api/channels/sync', json({ channels: ['yeogi'], confirm: true, date: '2026-12-12' }));
+  assert.equal(okDate.status, 200, JSON.stringify(okDate.body));
+});

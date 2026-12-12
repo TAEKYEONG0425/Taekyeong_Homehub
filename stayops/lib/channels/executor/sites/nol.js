@@ -7,6 +7,7 @@
 //   날짜 칸을 골라 상단 [일괄 수정] 또는 하단 [일괄 마감] 으로 한 번에 바꾼다.
 'use strict';
 const parsers = require('../parsers');
+const helpers = require('./helpers');
 
 const BASE = 'https://partner.yanolja.com';
 const URL_CALENDAR = `${BASE}/sale/motel/calendar`;
@@ -84,30 +85,16 @@ async function readMonth(page, { month } = {}) {
     cells += 1;
     days[date] = { products };
   }
-  if (cells === 0) return { ok: false, code: 'ui_changed', error: '판매 캘린더에서 재고·상태를 읽지 못했습니다(화면 구조 변경 의심).', url: raw.url };
+  if (cells === 0) return { ok: false, code: 'ui_changed', error: '판매 캘린더에서 재고·상태를 읽지 못했습니다(화면 구조 변경 의심).', detail: `cells=${(raw && raw.cells && raw.cells.length) || 0}`, url: raw.url };
   return { ok: true, month, days, url: raw.url || URL_CALENDAR, source: 'executor' };
 }
 
 async function selectDates(page, dates, month) {
-  const wanted = dates.map((d) => Number(String(d).slice(8, 10)));
-  const script = `(() => {
-    const want = ${JSON.stringify(wanted)};
-    const hasStock = (el) => /재고/.test(el.innerText || '');
-    const all = [...document.querySelectorAll('div,li,td')].filter((el) => hasStock(el) && __s.isVisible(el));
-    const cells = all.filter((el) => !all.some((o) => o !== el && el.contains(o)));
-    const hits = [];
-    for (const el of cells) {
-      const lines = __s.leafLines(el);
-      const m = /^(\\d{1,2})$/.exec(lines[0] || '');
-      if (!m) continue;
-      if (!want.includes(Number(m[1]))) continue;
-      __s.clickEl(el);
-      hits.push(Number(m[1]));
-    }
-    return hits;
-  })()`;
-  const hits = await page.eval(script);
-  return { ok: Array.isArray(hits) && hits.length > 0, hits: hits || [], month };
+  for (const d of dates) {
+    if (!String(d).startsWith(month)) return { ok: false, hits: [], month, reason: `${d}는 ${month} 달력이 아닙니다(한 달 단위로만 선택).` };
+  }
+  const sel = await helpers.selectDays(page, dates, month, { requireText: '재고|예약' });
+  return { ok: sel.ok, hits: sel.hits, via: sel.via, month, reason: sel.ok ? null : '판매 캘린더에서 날짜 칸을 찾지 못했습니다.' };
 }
 
 async function apply(page, { dates, rules, allowWrite }) {
@@ -119,7 +106,7 @@ async function apply(page, { dates, rules, allowWrite }) {
   const login = await isLoggedIn(page);
   if (!login.ok) return { ok: false, code: 'session_expired', error: login.reason };
   const sel = await selectDates(page, dates, month);
-  if (!sel.ok) return { ok: false, code: 'select_failed', error: '판매 캘린더에서 날짜 칸을 선택하지 못했습니다.' };
+  if (!sel.ok) return { ok: false, code: 'select_failed', error: sel.reason || '판매 캘린더에서 날짜 칸을 선택하지 못했습니다.' };
   const needsEdit = types.some((t) => rules[t].price != null || rules[t].allotment != null);
   const opens = types.filter((t) => (rules[t].open === true)).length;
   const closes = types.filter((t) => (rules[t].open === false)).length;
@@ -129,15 +116,14 @@ async function apply(page, { dates, rules, allowWrite }) {
   let used = null;
   if (needsEdit) {
     used = '일괄 수정';
-    const opened = await page.eval(`__s.click('button', '일괄 수정', { exact:false })`);
-    if (!opened) return { ok: false, code: 'ui_changed', error: '놀의 [일괄 수정] 버튼을 찾지 못했습니다(금액·객실 수는 화면 확인이 더 필요합니다).' };
+    const opened = await helpers.clickByText(page, ['일괄 수정', '수정']);
+    if (!opened.clicked) return { ok: false, code: 'ui_changed', error: `놀의 [일괄 수정] 버튼을 찾지 못했습니다(보이는 버튼: ${(opened.labels || []).join(' / ').slice(0, 200)}).` };
     return { ok: false, code: 'needs_check', error: '놀 금액·객실 수 일괄 수정 창은 아직 구조 확인 전이라 저장하지 않았습니다.', partial: { selected: sel.hits, opened: true } };
   }
   const label = closes > 0 ? '일괄 마감' : '일괄 판매';
   used = label;
-  let clicked = await page.eval(`__s.click('button', ${JSON.stringify(label)}, { exact:false })`);
-  if (!clicked) clicked = await page.eval(`__s.click('button', ${JSON.stringify(closes > 0 ? '마감' : '판매')})`);
-  if (!clicked) return { ok: false, code: 'ui_changed', error: `놀의 [${label}] 버튼을 찾지 못했습니다.` };
+  let clicked = await helpers.clickByText(page, [label, closes > 0 ? '마감' : '판매']);
+  if (!clicked.clicked) return { ok: false, code: 'ui_changed', error: `놀의 [${label}] 버튼을 찾지 못했습니다(보이는 버튼: ${(clicked.labels || []).join(' / ').slice(0, 200)}).` };
   await page.waitFor('true', { timeoutMs: 1200 });
   const confirmed = await page.eval(`(() => {
     const d = __s.dialog() || document.body;
@@ -164,7 +150,7 @@ async function apply(page, { dates, rules, allowWrite }) {
     ok: true, applied: allOk,
     evidence: {
       live: after.ok ? { month, days: after.days, url: after.url, source: 'executor' } : null,
-      verification: verify, used, confirmed, selected: sel.hits,
+      verification: verify, used, confirmed, selected: sel.hits, selectedVia: sel.via,
       note: allOk ? '실행 후 재조회에서 변경이 확인되었습니다.' : '실행했지만 재조회에서 확인되지 않았습니다.',
     },
   };

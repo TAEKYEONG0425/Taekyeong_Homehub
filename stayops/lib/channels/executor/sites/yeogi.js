@@ -8,6 +8,7 @@
 //   날짜 칸을 골라 누르면 그 날짜들에 적용된다.
 'use strict';
 const parsers = require('../parsers');
+const helpers = require('./helpers');
 
 const BASE = 'https://ad.goodchoice.kr';
 const CAPABILITIES = { read: true, open: true, close: true, price: 'beta', allotment: 'beta', dayuse: false, multiDate: true };
@@ -70,35 +71,23 @@ async function readMonth(page, { month } = {}) {
     days[date] = { products };
   }
   if (parsedCells === 0) {
-    return { ok: false, code: 'ui_changed', error: '달력에서 객실 판매 상태를 읽지 못했습니다(화면 구조 변경 의심).', url: raw.url };
+    return {
+      ok: false, code: 'ui_changed',
+      error: '달력에서 객실 판매 상태를 읽지 못했습니다(화면 구조 변경 의심).',
+      detail: String((raw && raw.title) || '') + ' / cells=' + ((raw && raw.cells && raw.cells.length) || 0),
+      url: raw.url,
+    };
   }
   return { ok: true, month, days, url: raw.url || url, source: 'executor' };
 }
 
-// 날짜 칸 고르기 — 칸의 첫 숫자가 그 날짜다.
+// 날짜 칸 고르기 — data-date 속성 → 달력 칸 첫 숫자 순으로 시도(공통 도우미).
 async function selectDates(page, dates, month) {
-  const wanted = [];
   for (const d of dates) {
     if (!String(d).startsWith(month)) return { ok: false, reason: `${d}는 ${month} 달력이 아닙니다(한 달 단위로만 선택).` };
-    wanted.push(Number(String(d).slice(8, 10)));
   }
-  const script = `(() => {
-    const want = ${JSON.stringify(wanted)};
-    const hits = [];
-    document.querySelectorAll('table td').forEach((td) => {
-      const lines = window.__s.leafLines(td);
-      if (!lines.length) return;
-      const m = /^(\\d{1,2})$/.exec(lines[0]);
-      if (!m) return;
-      const day = Number(m[1]);
-      if (!want.includes(day)) return;
-      window.__s.clickEl(td);
-      hits.push(day);
-    });
-    return hits;
-  })()`;
-  const hits = await page.eval(script);
-  return { ok: Array.isArray(hits) && hits.length > 0, hits: hits || [] };
+  const sel = await helpers.selectDays(page, dates, month, { requireText: '잔여|판매|마감|매진|준비중' });
+  return { ok: sel.ok, hits: sel.hits, via: sel.via, reason: sel.ok ? null : `${month} 달력에서 날짜 칸을 찾지 못했습니다(화면 구조 변경 의심).` };
 }
 
 async function confirmDialog(page) {
@@ -121,12 +110,14 @@ async function applyOpenClose(page, { dates, open }) {
   const sel = await selectDates(page, dates, month);
   if (!sel.ok) return { ok: false, code: 'select_failed', error: sel.reason || '달력에서 날짜를 선택하지 못했습니다.' };
   const label = open ? '판매' : '마감';
-  const clicked = await page.eval(`__s.click('button', ${JSON.stringify(label)})`);
-  if (!clicked) return { ok: false, code: 'ui_changed', error: `달력 아래 '${label}' 버튼을 찾지 못했습니다.` };
+  const clicked = await helpers.clickByText(page, [label]);
+  if (!clicked.clicked) {
+    return { ok: false, code: 'ui_changed', error: `달력 아래 '${label}' 버튼을 찾지 못했습니다(보이는 버튼: ${(clicked.labels || []).join(' / ').slice(0, 200)}).` };
+  }
   await page.waitFor('true', { timeoutMs: 1200 });
   const confirmed = await confirmDialog(page);
   await page.waitFor('true', { timeoutMs: 2500 });
-  return { ok: true, usedButton: label, confirmed, selected: sel.hits };
+  return { ok: true, usedButton: clicked.label || label, confirmed, selected: sel.hits, selectedVia: sel.via };
 }
 
 // 금액·객실 수 — 날짜 선택 후 [판매설정] 창에서 객실별로 바꾼다. (beta)
@@ -137,8 +128,10 @@ async function applySettings(page, { dates, rules }) {
   if (!login.ok) return { ok: false, code: 'session_expired', error: login.reason };
   const sel = await selectDates(page, dates, month);
   if (!sel.ok) return { ok: false, code: 'select_failed', error: sel.reason || '달력에서 날짜를 선택하지 못했습니다.' };
-  const opened = await page.eval(`__s.click('button', '판매설정')`);
-  if (!opened) return { ok: false, code: 'ui_changed', error: '판매설정 버튼을 찾지 못했습니다.' };
+  const opened = await helpers.clickByText(page, ['판매설정']);
+  if (!opened.clicked) {
+    return { ok: false, code: 'ui_changed', error: `판매설정 버튼을 찾지 못했습니다(보이는 버튼: ${(opened.labels || []).join(' / ').slice(0, 200)}).` };
+  }
   await page.waitFor('!!__s.dialog()', { timeoutMs: 8000, label: '판매설정 창' });
   const filled = await page.eval(`(() => {
     const rules = ${JSON.stringify(rules)};
@@ -178,7 +171,7 @@ async function applySettings(page, { dates, rules }) {
   })()`);
   if (!saved) return { ok: false, code: 'ui_changed', error: '판매설정 저장 버튼을 찾지 못했습니다.' };
   await confirmDialog(page);
-  return { ok: true, usedSettings: true, changes: filled };
+  return { ok: true, usedSettings: true, changes: filled, selected: sel.hits, selectedVia: sel.via };
 }
 
 // 작업 실행 — 반드시 '실행 후 다시 읽어' 확인한다.

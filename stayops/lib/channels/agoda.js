@@ -14,6 +14,7 @@
 //     - Save 버튼(값이 바뀌어야 활성화)
 
 const bulkPlan = require('./bulk-plan');
+const validateInput = require('./validate');
 
 module.exports = {
   id: 'agoda',
@@ -78,4 +79,6 @@ module.exports = {
     }
     return null;
   },
+  // 공통 입력 검증(5개 예약처가 같은 규칙) — queue가 작업을 만들기 전에 부른다.
+  validate(action, ctx) { return validateInput.validate(action, ctx); },
 };

@@ -486,6 +486,16 @@ function parseWonInput(v) {
   const n = Number(String(v).replace(/[,\s원₩]/g, ''));
   return Number.isFinite(n) ? Math.round(n) : 0;
 }
+// 'YYYY-MM-DD' 이면서 달력에 실제로 있는 날짜인가 (2027-02-31 같은 값을 막는다).
+// + 예약 추가가 잘못된 날짜로 캘린더 일정을 만들려다 실패하는 것을 입구에서 막는다.
+function isValidYmd(v) {
+  const s = String(v == null ? '' : v).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const y = Number(s.slice(0, 4)), m = Number(s.slice(5, 7)), d = Number(s.slice(8, 10));
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
 // 채널 정리 — '직접/전화'(manual)는 폐지(태경님 2026-12-12).
 //  - manual·direct·빈 값 → 제목/이름에 '카드'가 있으면 card, 아니면 cash
 //  - 그 외(야놀자·여기어때·아고다·꿀스테이·네이버 등)는 그대로 둔다.
@@ -709,6 +719,10 @@ function applyCreateWriteResult(b, w, data, at) {
   b.calendarTitle = w.summary || b.calendarTitle || null;
   b.calendarCreatedAt = when;
   b.calendarCreatedBy = 'stayops';
+  // 일정이 생겼으니 '캘린더에서 사라짐' 누락 카운터도 지운다.
+  delete b.calendarMissCount;
+  delete b.calendarMissAt;
+  delete b.calendarHoldReason;
 }
 
 // ---- 호실 연장 → 구글 캘린더 '노란색' 일정 ----------------------------------
@@ -1748,7 +1762,7 @@ const server = http.createServer(async (req, res) => {
       if (targets.length === 0) return send(res, 400, { ok: false, error: '대상 채널이 없습니다.' });
       const approved = confirm || (action === 'close-today' && Boolean(settings.autoCloseChannels));
       const result = queue.createJobs(state, {
-        channels: targets, action, date, dryRun, approved,
+        channels: targets, action, date, dryRun, approved, remaining: body.remaining == null ? null : body.remaining,
         requestedBy: body.requestedBy || 'ui',
         note: body.note || null,
       });
@@ -1756,6 +1770,14 @@ const server = http.createServer(async (req, res) => {
       if (dryRun) {
         channelControlLog.push({ at: new Date().toISOString(), channel: 'all', action: `dry-${action}`, executor: 'queue', dryRun: true, applied: false, note: `${result.created.length}건 모의 실행` });
         persist();
+      }
+      // 입력이 잘못돼 작업을 하나도 못 만들었으면 성공으로 꾸미지 않는다.
+      const invalid = result.skipped.filter((s) => s.reason === 'invalid');
+      if (result.created.length === 0 && invalid.length === result.skipped.length && invalid.length > 0) {
+        return send(res, 400, {
+          ok: false, error: invalid.map((s) => s.error).filter(Boolean).join(' / ') || '입력이 올바르지 않아 작업을 만들지 않았습니다.',
+          code: invalid[0].code || 'invalid', action, date, skipped: result.skipped,
+        });
       }
       return send(res, 200, {
         ok: true, dryRun, approved, action, date,
@@ -1813,8 +1835,8 @@ const server = http.createServer(async (req, res) => {
         if (ev && ev.live) {
           const ingested = channelLive.ingestEvidence(state, r.job.channel, ev);
           if (ingested) channelControlLog.push({ at: new Date().toISOString(), channel: r.job.channel, action: 'live-sync', executor: 'executor', dryRun: false, applied: false, note: `현황 ${Object.keys((ev.live && ev.live.days) || {}).length}일 읽음` });
-        } else if (!body.ok && ev && ev.code === 'session_expired') {
-          channelLive.setError(state, r.job.channel, ev.error || '로그인 세션이 만료되었습니다.', { session: { ok: false, at: new Date().toISOString() } });
+        } else if (!body.ok && ev && ['session_expired', 'captcha_required', 'otp_required', 'account_locked', 'bad_credentials', 'login_timeout'].includes(ev.code)) {
+          channelLive.setError(state, r.job.channel, ev.error || '로그인 세션이 만료되었습니다.', { session: { ok: false, at: new Date().toISOString(), code: ev.code } });
         }
         persist();
         return send(res, 200, { ok: true, job: r.job });
@@ -1868,7 +1890,7 @@ const server = http.createServer(async (req, res) => {
       const approved = body.confirm === true || (queueAction === 'close-today' && Boolean(settings.autoCloseChannels));
       const executor = settings.browserExecutor || { location: 'oracle', host: '' };
       const result = queue.createJobs(state, {
-        channels: [adapter], action: queueAction, date, dryRun, approved,
+        channels: [adapter], action: queueAction, date, dryRun, approved, remaining: body.remaining == null ? null : body.remaining,
         requestedBy: body.requestedBy || 'ui', note: body.note || null,
       });
       const job = result.created[0] || null;
@@ -1901,6 +1923,13 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       const kind = body.kind === 'dayuse' ? 'dayuse' : 'stay';
       if (!body.checkIn || !body.checkOut) return send(res, 400, { error: 'checkIn, checkOut가 필요합니다.' });
+      if (!isValidYmd(body.checkIn) || !isValidYmd(body.checkOut)) {
+        return send(res, 400, { error: `날짜는 YYYY-MM-DD 형식의 실제 날짜여야 합니다: ${body.checkIn} ~ ${body.checkOut}`, code: 'bad_date' });
+      }
+      // '2027-03-01T15:00:00' 처럼 시각이 붙어 와도 저장은 날짜만 한다
+      // (그대로 저장하면 날짜 비교·캘린더 종일 일정이 어긋난다).
+      body.checkIn = String(body.checkIn).slice(0, 10);
+      body.checkOut = String(body.checkOut).slice(0, 10);
       if (kind === 'dayuse' && body.checkOut < body.checkIn) return send(res, 400, { error: '체크아웃은 체크인보다 빠를 수 없습니다.' });
       if (kind !== 'dayuse' && nights(body.checkIn, body.checkOut) < 1) return send(res, 400, { error: '체크아웃은 체크인보다 하루 이상 뒤여야 합니다.' });
       // 객실 지정(roomId)이 있으면 그 방으로, 없으면 타입 단위로 예약한다.
@@ -1971,7 +2000,7 @@ const server = http.createServer(async (req, res) => {
         endDate: createWrite.endDate || null,
         allDay: true,
         note: calendarNoteFor(createWrite, '새 예약 일정'),
-      } : { status: 'none', writeId: null, eventId: nb.calendarEventId || null, title: nb.calendarTitle || null, note: '이미 캘린더 일정과 연결된 예약이라 새 일정을 만들지 않았습니다.' };
+      } : { status: 'none', writeId: null, eventId: nb.calendarEventId || null, title: nb.calendarTitle || null, note: nb.calendarEventId ? '이미 캘린더 일정과 연결된 예약이라 새 일정을 만들지 않았습니다.' : '캘린더 일정을 만들 날짜가 없어 로컬에만 저장했습니다.' };
       return send(res, 201, { ...nb, overbooked: over.has(nb.id), autoAssigned, note, autoBlockChanges: blockChanges, calendarCreate });
     }
     if (p.startsWith('/api/bookings/') && p.endsWith('/assign-room') && req.method === 'POST') {
@@ -2672,9 +2701,11 @@ const server = http.createServer(async (req, res) => {
     // --- 주기 캘린더 동기화: POST /api/calendar/sync ---
     // POST /api/import/calendar 는 1회성 가져오기(중복 무시)이고,
     // 이 엔드포인트는 같은 이벤트를 다시 받아 추가/갱신/취소를 맞춘다.
-    // body: { events:[{id,summary,start,end}], window:{from,to}, dryRun?, removeMock? }
+    // body: { events:[{id,summary,start,end}], window:{from,to}, dryRun?, removeMock?,
+    //         missThreshold?, today? }
     // 인증: 브리지 토큰(x-stayops-bridge) — 예약 상태를 바꾸는 내부 쓰기 경로다.
     // removeMock:true 는 샘플 예약(source='mock')을 지운다(실데이터 전환용, 1회).
+    // missThreshold: 연속 몇 회 누락에 취소할지(기본 2). 1회 누락은 유지한다.
     if (p === '/api/calendar/sync' && req.method === 'POST') {
       if (!bridgeAuthed()) return needBridge();
       const body = await readJson(req);
@@ -2694,6 +2725,8 @@ const server = http.createServer(async (req, res) => {
         dryRun,
         roomTypes: CONFIG.roomTypes,
         rooms: CONFIG.rooms,
+        missThreshold: body.missThreshold,
+        today: body.today || null,
       });
       // 예약이 아닌 일정(점검·청소·비품·메모성)도 같이 담아 둔다. 저장은 아래 persist()가 한다.
       const genSummary = generalEventsSummary(events, { dryRun, win: body.window || null });
@@ -2724,10 +2757,12 @@ const server = http.createServer(async (req, res) => {
     // --- 구글 캘린더 → StayOps 실시간 인버운드 (Apps Script 캘린더 트리거) ---
     // POST /api/calendar/webhook-sync
     //   body: { events:[{id,summary,start,end}], window:{from,to}, mode?:'full'|'changes',
-    //           secret?, source?, trigger?, dryRun? }
+    //           secret?, source?, trigger?, dryRun?, missThreshold? }
     //   인증: X-Stayops-Cal-Secret 헤더 / Basic Auth 비밀번호 / body.secret (모두 같은 secret)
     //   처리: /api/calendar/sync 와 같은 calsync.reconcile — 생성·갱신·취소 기준이 같다.
-    //   안전: 호실 변경이 지연 큐에 대기 중인 예약은 호실을 덮어쓰지 않는다.
+    //   안전: ① 호실 변경이 지연 큐에 대기 중인 예약은 호실을 덮어쓰지 않는다.
+    //         ② 전체 목록에서 1회 누락은 유지하고 연속 2회(기본) 누락에만 취소한다.
+    //         ③ 당일 체크인·체크아웃·투숙 중 예약은 자동 취소하지 않고 보류·경고한다.
     //   mode 'changes' 는 목록에 없는 예약을 취소하지 않는다(변경분만 받는 용도).
     if (p === '/api/calendar/webhook-sync' && req.method === 'POST') {
       const secret = calwebhook.inboundSecret(CAL_WEBHOOK);
@@ -2759,6 +2794,7 @@ const server = http.createServer(async (req, res) => {
         rooms: CONFIG.rooms,
         protectRoomIds: protect,
         cancelMissing: mode !== 'changes',
+        missThreshold: body && body.missThreshold,
       });
       const at = new Date().toISOString();
       // 일반 일정 저장 — 예약과 같은 기준(구간 안은 이번 목록이 진실)으로 맞춘다.
@@ -2788,6 +2824,11 @@ const server = http.createServer(async (req, res) => {
           at: report.at, mode, fetched: events.length, ...report.counts,
           trigger: state.calendarInbound.trigger,
         });
+        // 보류·누락은 운영자가 바로 볼 수 있게 마지막 수신 요약에도 남긴다.
+        state.calendarInbound.missThreshold = report.missThreshold;
+        state.calendarInbound.today = report.today;
+        state.calendarInbound.cancelHeld = report.cancelHeld.slice(0, 20);
+        state.calendarInbound.missed = report.missed.slice(0, 20);
         if (state.calendarInboundHistory.length > 30) state.calendarInboundHistory = state.calendarInboundHistory.slice(-30);
         persist();
       }
@@ -2801,7 +2842,14 @@ const server = http.createServer(async (req, res) => {
         unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length,
         autoBlockChanges,
         generalEvents: genSummary,
-        note: dryRun ? '미리보기입니다. 저장하지 않았습니다.' : '캘린더 변경을 예약에 반영했습니다.',
+        cancelHeld: report.cancelHeld,
+        missed: report.missed,
+        missThreshold: report.missThreshold,
+        today: report.today,
+        note: dryRun ? '미리보기입니다. 저장하지 않았습니다.'
+          : (report.cancelHeld.length
+            ? `캘린더 변경을 예약에 반영했습니다. 당일/투숙 중 예약 ${report.cancelHeld.length}건은 목록에서 빠졌지만 자동 취소하지 않고 보류했습니다.`
+            : '캘린더 변경을 예약에 반영했습니다.'),
       });
     }
     // 인버운드 웹훅 상태(마지막 수신 요약) — 브리지 토큰 필요

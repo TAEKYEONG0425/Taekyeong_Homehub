@@ -98,15 +98,23 @@ node scripts/push-calendar.js --file events.json --window 2026-12-01,2027-02-01 
   --url http://127.0.0.1:3000 --token-file /home/ubuntu/.stayops-bridge-token
 ```
 
-- 요청: `{ events:[{id,summary,start,end}], window:{from,to}, dryRun?, removeMock? }`
+- 요청: `{ events:[{id,summary,start,end}], window:{from,to}, dryRun?, removeMock?, missThreshold? }`
   (`start`/`end`는 `"2026-12-11"` 문자열 또는 gog의 `{date}`·`{dateTime}` 객체 둘 다 가능)
 - 결과: `created` / `updated`(바뀐 필드·이전 값) / `cancelled` / `unchanged` / `excluded` 카운트와 목록.
 - 안전 규칙(`lib/calsync.js`):
   - 손대는 대상은 `source='calendar'` + `calendarEventId`가 있는 예약뿐(수기·샘플 제외).
   - 취소는 **window 안에 걸친** 예약만. window 밖 예약은 목록에 없어도 그대로 둔다(`cancelledOutsideWindow`).
   - 이벤트를 하나도 못 읽으면(빈 배열) 아무것도 취소하지 않는다.
+  - **연속 누락 가드(2026-12-12, 505호 오탐 재발 방지)** — 전체 목록에서 1회 빠진 것은 일시적 누락으로 보고
+    유지한다(`missed`, `booking.calendarMissCount=1`). **연속 `missThreshold`회(기본 2회, `STAYOPS_CAL_MISS_THRESHOLD`로 조정)**
+    빠져야 취소하고, 다시 목록에 나타나면 카운터를 0으로 되돌린다(`missReset`).
+  - **당일 보호** — 오늘 체크인·체크아웃·투숙 중(오늘 묵고 호실 배정됨) 예약은 몇 번을 빠져도
+    인바운드 동기화가 자동 취소하지 않고 `cancelHeld`에 이유와 함께 남긴다(멀쩡한 방이 빈방이 되는 일 방지).
+    보류 문구는 예약의 `calendarHoldReason`에 남고, 다시 목록에 나타나면 지워진다.
   - `dryRun:true`는 계산만 하고 저장하지 않는다.
   - `removeMock:true`는 샘플 예약(`source='mock'`)을 지운다(실데이터 전환 1회용).
+  - 응답에는 `missed`·`cancelHeld`·`missThreshold`·`today`가 함께 온다. 웹훅 상태(`webhook-sync/status`)의
+    `last`에도 최근 보류·누락 목록이 남는다.
 - 상태: `GET /api/calendar/sync/status` — 캘린더 예약 수·취소 수·샘플 수·마지막 동기화 시각.
 - 토큰은 서버 환경변수 `/etc/stayops.env`(640)와 실행기 쪽 파일에만 두고 저장소에 넣지 않는다.
 
@@ -188,8 +196,14 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 | 표식 | 설명(description)에 `[STAYOPS_BOOKING:<예약ID>]` |
 | 응답 | `calendarCreate: { status: 'sent', eventId, title, date, endDate, allDay: true, note }` |
 
-- Apps Script 계약: `{ secret, action:'create', summary, date, endDate, allDay: true, description }` → `{ ok:true, eventId, title, created:true }`.
+- Apps Script 계약: `{ secret, action:'create', summary, date, endDate, allDay: true, key:<예약ID>, description }` → `{ ok:true, eventId, title, created:true }`.
   (eventId를 안 돌려주는 옛 스크립트면 성공으로 치지 않고 `pending`으로 남긴다 — 지어내지 않는다.)
+- **중복 생성 방지 2단** — ① Code.gs는 설명의 `[STAYOPS_BOOKING:<예약ID>]`/`key`로 같은 예약의 일정을 먼저 찾고,
+  있으면 제목만 고쳐 `created:false`로 돌려준다(응답 유실 후 재시도해도 일정이 두 개 생기지 않음).
+  ② eventId를 저장하기 전에 인바운드 동기화가 그 일정을 먼저 보면, 표식으로 예약을 찾아 일정만 연결한다
+  (`linked`, 중복 예약 생성 금지).
+- 입구 검증: 체크인·체크아웃이 실제 달력 날짜가 아니면(예: `2027-02-30`) `400 bad_date`로 막는다.
+  `2027-03-01T15:00:00`처럼 시각이 붙어 오면 날짜만 잘라 저장한다.
 - 웹훅이 없거나 실패하면 `calendarCreate.status: 'pending'`으로 남고, 30분 백업이 같은 표식으로 일정을 만든다.
 - 아직 만들어지지 않은 예약의 제목이 바뀌면(방 배정 등) 대기 중인 create 쓰기의 제목도 같이 고쳐 둔다 —
   백업이 옛 호실 제목으로 일정을 만드는 일을 막는다.
@@ -258,6 +272,10 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
 3. **호실 보호** — 캘린더 쓰기가 아직 구글에 반영되지 않았거나(`delayed`/`pending`/`sending`)
    또는 방금 반영된(기본 10분, `STAYOPS_CAL_ROOM_GUARD_MS`) 예약은 **호실만 덮어쓰지 않는다**.
    드래그로 옮긴 방이 구버전 캘린더 제목 때문에 되돌아가는 일을 막는다. 응답의 `roomProtected`에 남는다.
+4. **연속 누락 가드 (505호 오탐 재발 방지, 2026-12-12)** — 전체 목록에서 **1회** 빠진 것은 유지하고,
+   **연속 2회(기본)** 빠져야 취소한다(`calendarMissCount`, 다시 나타나면 0으로 리셋).
+   **오늘 체크인·체크아웃·투숙 중(호실 배정)** 예약은 몇 번을 빠져도 자동 취소하지 않고
+   `cancelHeld`(이유·누락 횟수)와 `calendarHoldReason`만 남긴다 — 당일 손님이 있는 방이 빈방이 되지 않게.
 
 ```
 POST /api/calendar/webhook-sync
@@ -265,7 +283,7 @@ X-Stayops-Cal-Secret: <secret>          (또는 Authorization: Basic base64(user
 { "events": [{ "id", "summary", "start": "2026-12-20", "end": "2026-12-21" }],
   "window": { "from": "2026-10-12", "to": "2028-06-15" },
   "source": "apps-script", "trigger": "onCalendarChange" }
-→ { ok: true, counts: { created, updated, cancelled, unchanged, roomProtected }, roomProtected: [...], ... }
+→ { ok: true, counts: { created, updated, cancelled, unchanged, roomProtected, missed, cancelHeld }, missed: [...], cancelHeld: [...], missThreshold: 2, today, ... }
 GET  /api/calendar/webhook-sync/status   (브리지 토큰) — 마지막 수신 요약·이력 10건·보호 목록
 ```
 
@@ -513,6 +531,15 @@ claim·complete·heartbeat·queue 는 모두 **401**로 거절한다(실수로 �
 - 15실 도달 시: `autoCloseChannels`가 켜져 있으면 5개 채널 마감이 `pending_bridge`, 꺼져 있으면 `needs_approval`.
   조기 퇴실로 15실 미만이 되면 `open-today`를 **승인 대기**로만 만든다(자동 실행 금지).
 - 브리지는 dry-run 작업을 받지 않는다. 실제 클릭은 `approved` 작업만.
+- **공통 입력 검증**(2026-12-12) — 5개 어댑터는 `lib/channels/validate.js` 한 곳의 같은 규칙을 쓴다
+  (`validate(action, ctx)`). 잘못된 날짜·같은 달이 아닌 날짜·없는 타입·범위 밖 금액/객실 수는
+  작업을 만들지 않고 `skipped[{reason:'invalid', code, error}]`로 돌려주며, 모두 잘못이면 API가 **400**으로 답한다.
+- **실행기 안전**(`bridge/worker.js`) — `validateJob`이 알 수 없는 action·잘못된 날짜·bulk 계획 누락을 실행 전에 걸러
+  **실패로 닫고**, `--sessions`로 '세션 없음'을 보고한 채널은 **claim조차 하지 않는다**(세션 있는 실행기가 처리).
+  드라이버가 던진 오류도 '실패'로 큐에 닫아 lease 만료까지 매달리지 않는다.
+- **로그인 진단**(`lib/channels/executor/guards.js`) — 캐파·2단계 인증(OTP)·계정 잠김 문구를 읽어
+  `captcha_required` / `otp_required` / `account_locked` / `bad_credentials` / `login_failed`로 나눠 안내한다.
+  캐파·OTP는 자동으로 풀지 않고 실행기 PC에서 직접 로그인하도록 멈춘다(비밀번호를 반복해 넣다 잠그는 일 방지).
 
 ### 브리지 실행 순서(금콩)
 

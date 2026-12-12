@@ -7,6 +7,7 @@
 //   ⚠ 체크 즉시 적용될 수 있다. 브리지는 승인된 작업에서만 체크한다.
 
 const bulkPlan = require('./bulk-plan');
+const validateInput = require('./validate');
 
 module.exports = {
   id: 'nol',
@@ -65,4 +66,6 @@ module.exports = {
     }
     return null;
   },
+  // 공통 입력 검증(5개 예약처가 같은 규칙) — queue가 작업을 만들기 전에 부른다.
+  validate(action, ctx) { return validateInput.validate(action, ctx); },
 };

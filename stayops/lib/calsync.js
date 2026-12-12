@@ -16,11 +16,39 @@
 //    아직 반영 대기 중인 호실 변경(delayed/pending/sending)을 구버전 캘린더 목록이
 //    되돌리지 못하게 하는 안전장치다.
 //  - cancelMissing: false 면 목록에 없는 예약을 취소하지 않는다(변경분만 받는 모드).
+//  - 연속 누락 가드(2026-12-12, 505호 오탐 재발 방지): Apps Script 전체 목록에서
+//    한 번만 빠진 것은 일시적 누락(트리거 타이밍·목록 잘림)일 수 있으므로 바로 취소하지
+//    않고, **연속 missThreshold회(기본 2회) 이상** 빠졌을 때만 취소한다. 다시 목록에
+//    나타나면 calendarMissCount를 0으로 되돌린다.
+//  - 당일 보호: 오늘 체크인·체크아웃·투숙 중(오늘 묵고 호실 배정됨) 예약은 몇 번을
+//    빠져도 인바운드 동기화로 자동 취소하지 않고 경고만 남긴다(멀쩡한 방이 빈방이
+//    되는 것을 막는다). 보류한 예약은 report.cancelHeld에 남는다.
 //
 // 이벤트 ID는 Calendar API id와 CalendarApp id가 '@google.com' 접미사만 다를 수
 // 있어 접미사를 떼고 비교한다(같은 일정을 다른 id로 두 번 만들지 않게).
 const { parseCalendarTitle, isExtensionTitle } = require('./calendar');
 const D = require('./dates');
+
+// 연속 누락 몇 번째에 취소할지. 운영에서 조정할 수 있게 환경변수도 받는다(1~10).
+const MISS_THRESHOLD_DEFAULT = (() => {
+  const n = Number(process.env.STAYOPS_CAL_MISS_THRESHOLD);
+  if (!Number.isFinite(n) || n < 1) return 2;
+  return Math.min(10, Math.floor(n));
+})();
+// '오늘'의 예약인가 — 당일 체크인·체크아웃·투숙 중이면 보호 대상.
+// 영업일 기준(11시 넘어가면 다음 날)으로 판단한다.
+function staysToday(b, today) {
+  if (!b || !today) return false;
+  if (b.kind === 'dayuse') return b.checkIn === today;
+  if (!b.checkIn || !b.checkOut) return false;
+  return (b.checkIn <= today && today < b.checkOut) || b.checkOut === today;
+}
+// 지금 그 호실에 묵고 있는 중인가(호실 배정 + 오늘 밤 투숙).
+function inHouseToday(b, today) {
+  if (!b || !b.roomId || !today) return false;
+  if (b.kind === 'dayuse') return b.checkIn === today;
+  return b.checkIn <= today && today < b.checkOut;
+}
 
 // gog Calendar API 결과는 start/end 가 {date} 또는 {dateTime} 객체다.
 // 예전 import 페이로드는 문자열이었다. 둘 다 받는다.
@@ -94,9 +122,15 @@ function changedFields(booking, next) {
 
 // state.bookings 를 events 에 맞춘다. state/nextBooking 을 직접 고치지 않고
 // 결과 객체를 돌려준다(호출 측이 persist).
-function reconcile(state, { events = [], window: win = null, dryRun = false, roomTypes: typeList = null, rooms: roomList = null, now = new Date(), protectRoomIds = null, cancelMissing = true } = {}) {
+function reconcile(state, { events = [], window: win = null, dryRun = false, roomTypes: typeList = null, rooms: roomList = null, now = new Date(), protectRoomIds = null, cancelMissing = true, missThreshold = MISS_THRESHOLD_DEFAULT, today = null } = {}) {
   const bookings = state.bookings;
   const protected_ = new Set([...(protectRoomIds || [])].map(String));
+  const threshold = (() => {
+    const n = Number(missThreshold);
+    if (!Number.isFinite(n) || n < 1) return MISS_THRESHOLD_DEFAULT;
+    return Math.min(10, Math.floor(n));
+  })();
+  const todayStr = isoDate(today) || D.businessToday(now);
   const report = {
     dryRun: Boolean(dryRun),
     fetched: events.length,
@@ -104,6 +138,11 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     excluded: [], duplicates: [], cancelledOutsideWindow: 0, roomProtected: [],
     // 휴지통으로 지운 예약(deleted) — 캘린더 일정이 아직 남아 있어도 되살리지 않는다.
     suppressed: [],
+    // 연속 누락 가드 — 아직 취소하지 않고 기다리는 예약(missed)과 당일/투숙 중이라
+    // 자동 취소를 보류한 예약(cancelHeld), 다시 나타나 카운터가 리셋된 수(missReset).
+    missed: [], cancelHeld: [], missReset: 0, missThreshold: threshold, today: todayStr,
+    // StayOps 표식([STAYOPS_BOOKING:id])으로 이미 있는 수기 예약에 일정을 연결한 건수.
+    linked: [],
     at: new Date(now).toISOString(),
   };
   const roomTypes = typeList || state.roomTypes || [];
@@ -123,7 +162,22 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     if (seen.has(n.eventId)) { report.duplicates.push({ title: n.title, reason: '같은 이벤트가 목록에 두 번' }); continue; }
     seen.add(n.eventId);
 
-    const existing = byEvent.get(normEventId(n.eventId));
+    let existing = byEvent.get(normEventId(n.eventId));
+    // + 예약 추가(수기)가 만든 일정은 설명에 [STAYOPS_BOOKING:<예약ID>] 표식을 남긴다.
+    // 생성 응답이 늦어 eventId를 아직 저장하지 못한 사이 인바운드 동기화가 먼저 보면,
+    // 같은 예약을 하나 더 만들지 않고 표식으로 찾아 일정만 연결한다(중복 생성 방지).
+    if (!existing) {
+      const markerId = bookingMarkerId(ev);
+      const byMarker = markerId ? bookings.find(b => b.id === markerId) : null;
+      if (byMarker && !byMarker.deleted) {
+        existing = byMarker;
+        if (!byMarker.calendarEventId) {
+          if (!dryRun) byMarker.calendarEventId = n.eventId;
+          report.linked.push({ id: byMarker.id, title: n.title, eventId: n.eventId, reason: '설명 표식([STAYOPS_BOOKING])으로 수기 예약에 일정 연결' });
+        }
+        byEvent.set(normEventId(n.eventId), byMarker);
+      }
+    }
     if (existing && existing.deleted) {
       // 휴지통으로 지운 예약 — 구글 일정 삭제가 아직 반영되지 않았어도 다시 만들지 않는다.
       report.suppressed.push({ id: existing.id, title: existing.calendarTitle || n.title, eventId: n.eventId });
@@ -158,7 +212,10 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     }
     if (changes.length === 0 && existing.status === 'confirmed') {
       // 바뀐 게 없어도 '이 예약은 이번 동기화에서 확인됨'을 남긴다(마지막 동기화 시각).
-      if (!dryRun) existing.calendarSyncedAt = report.at;
+      if (!dryRun) {
+        existing.calendarSyncedAt = report.at;
+        resetMissCount(existing, report);
+      }
       report.unchanged += 1;
       continue;
     }
@@ -172,11 +229,12 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
       else existing.calendarTitleObserved = n.title;
       existing.status = 'confirmed'; // 취소였던 예약이 다시 나타나면 되살린다.
       existing.calendarSyncedAt = report.at;
+      resetMissCount(existing, report);
     }
     report.updated.push({ id: existing.id, title: n.title, changes, before });
   }
 
-  // 캘린더에서 사라진 예약 → 구간 안에 걸친 것만 취소.
+  // 캘린더에서 사라진 예약 → 구간 안에 걸친 것만, 연속 누락 가드를 거쳐 취소.
   const removable = events.length > 0 && cancelMissing !== false;
   for (const b of bookings) {
     if (b.source !== 'calendar' || !b.calendarEventId) continue;
@@ -187,8 +245,41 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
       ? (b.kind === 'dayuse' ? (b.checkIn >= start && b.checkIn < end) : (b.checkIn < end && b.checkOut > start))
       : false;
     if (!overlaps) { report.cancelledOutsideWindow += 1; continue; }
-    if (!dryRun) { b.status = 'cancelled'; b.cancelledReason = 'calendar-sync: 캘린더에서 사라짐'; b.calendarSyncedAt = report.at; }
-    report.cancelled.push({ id: b.id, title: b.calendarTitle, checkIn: b.checkIn, checkOut: b.checkOut });
+    const missCount = Number(b.calendarMissCount || 0) + 1;
+    // 당일 체크인·체크아웃·투숙 중 예약은 몇 번 빠져도 자동 취소하지 않는다.
+    // (505호처럼 당일 손님이 있는 방이 목록 누락 한 번으로 빈방이 되던 문제 방지)
+    if (staysToday(b, todayStr) || inHouseToday(b, todayStr)) {
+      if (!dryRun) {
+        b.calendarMissCount = missCount;
+        b.calendarMissAt = report.at;
+        b.calendarHoldReason = `당일/투숙 중 예약이라 자동 취소를 보류했습니다(캘린더 연속 누락 ${missCount}회).`;
+      }
+      report.cancelHeld.push({
+        id: b.id, title: b.calendarTitle, checkIn: b.checkIn, checkOut: b.checkOut,
+        roomId: b.roomId || null, missCount,
+        reason: '당일 체크인·체크아웃·투숙 중(호실 배정) 예약은 인바운드 동기화로 자동 취소하지 않습니다.',
+      });
+      continue;
+    }
+    if (missCount < threshold) {
+      // 1회 누락은 일시적일 수 있다 — 유지하고 다음 동기화에서 다시 본다.
+      if (!dryRun) {
+        b.calendarMissCount = missCount;
+        b.calendarMissAt = report.at;
+      }
+      report.missed.push({
+        id: b.id, title: b.calendarTitle, checkIn: b.checkIn, checkOut: b.checkOut,
+        missCount, threshold,
+      });
+      continue;
+    }
+    if (!dryRun) {
+      b.status = 'cancelled';
+      b.cancelledReason = `calendar-sync: 캘린더에서 사라짐(연속 ${missCount}회 누락)`;
+      b.calendarMissCount = missCount;
+      b.calendarSyncedAt = report.at;
+    }
+    report.cancelled.push({ id: b.id, title: b.calendarTitle, checkIn: b.checkIn, checkOut: b.checkOut, missCount });
   }
 
   if (!dryRun) state.nextBooking = nextId;
@@ -197,8 +288,26 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     cancelled: report.cancelled.length, unchanged: report.unchanged,
     excluded: report.excluded.length, duplicates: report.duplicates.length,
     roomProtected: report.roomProtected.length, suppressed: report.suppressed.length,
+    missed: report.missed.length, cancelHeld: report.cancelHeld.length,
+    missReset: report.missReset, linked: report.linked.length,
   };
   return report;
 }
 
-module.exports = { reconcile, normalizeEvent, isoDate, changedFields, normEventId };
+// 일정 설명의 [STAYOPS_BOOKING:B0001] 표식 → 예약 ID.
+function bookingMarkerId(ev) {
+  const text = String((ev && (ev.description || ev.notes)) || '');
+  const m = /\[STAYOPS_BOOKING:([A-Za-z0-9_-]+)\]/.exec(text);
+  return m ? m[1] : null;
+}
+// 다시 목록에 나타난 예약 — 연속 누락 카운터와 보류 메모를 지운다.
+function resetMissCount(b, report) {
+  if (!b) return;
+  const had = Number(b.calendarMissCount || 0);
+  if (had > 0) report.missReset += 1;
+  delete b.calendarMissCount;
+  delete b.calendarMissAt;
+  delete b.calendarHoldReason;
+}
+
+module.exports = { reconcile, normalizeEvent, isoDate, changedFields, normEventId, staysToday, inHouseToday, bookingMarkerId, MISS_THRESHOLD_DEFAULT };
