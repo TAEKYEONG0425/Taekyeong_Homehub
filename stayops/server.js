@@ -11,7 +11,7 @@ const path = require('path');
 const { loadState, saveState } = require('./lib/store');
 const { parseIcs, SAMPLE_ICS } = require('./lib/ics');
 const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
-const { parseCalendarTitle, buildCalendarTitle, titleForRoom, isOurRoomNumber, removeRoomNumber, channelFromText } = require('./lib/calendar');
+const { parseCalendarTitle, buildCalendarTitle, normalizeTimeRange, titleForRoom, isOurRoomNumber, removeRoomNumber, channelFromText } = require('./lib/calendar');
 const boardMeta = require('./public/board-meta');
 const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boardMeta;
 // 메모 날짜·고정(📌) 규칙 — 화면(app.js)과 서버가 같은 파일을 본다.
@@ -2735,6 +2735,17 @@ const server = http.createServer(async (req, res) => {
       body.checkIn = String(body.checkIn).slice(0, 10);
       body.checkOut = String(body.checkOut).slice(0, 10);
       if (kind === 'dayuse' && body.checkOut < body.checkIn) return send(res, 400, { error: '체크아웃은 체크인보다 빠를 수 없습니다.' });
+      // 대실 시간(현장 5시간 대실)은 기존 예약과 같은 timeRange 형식으로만 저장한다.
+      //   {startHour, startMin?, endHour, endMin?} · '14:00 ~ 19:00' → 정규화, 읽을 수 없으면 400.
+      if (kind === 'dayuse') {
+        if (body.timeRange == null || body.timeRange === '') {
+          body.timeRange = null;
+        } else {
+          const tr = normalizeTimeRange(body.timeRange);
+          if (!tr) return send(res, 400, { error: '대실 시간은 14:00~19:00 형식(또는 {startHour,endHour})이어야 합니다.', code: 'bad_time_range' });
+          body.timeRange = tr;
+        }
+      }
       if (kind !== 'dayuse' && nights(body.checkIn, body.checkOut) < 1) return send(res, 400, { error: '체크아웃은 체크인보다 하루 이상 뒤여야 합니다.' });
       // 객실 지정(roomId)이 있으면 그 방으로, 없으면 타입 단위로 예약한다.
       // 타입 단위: typeId(디럭스/미니) 또는 kind(대실)로 예약하면 해당 날짜에

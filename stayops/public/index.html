@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212z"></head>
+<link rel="stylesheet" href="style.css?v=20261213a"></head>
 <body>
 <header class="app-header">
   <div class="hdr-top">
@@ -607,7 +607,14 @@
       <label>손님 <input id="fGuest" placeholder="홍길동" required></label>
       <label>체크인 <input type="date" id="fIn" required></label>
       <label>체크아웃 <input type="date" id="fOut" required></label>
-      <label id="fTimeWrap" style="display:none">대실 시간 <input type="number" id="fStartHour" min="0" max="23" value="15" style="width:64px"> 시 ~ <input type="number" id="fEndHour" min="0" max="23" value="20" style="width:64px"> 시</label>
+      <label id="fTimeWrap" style="display:none">대실 시간
+        <span class="dayuse-time">
+          <input type="time" id="fStartTime" value="14:00" step="600" aria-label="대실 시작 시각">
+          <span class="dayuse-time-sep">~</span>
+          <input type="time" id="fEndTime" value="19:00" step="600" aria-label="대실 종료 시각">
+        </span>
+        <span id="fTimeHint" class="price-hint dayuse-hint">5시간 대실 — 시작 시각을 바꾸면 종료가 5시간 뒤로 자동으로 맞춰져요. 둘 다 직접 고칠 수 있어요.</span>
+      </label>
       <label>1박 요금 <input type="text" inputmode="numeric" id="fPrice" placeholder="50,000"></label>
       <div id="fPriceHint" class="price-hint">일~목 50,000 · 금 65,000 · 토 90,000 (체크인 날짜로 자동 계산)</div>
       <button type="submit" class="btn-gold">예약 추가</button>
@@ -617,15 +624,16 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212z"></script>
-<script src="business-day.js?v=20261212z"></script>
-<script src="board-meta.js?v=20261212z"></script>
-<script src="room-card.js?v=20261212z"></script>
-<script src="daily-view.js?v=20261212z"></script>
-<script src="rules-view.js?v=20261212z"></script>
-<script src="competitors-view.js?v=20261212z"></script>
-<script src="calendar-events-view.js?v=20261212z"></script>
-<script src="memo-view.js?v=20261212z"></script>
-<script src="touch-dnd.js?v=20261212z"></script>
-<script src="app.js?v=20261212z"></script></body>
+<script src="dayuse-time.js?v=20261213a"></script>
+<script src="unassigned-filter.js?v=20261213a"></script>
+<script src="business-day.js?v=20261213a"></script>
+<script src="board-meta.js?v=20261213a"></script>
+<script src="room-card.js?v=20261213a"></script>
+<script src="daily-view.js?v=20261213a"></script>
+<script src="rules-view.js?v=20261213a"></script>
+<script src="competitors-view.js?v=20261213a"></script>
+<script src="calendar-events-view.js?v=20261213a"></script>
+<script src="memo-view.js?v=20261213a"></script>
+<script src="touch-dnd.js?v=20261213a"></script>
+<script src="app.js?v=20261213a"></script></body>
 </html>

@@ -24,6 +24,17 @@ const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassig
 const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || null;
 // 터치 드래그 시작 규칙(1초 꾹 누르기)은 touch-dnd.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
+// 대실 시간(현장 5시간 대실) 계산은 dayuse-time.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const DayUseTime = (typeof window !== 'undefined' && window.StayOpsDayUseTime) || null;
+// 대실 시간 표기('15-20시' · '14:30-19:30')도 board-meta.js 한 곳에서만 만든다.
+function dayuseTimeLabel(b) {
+  if (!b) return '';
+  if (BoardMeta && BoardMeta.dayHoursDisplay) return BoardMeta.dayHoursDisplay(b);
+  if (BoardMeta && BoardMeta.dayHoursText) return BoardMeta.dayHoursText(b);
+  const tr = b.timeRange;
+  if (!tr || typeof tr === 'string' || tr.startHour == null || tr.endHour == null) return '';
+  return tr.startHour + '-' + tr.endHour;
+}
 // 일간 일정(오늘 일정) 계산은 daily-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const DailyView = (typeof window !== 'undefined' && window.StayOpsDailyView) || null;
 // 캘린더 일반 일정(메모 위 카드) 그리기는 calendar-events-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
@@ -1113,10 +1124,10 @@ function renderUnassigned() {
     const inD = u.checkIn ? u.checkIn.slice(5, 7) + '/' + u.checkIn.slice(8) : '';
     const outD = u.checkOut ? u.checkOut.slice(5, 7) + '/' + u.checkOut.slice(8) : '';
     const dateStr = inD ? inD + (outD && outD !== inD ? '–' + outD : '') : '날짜 미정';
-    // 대실 시간은 객체({startHour,endHour})로 올 수 있다 — [object Object] 대신 '15-20'
+    // 대실 시간은 객체({startHour,startMin,endHour,endMin}) 또는 문자열로 올 수 있다 — [object Object] 대신 '15-20시'·'14:30-19:30'
     const isDay = u.kind === 'dayuse' || u.stayType === '대실';
-    const timeText = (isDay && BoardMeta && BoardMeta.dayHoursText) ? BoardMeta.dayHoursText(u) : '';
-    const metaText = isDay ? ('대실' + (timeText ? ' ' + timeText + '시' : '')) : typeName;
+    const timeText = isDay ? dayuseTimeLabel(u) : '';
+    const metaText = isDay ? ('대실' + (timeText ? ' ' + timeText : '')) : typeName;
     // 미배정 카드는 이름·채널 배지·타입/날짜만 — 카드 안 드롭다운·[배정] 버튼은 없앴다
     // (태경님: 1초 롱프레스 드래그 또는 짧은 탭→빈 방 탭으로 배정하므로 불필요).
     // 연박인데 빈 방이 없을 때만 작은 ⚡ 자동 배정 버튼을 남긴다.
@@ -1975,7 +1986,7 @@ function renderWeekly(opts) {
       const isDay = b.kind === 'dayuse';
       const move = bookingHasMove(b);
       const nights = isDay ? 0 : Math.max(1, Math.round((parseYmd(b.checkOut) - parseYmd(b.checkIn)) / 86400000));
-      const tip = `${chName(b.channel)} · ${guestShort(b.guestName)} · ${b.roomId ? roomNo(b.roomId) : '미배정'} · ${b.checkIn}~${b.checkOut}${isDay && b.timeRange ? ` · 대실 ${b.timeRange.startHour}-${b.timeRange.endHour}시` : ''}${move ? ' · 방 이동 필요' : ''}`;
+      const tip = `${chName(b.channel)} · ${guestShort(b.guestName)} · ${b.roomId ? roomNo(b.roomId) : '미배정'} · ${b.checkIn}~${b.checkOut}${isDay && dayuseTimeLabel(b) ? ` · 대실 ${dayuseTimeLabel(b)}` : ''}${move ? ' · 방 이동 필요' : ''}`;
       html += `<div class="wchip${isDay ? ' day' : ''}${move ? ' move' : ''}" style="--ch:${chColor(b.channel)}" title="${tip}">
         <i class="wc-bar"></i><span class="wc-room">${b.roomId ? roomNo(b.roomId).replace('호', '') : '미정'}</span><span class="wc-name">${guestDisplay(b.guestName)}</span>${nights > 1 && b.checkIn === d ? `<span class="wc-nights">${nights}박</span>` : ''}
       </div>`;
@@ -2868,7 +2879,7 @@ async function deleteMemo(id) {
 
 function renderBookings() {
   const tb = document.querySelector('#bookingTable tbody');
-  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (b.timeRange ? ' ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시' : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}${b.checkedOut ? ' · 퇴실' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
+  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (dayuseTimeLabel(b) ? ' ' + dayuseTimeLabel(b) : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}${b.checkedOut ? ' · 퇴실' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
   tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });
 }
 
@@ -3217,9 +3228,30 @@ function openAddModal() {
   const today = todayStr || todayLocal();
   if ($('#fIn') && !$('#fIn').value) $('#fIn').value = baseDate || today;
   if ($('#fOut') && !$('#fOut').value) $('#fOut').value = addDays($('#fIn').value || today, 1);
+  // 대실로 열면 시간도 지금 기준으로 새로 채운다(5시간 대실).
+  if ($('#fType') && $('#fType').value === 'DAYUSE') applyDayuseTimeDefaults();
   syncAddPrice();
   $('#addModal').style.display = 'flex';
 }
+// ---- 대실 시간 칸 (현장 5시간 대실 · 태경님 2026-12-13) --------------------
+//  - 대실을 고르면 시작 = 지금(KST) 30분 올림, 종료 = 시작 + 5시간.
+//  - 시작을 바꾸면 종료를 다시 +5시간으로 맞춘다(자정을 넘기면 21:00 ~ 02:00).
+//  - 둘 다 직접 고칠 수 있다.
+function applyDayuseTimeDefaults() {
+  const s = $('#fStartTime'), e = $('#fEndTime');
+  if (!s || !e || !DayUseTime) return;
+  const r = DayUseTime.defaultRange();
+  s.value = DayUseTime.formatHHMM(r.start);
+  e.value = DayUseTime.formatHHMM(r.end);
+}
+function syncDayuseEndFromStart() {
+  const s = $('#fStartTime'), e = $('#fEndTime');
+  if (!s || !e || !DayUseTime) return;
+  const start = DayUseTime.parseHHMM(s.value);
+  if (!start) return;
+  e.value = DayUseTime.formatHHMM(DayUseTime.addHours(start, DayUseTime.DEFAULT_HOURS));
+}
+if ($('#fStartTime')) $('#fStartTime').onchange = syncDayuseEndFromStart;
 $('#addOpenBtn').onclick = openAddModal;
 $('#fabAdd').onclick = openAddModal;
 $('#kpiUnassigned').onclick = () => {
@@ -3229,8 +3261,12 @@ $('#kpiUnassigned').onclick = () => {
 $('#addCloseBtn').onclick = () => { $('#addModal').style.display = 'none'; };
 $('#addModal').onclick = (e) => { if (e.target.id === 'addModal') $('#addModal').style.display = 'none'; };
 $('#fType').onchange = () => {
-  $('#fTimeWrap').style.display = $('#fType').value === 'DAYUSE' ? '' : 'none';
-  if ($('#fType').value === 'DAYUSE' && $('#fIn').value) $('#fOut').value = $('#fIn').value;
+  const isDayuse = $('#fType').value === 'DAYUSE';
+  $('#fTimeWrap').style.display = isDayuse ? '' : 'none';
+  if (isDayuse) {
+    if ($('#fIn').value) $('#fOut').value = $('#fIn').value;
+    applyDayuseTimeDefaults(); // 대실로 바꿀 때마다 지금 기준 5시간으로 새로 채운다
+  }
   syncAddPrice();
 };
 // 날짜를 바꾸면 그 요일 기준으로 1박 요금을 다시 채운다.
@@ -3247,7 +3283,13 @@ $('#addForm').onsubmit = async e => {
   const body = { typeId: isDayuse ? null : type, kind: isDayuse ? 'dayuse' : 'stay', channel: $('#fChannel').value, guestName: $('#fGuest').value, checkIn, checkOut, pricePerNight: isDayuse ? null : typedPrice };
   if (!isDayuse && (!checkOut || checkOut <= checkIn)) { $('#addMsg').textContent = '체크아웃이 체크인보다 빠릅니다.'; return; }
   if (!isDayuse && !typedPrice) { $('#addMsg').textContent = '1박 요금을 넣어 주세요.'; return; }
-  if (isDayuse) body.timeRange = { startHour: Number($('#fStartHour').value), endHour: Number($('#fEndHour').value) };
+  if (isDayuse) {
+    const start = DayUseTime ? DayUseTime.parseHHMM($('#fStartTime') ? $('#fStartTime').value : '') : null;
+    const end = DayUseTime ? DayUseTime.parseHHMM($('#fEndTime') ? $('#fEndTime').value : '') : null;
+    if (!start || !end) { $('#addMsg').textContent = '대실 시작·종료 시각을 넣어 주세요.'; return; }
+    if (start.hour === end.hour && start.min === end.min) { $('#addMsg').textContent = '시작과 종료 시각이 같습니다.'; return; }
+    body.timeRange = DayUseTime.toTimeRange(start, end);
+  }
   try {
     const r = await api('/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     // 구글 캘린더에도 새 일정을 만들었는지 함께 알려 준다(태경님 2026-12-12).

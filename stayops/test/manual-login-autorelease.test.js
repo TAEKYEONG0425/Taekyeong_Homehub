@@ -345,7 +345,7 @@ test('화면: 대기 타임아웃은 60초이고, 넘기면 실패 사유를 화
 });
 
 test('화면: index.html 캐시 버스트를 올려 예전 app.js 가 계속 쓰이지 않게 한다', () => {
-  assert.match(html, /app\.js\?v=20261212z/);
-  assert.match(html, /style\.css\?v=20261212z/);
+  assert.match(html, /app\.js\?v=20261213a/);
+  assert.match(html, /style\.css\?v=20261213a/);
   assert.ok(!/\?v=20261212[uvwxy]/.test(html), '예전 캐시 버전이 남아 있다');
 });

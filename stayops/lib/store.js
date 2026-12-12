@@ -7,7 +7,7 @@ const path = require('path');
 // 경쟁 숙소는 고정 스냅샷을 넣지 않는다 — 서버가 여기어때에서 실시간으로 받아
 // state.json에 저장하고, refresh 때마다 갱신한다(lib/competitors.js).
 // 채널 표기가 없는 예약(현장·전화)의 분류는 lib/calendar.js 한 곳에서만 한다.
-const { channelFromText } = require('./calendar');
+const { channelFromText, normalizeTimeRange } = require('./calendar');
 
 // Seed = the previous in-memory sample data (해밀스테이, 2026-12-11 기준).
 // 실제 호실: 3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509,
@@ -148,6 +148,12 @@ function normalize(state) {
     if (!b.assignment) b.assignment = b.roomId ? 'assigned' : 'unassigned';
     if (!('transport' in b)) b.transport = null;
     if (!('timeRange' in b)) b.timeRange = null;
+    // 대실 시간은 한 형식({startHour, startMin?, endHour, endMin?})으로 맞춰 둔다.
+    //   예전에 문자열('15:00–20:00')로 저장된 예약도 화면·캘린더 제목이 같게 보이도록.
+    if (b.timeRange) {
+      const tr = normalizeTimeRange(b.timeRange);
+      if (tr) b.timeRange = tr;
+    }
     if (!('calendarEventId' in b)) b.calendarEventId = null;
     if (!('calendarTitle' in b)) b.calendarTitle = null;
     // v7: 옛 '직접/전화'(manual)·'direct' 채널 폐지 — 제목·이름에 '카드'가 있으면 카드,

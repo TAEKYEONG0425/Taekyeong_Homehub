@@ -126,6 +126,51 @@ function parseCalendarTitle(title) {
   };
 }
 
+// ---- 대실 시간 정규화 (태경님 2026-12-13: 현장 5시간 대실) --------------------
+// 저장 형식은 기존 예약과 같은 {startHour, startMin?, endHour, endMin?} 하나로 통일한다.
+//   입력 예: {startHour:21, endHour:2} · {startHour:14, startMin:30, endHour:19, endMin:30}
+//           '14:00 ~ 19:00' · '14:00-19:00' · '14~19'
+//   - 분이 0이고 자정을 넘지 않으면 startMin/endMin을 넣지 않는다('15-20' 제목 유지).
+//   - 자정을 넘는 대실(21:00~02:00)은 분을 0으로 채워 적어 둔다 → 제목도 '21:00-02:00'.
+//   - 읽을 수 없는 값은 null (서버가 400으로 거절한다).
+function normalizeTimeRange(input) {
+  if (input == null || input === '') return null;
+  let sh = null, sm = null, eh = null, em = null;
+  let explicitMin = false;
+  if (typeof input === 'string') {
+    const m = input.match(/^(\d{1,2})(?::(\d{1,2}))?\s*[~\-–—]\s*(\d{1,2})(?::(\d{1,2}))?$/);
+    if (!m) return null;
+    sh = Number(m[1]); sm = m[2] == null ? null : Number(m[2]);
+    eh = Number(m[3]); em = m[4] == null ? null : Number(m[4]);
+  } else if (typeof input === 'object') {
+    if (input.startHour == null || input.endHour == null) return null;
+    sh = Number(input.startHour); eh = Number(input.endHour);
+    sm = input.startMin == null ? null : Number(input.startMin);
+    em = input.endMin == null ? null : Number(input.endMin);
+    explicitMin = input.startMin != null || input.endMin != null;
+  } else {
+    return null;
+  }
+  const okHour = h => Number.isInteger(h) && h >= 0 && h <= 23;
+  const okMin = m => m == null || (Number.isInteger(m) && m >= 0 && m <= 59);
+  if (!okHour(sh) || !okHour(eh) || !okMin(sm) || !okMin(em)) return null;
+  const sMin = sm == null ? 0 : sm;
+  const eMin = em == null ? 0 : em;
+  // 객체에 분을 직접 넣었거나, 분이 0이 아니거나, 자정을 넘는 대실이면 분까지 적는다.
+  if (explicitMin || sMin !== 0 || eMin !== 0 || eh < sh) {
+    return { startHour: sh, startMin: sMin, endHour: eh, endMin: eMin };
+  }
+  return { startHour: sh, endHour: eh };
+}
+
+// timeRange → '14:00~19:00' (화면·로그용)
+function formatTimeRange(tr) {
+  if (!tr || typeof tr !== 'object' || tr.startHour == null || tr.endHour == null) return '';
+  const hh = h => String(Number(h)).padStart(2, '0');
+  const mm = m => ':' + String(Number(m || 0)).padStart(2, '0');
+  return hh(tr.startHour) + mm(tr.startMin) + '~' + hh(tr.endHour) + mm(tr.endMin);
+}
+
 // 앞자리 호실 3자리만 새 호실 번호로 바꾼다. 나머지 문자열은 한 글자도 바꾸지 않는다.
 // 캘린더 제목에는 손님이 덧붙인 말이 붙어 있어("305미니-차유미(때)차 3257. 미리주차")
 // 파싱값으로 제목을 통째로 재조립하면 뒷부분이 변형된다(실제 사고: "...미리주(현)차").
@@ -162,6 +207,17 @@ function titleForRoom(booking, roomNumber) {
   });
 }
 
+// timeRange → 캘린더 제목 뒤에 붙는 ' 14-19' / ' 14:30-19:30'
+//  - 분이 없으면 예전처럼 시(hour)만 써서 기존 제목과 똑같이 만든다('307대실-전혜수(야)도 15-20').
+//  - 분이 있으면 두 자리로 채운다 — 자정을 넘긴 21:00~02:00도 '21:00-02:00'으로 읽힌다.
+function calendarTimeText(tr) {
+  if (!tr || tr.startHour == null || tr.endHour == null) return '';
+  const withMin = tr.startMin != null || tr.endMin != null;
+  if (!withMin) return ` ${tr.startHour}-${tr.endHour}`;
+  const hm = (h, m) => String(Number(h)).padStart(2, '0') + ':' + String(Number(m || 0)).padStart(2, '0');
+  return ` ${hm(tr.startHour, tr.startMin)}-${hm(tr.endHour, tr.endMin)}`;
+}
+
 // 예약 정보에서 캘린더 제목을 만든다 (assign-room 시 제목 업데이트용).
 // 예: {roomNumber:'301', typeId:'DLX', guestName:'정효진', channel:'yeogi', transport:'walk'}
 //   → "301디럭스-정효진(때)도"
@@ -170,16 +226,13 @@ function buildCalendarTitle(b) {
   const prefix = b.roomNumber ? `${b.roomNumber}${typeWord}` : typeWord;
   const code = CODE_BY_CHANNEL[b.channel] || '';
   const transport = CHAR_BY_TRANSPORT[b.transport] || '';
-  const time = b.timeRange
-    ? ` ${b.timeRange.startHour}${b.timeRange.startMin != null ? ':' + String(b.timeRange.startMin).padStart(2, '0') : ''}`
-      + `-${b.timeRange.endHour}${b.timeRange.endMin != null ? ':' + String(b.timeRange.endMin).padStart(2, '0') : ''}`
-    : '';
+  const time = b.timeRange ? calendarTimeText(b.timeRange) : '';
   return `${prefix}-${b.guestName || '손님'}(${code})${transport}${time}`;
 }
 
 module.exports = {
   CHANNEL_BY_CODE, CODE_BY_CHANNEL, TRANSPORT_BY_CHAR, CHAR_BY_TRANSPORT,
-  isOurRoomNumber, parseCalendarTitle, buildCalendarTitle, VALID_ROOM_NUMBERS,
+  isOurRoomNumber, parseCalendarTitle, buildCalendarTitle, normalizeTimeRange, formatTimeRange, calendarTimeText, VALID_ROOM_NUMBERS,
   replaceRoomNumber, titleForRoom, LEADING_ROOM_RE, removeRoomNumber,
   EXTENSION_TITLE_RE, isExtensionTitle, channelFromText,
 };

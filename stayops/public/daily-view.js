@@ -85,8 +85,8 @@
     const title = String(b.calendarTitle || b.rawTitle || b.title || guest || '예약').trim();
     const parts = [];
     if (day) {
-      const t = (B && B.dayHoursText) ? B.dayHoursText(b) : '';
-      parts.push(md(b.checkIn) + (t ? ` 대실 ${t}시` : ' 대실'));
+      const t = (B && (B.dayHoursDisplay || B.dayHoursText)) ? (B.dayHoursDisplay ? B.dayHoursDisplay(b) : B.dayHoursText(b)) : '';
+      parts.push(md(b.checkIn) + (t ? ` 대실 ${t}` : ' 대실'));
     } else if (b.checkIn && b.checkOut) {
       parts.push(`${md(b.checkIn)}~${md(b.checkOut)} · ${Math.max(1, nights)}박`);
     } else if (b.checkIn) {

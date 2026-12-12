@@ -1523,3 +1523,10 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .home-agent-status.on{color:#0d7a4b;background:#e6f7ee;border-color:#bfe7d0}
 @media (max-width:720px){.home-agent-badge{font-size:10px;padding:2px 7px}}
 .chv2-homeagent{display:flex;justify-content:flex-end;margin:2px 0 6px}
+
+/* ---------- + 예약 추가 · 대실 5시간 시간 (2026-12-13) ---------- */
+/* 시작 ~ 종료를 한 줄에 두고, 모바일 시계 선택기로 바로 고른다. */
+.dayuse-time{display:flex;align-items:center;gap:8px;width:100%}
+.dayuse-time input[type="time"]{flex:1;min-width:0;width:auto;text-align:center;font-weight:800;letter-spacing:.02em}
+.dayuse-time-sep{font-weight:800;color:var(--ink-2)}
+.dayuse-hint{margin-top:2px}
