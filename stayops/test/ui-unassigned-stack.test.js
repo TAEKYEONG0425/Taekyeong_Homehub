@@ -22,11 +22,11 @@ test('미배정 카드를 손님 있는 방에 놓으면 막지 않고 겹쳐 �
   // 판정: 빈 방이 아니어도 타입만 맞으면 'stack' (예전엔 무조건 'no' = "이미 손님이 있어요")
   const fn = app.slice(app.indexOf('function dropStateFor'), app.indexOf('function handleDropOn'));
   assert.match(fn, /if \(!room \|\| !typeFits\(u\.typeId, room\.typeId\)\) return 'no';/, '객실 타입 제약은 그대로');
-  assert.match(fn, /if \(!free\) return 'stack';/, '이미 손님이 있는 방 = 겹쳐 넣기');
+  assert.match(fn, /if \(activeRoomBookingsOn\(room\.id\)\.length\) return 'stack';/, '아직 묵는 중인 손님이 있는 방 = 겹쳐 넣기');
   assert.doesNotMatch(fn, /미배정은 이미 손님이 있는 방에 못 들어간다/);
   // 실행: 빈 방이면 배정, 아니면 stack 옵션으로 배정
   const drop = app.slice(app.indexOf('function handleDropOn'), app.indexOf('function applyDropHints'));
-  assert.match(drop, /if \(el\.classList\.contains\('free'\)\) return assignRoom\(id, roomId\);/);
+  assert.match(drop, /if \(el\.classList\.contains\('free'\) \|\| !activeRoomBookingsOn\(roomId\)\.length\) return assignRoom\(id, roomId\);/);
   assert.match(drop, /return assignRoom\(id, roomId, \{ stack: true \}\);/);
   // assignRoom이 서버로 stack을 실어 보낸다 (POST /api/bookings/:id/assign-room)
   const assign = app.slice(app.indexOf('async function assignRoom'), app.indexOf('async function assignRoom') + 2200);
@@ -82,7 +82,7 @@ test('칸은 예약 한 건 = 카드 한 장 — 3단이어도 각자 data-booki
   // 화면은 칸마다 그 예약의 id로 드래그 카드를 그린다
   const cell = app.slice(app.indexOf('function occupiedCellHtml'), app.indexOf('function renderBoard() {'));
   assert.match(cell, /data-booking-id="\$\{escHtml\(b\.id\)\}"/);
-  assert.match(cell, /draggable="true"/);
+  assert.match(cell, /draggable="\$\{out \? 'false' : 'true'\}"/, '칸은 자기 id로 끌린다(조기 퇴실 카드만 끌기 금지)');
   // 끌기 시작도 그 칸의 예약 id — 따로따로 옮겨진다
   assert.match(app, /const id = card\.dataset\.bookingId;/);
   assert.match(app, /dragPayload = \{ kind: 'b', id \}/);

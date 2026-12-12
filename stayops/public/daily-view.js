@@ -120,6 +120,8 @@
       priceText,
       extensionText: extension,
       extensionPaid: !!(b.extension && b.extension.payment === 'paid'),
+      // 조기 퇴실([퇴실]) — 오늘 일정에도 '퇴실'로 표시한다(태경님 2026-12-12).
+      checkedOut: !!b.checkedOut,
       needsMove: !!o.needsMove && o.needsMove(b),
       checkIn: b.checkIn || '',
       checkOut: b.checkOut || '',

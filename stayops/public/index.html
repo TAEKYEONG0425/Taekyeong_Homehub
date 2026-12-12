@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212s">
+<link rel="stylesheet" href="style.css?v=20261212t">
 </head>
 <body>
 <header class="app-header">
@@ -130,7 +130,8 @@
         <div id="roomBoard"></div>
         <!-- 호실 연장 칩 바 — 기본은 '칩을 누르고 → 호실 카드를 누르기'(탭).
              연장 시간 칩은 마우스/터치로 카드에 끌어다 놓아도 된다.
-             [입실 취소]는 탭 전용(끌기 없음) — 방 카드를 미배정 칸으로 직접 끌어 빼는 길은 그대로 둔다. -->
+             [입실 취소]·[퇴실]은 탭 전용(끌기 없음) — 방 카드를 미배정 칸으로 직접 끌어 빼는 길은 그대로 둔다.
+             [퇴실](태경님 2026-12-12): 조기 퇴실. 카드는 흐린 아래칸에 남고 그 방에 새 숙박을 바로 넣는다. -->
         <div id="extendBar" class="extend-bar" role="group" aria-label="호실 연장">
           <div class="extend-head">
             <span class="extend-title">연장</span>
@@ -144,6 +145,7 @@
           <div class="extend-row extend-row-manage">
             <button type="button" class="ext-chip cancel" data-ext="cancel" draggable="true"><span class="ext-lbl">연장 취소</span></button>
             <button type="button" class="ext-chip vacate" data-ext="vacate"><span class="ext-lbl">입실 취소</span></button>
+            <button type="button" class="ext-chip checkout" data-ext="checkout"><span class="ext-lbl">퇴실</span></button>
           </div>
           <span id="extendHint" class="extend-hint"></span>
         </div>
@@ -585,16 +587,16 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212s"></script>
-<script src="business-day.js?v=20261212s"></script>
-<script src="board-meta.js?v=20261212s"></script>
-<script src="room-card.js?v=20261212s"></script>
-<script src="daily-view.js?v=20261212s"></script>
-<script src="rules-view.js?v=20261212s"></script>
-<script src="competitors-view.js?v=20261212s"></script>
-<script src="calendar-events-view.js?v=20261212s"></script>
-<script src="memo-view.js?v=20261212s"></script>
-<script src="touch-dnd.js?v=20261212s"></script>
-<script src="app.js?v=20261212s"></script>
+<script src="unassigned-filter.js?v=20261212t"></script>
+<script src="business-day.js?v=20261212t"></script>
+<script src="board-meta.js?v=20261212t"></script>
+<script src="room-card.js?v=20261212t"></script>
+<script src="daily-view.js?v=20261212t"></script>
+<script src="rules-view.js?v=20261212t"></script>
+<script src="competitors-view.js?v=20261212t"></script>
+<script src="calendar-events-view.js?v=20261212t"></script>
+<script src="memo-view.js?v=20261212t"></script>
+<script src="touch-dnd.js?v=20261212t"></script>
+<script src="app.js?v=20261212t"></script>
 </body>
 </html>

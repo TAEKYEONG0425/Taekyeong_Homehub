@@ -220,14 +220,14 @@ test('[입실 취소] 칩은 끌기가 아니라 누르기 전용 (연장 칩 �
   assert.match(html, /id="unDropHint"/);
 });
 
-test('연장 바 정돈 — 윗줄 연장 3칸(균등 3열) · 아랫줄 취소 2칸(균등 2열)', () => {
-  // 마크업: 시간 칩 3개가 한 줄, 연장 취소·입실 취소가 다음 줄
+test('연장 바 정돈 — 윗줄 연장 3칸(균등 3열) · 아랫줄 관리 3칸(균등 3열)', () => {
+  // 마크업: 시간 칩 3개가 한 줄, 연장 취소·입실 취소·퇴실이 다음 줄
   assert.match(html, /class="extend-row extend-row-time">\s*<button[^>]*data-ext="90"[\s\S]*?data-ext="180"[\s\S]*?data-ext="300"[\s\S]*?<\/div>\s*<div class="extend-row extend-row-manage">/);
   // 칩이 뒤죽박죽 줄바꿈되지 않게 격자로 균등 배분
   assert.match(rule('.extend-bar'), /display:grid/);
   assert.doesNotMatch(rule('.extend-bar'), /flex-wrap:wrap/);
   assert.match(rule('.extend-row-time'), /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
-  assert.match(rule('.extend-row-manage'), /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(rule('.extend-row-manage'), /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   // 칸 폭을 꽉 채워 세 칸·두 칸이 같은 폭으로 서고, 긴 글씨는 말줄임
   assert.match(rule('.ext-chip'), /width:100%/);
   assert.match(rule('.ext-chip'), /flex-direction:column/);

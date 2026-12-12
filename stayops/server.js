@@ -430,8 +430,19 @@ function startChannelKeepAlive() {
   if (channelKeepAliveTimer.unref) channelKeepAliveTimer.unref();
   return channelKeepAliveTimer;
 }
+// ---- 조기 퇴실([퇴실]) 상태 -------------------------------------------------
+// 태경님 요청(2026-12-12): "손님이 오늘 먼저 나간 방은 [퇴실]로 남겨 흐리게 보여 주고,
+//  그 방에 새 숙박을 바로 넣을 수 있게 해 줘(위칸 새 숙박 / 아래칸 흐린 퇴실 카드)."
+//  - 예약은 status='confirmed' 그대로 두고 checkedOut 플래그만 세운다.
+//    (카드·기록·캘린더가 남아 누가 언제 나갔는지 보인다)
+//  - 방 점유·충돌·잔여·오버부킹·15실 계산에서는 '자리가 빈 예약'으로 뺀다 —
+//    그래야 같은 방에 새 숙박을 바로 배정할 수 있다.
+//  - checkIn/checkOut 날짜는 줄이지 않는다(남은 날짜 기록·구글 캘린더 일정은 그대로).
+function isCheckedOut(b) { return Boolean(b && b.checkedOut); }
+// 그 예약이 아직 방을 차지하고 있나 (확정 + 아직 퇴실하지 않음)
+function holdsRoom(b) { return Boolean(b && b.status === 'confirmed' && !b.checkedOut); }
 function occupiedOn(roomId, dateStr) {
-  return bookings.some(b => b.roomId === roomId && b.status === 'confirmed' &&
+  return bookings.some(b => b.roomId === roomId && holdsRoom(b) &&
     (b.kind === 'dayuse' ? b.checkIn === dateStr : (b.checkIn <= dateStr && dateStr < b.checkOut)));
 }
 function remaining(typeId, dateStr) {
@@ -444,7 +455,7 @@ function findConflict(roomId, checkIn, checkOut, excludeId) {
   // 오버부킹 판정: 숙박(kind='stay')끼리만 충돌로 본다. 대실은 당일 시간대
   // 이용이라 숙박과 겹쳐도 409로 막지 않고, 별도로 overbooked 표시만 한다
   // (숙박끼리 겹치는 경우에만 해당).
-  return bookings.find(b => b.roomId === roomId && b.status === 'confirmed' && b.id !== excludeId &&
+  return bookings.find(b => b.roomId === roomId && holdsRoom(b) && b.id !== excludeId &&
     b.kind !== 'dayuse' && b.checkIn < checkOut && checkIn < b.checkOut);
 }
 // checkIn <= d < checkOut 구간의 날짜 목록 (숙박). 대실은 당일 1개.
@@ -466,7 +477,7 @@ const datesInRange = D.datesInRange;
 })();
 // 해당 날짜에 확정된 숙박 예약(미배정 포함, 대실 제외) — 수요 건수 기준.
 function bookingsOnDate(dateStr) {
-  return bookings.filter(b => b.status === 'confirmed' && b.kind !== 'dayuse' &&
+  return bookings.filter(b => holdsRoom(b) && b.kind !== 'dayuse' &&
     b.checkIn <= dateStr && dateStr < b.checkOut);
 }
 const PARTNER_CHANNELS = ['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'];
@@ -514,7 +525,7 @@ function refreshAutoBlocks(dates) {
 // 오버부킹으로 표시한다 — 방이 모자라서 배정할 수 없기 때문이다.
 function overbookedIds() {
   const over = new Set();
-  const stays = bookings.filter(b => b.status === 'confirmed' && b.kind !== 'dayuse' && b.roomId);
+  const stays = bookings.filter(b => holdsRoom(b) && b.kind !== 'dayuse' && b.roomId);
   for (let i = 0; i < stays.length; i++) {
     for (let j = i + 1; j < stays.length; j++) {
       const a = stays[i], b = stays[j];
@@ -524,7 +535,7 @@ function overbookedIds() {
     }
   }
   // 날짜별 정원 초과: 16실을 넘는 예약은 초과분만 오버부킹 표시.
-  const allStays = bookings.filter(b => b.status === 'confirmed' && b.kind !== 'dayuse');
+  const allStays = bookings.filter(b => holdsRoom(b) && b.kind !== 'dayuse');
   const byDate = new Map();
   for (const b of allStays) {
     for (const dt of datesInRange(b.checkIn, b.checkOut)) {
@@ -616,7 +627,7 @@ function roomAcceptsType(room, typeId) {
   return typeId === 'MINI' && room.typeId === 'DLX';
 }
 function overlapsIn(roomId, checkIn, checkOut, excludeId) {
-  return bookings.filter(b => b.status === 'confirmed' && b.roomId === roomId && b.id !== excludeId &&
+  return bookings.filter(b => holdsRoom(b) && b.roomId === roomId && b.id !== excludeId &&
     b.kind !== 'dayuse' && b.checkIn < checkOut && checkIn < b.checkOut);
 }
 // targetRoomId부터(있으면) 우선 방 → 대체 방 순으로 살피고, 1박 손님 연쇄 이동 계획까지 만든다.
@@ -1053,7 +1064,12 @@ async function pushCalendarWrites(writes) {
 //  - 이미 반영된 쓰기는 같은 scheduleat로 되돌림 쓰기를 새로 넣어 1분 뒤 원위치한다.
 const UNDO_KEEP = 20;
 function snapshotBooking(b) {
-  return { id: b.id, roomId: b.roomId || null, assignment: b.assignment || null, calendarTitle: b.calendarTitle || null, extension: b.extension ? { ...b.extension } : null };
+  return {
+    id: b.id, roomId: b.roomId || null, assignment: b.assignment || null, calendarTitle: b.calendarTitle || null,
+    extension: b.extension ? { ...b.extension } : null,
+    // 조기 퇴실([퇴실]) 상태도 함께 적어 둔다 — 실행취소로 퇴실 전으로 돌아온다.
+    checkedOut: Boolean(b.checkedOut), checkedOutAt: b.checkedOutAt || null, checkedOutDate: b.checkedOutDate || null,
+  };
 }
 function newUndoCollector() {
   const map = new Map();
@@ -1089,7 +1105,7 @@ function overlapsBooking(x, b) {
   return x.checkIn < b.checkOut && b.checkIn < x.checkOut;
 }
 function occupancyClash(b, roomId, ignoreIds) {
-  return bookings.find(x => !ignoreIds.has(x.id) && x.status === 'confirmed' && x.roomId === roomId && overlapsBooking(x, b));
+  return bookings.find(x => !ignoreIds.has(x.id) && holdsRoom(x) && x.roomId === roomId && overlapsBooking(x, b));
 }
 // 실행취소할 때 '되돌리면 겹치는' 상대가 그때 이미 그 방에 있던 손님인지 적어 둔다.
 //   겹쳐 넣기(2단·3단)를 허용한 뒤로는, 그때 함께 있던 손님과의 겹침으로 되돌리기를 막을 이유가 없다.
@@ -1100,7 +1116,7 @@ function stackPartnersOf(snap) {
   //   (되돌릴 예약은 아직 지워지지 않았고, 날짜·종류는 배정과 함께 바뀌지 않는다).
   const cur = bookings.find(v => v.id === snap.id) || {};
   const probe = { id: snap.id, roomId: snap.roomId, kind: cur.kind, checkIn: cur.checkIn, checkOut: cur.checkOut };
-  return bookings.filter(x => x && x.id !== snap.id && x.status === 'confirmed'
+  return bookings.filter(x => x && x.id !== snap.id && holdsRoom(x)
     && x.roomId === snap.roomId && overlapsBooking(x, probe)).map(x => x.id);
 }
 // 직전 변경을 되돌린다. 반환: { ok, entry, restored, calendar } 또는 { error, code }
@@ -1135,6 +1151,12 @@ function undoLastChange() {
     b.calendarTitle = snap.calendarTitle;
     // 호실 연장도 스냅샷이 담고 있으면 함께 되돌린다(연장·연장취소 실행취소)
     if ('extension' in snap) b.extension = snap.extension ? { ...snap.extension } : null;
+    // 조기 퇴실([퇴실]) 실행취소 — 퇴실 전 상태로 되돌린다.
+    if ('checkedOut' in snap) {
+      b.checkedOut = Boolean(snap.checkedOut);
+      b.checkedOutAt = snap.checkedOut ? (snap.checkedOutAt || null) : null;
+      b.checkedOutDate = snap.checkedOut ? (snap.checkedOutDate || null) : null;
+    }
     restored.push({ id: b.id, guestName: b.guestName, roomId: b.roomId, assignment: b.assignment, calendarTitle: b.calendarTitle, extension: b.extension || null });
   }
   // 이 변경이 만든(또는 이 변경에 딸린) 캘린더 쓰기 정리
@@ -1211,7 +1233,7 @@ function swapBlockers(a, b) {
   if (!fits(a.typeId, bRoom.typeId)) return `${bRoom.number}호는 ${aRoom.number}호보다 좁은 미니룸이라 ${a.guestName} 예약을 옮길 수 없습니다.`;
   if (!fits(b.typeId, aRoom.typeId)) return `${aRoom.number}호는 ${bRoom.number}호보다 좁은 미니룸이라 ${b.guestName} 예약을 옮길 수 없습니다.`;
   const clash = (self, targetRoomId, otherId) => bookings.find(x => x.id !== self.id && x.id !== otherId &&
-    x.status === 'confirmed' && x.roomId === targetRoomId && x.checkIn < self.checkOut && self.checkIn < x.checkOut);
+    holdsRoom(x) && x.roomId === targetRoomId && x.checkIn < self.checkOut && self.checkIn < x.checkOut);
   const clashA = clash(a, b.roomId, b.id);
   if (clashA) return `${bRoom.number}호에 ${a.checkIn}~${a.checkOut} 기간에 다른 예약(${clashA.id})이 있어 맞바꿀 수 없습니다.`;
   const clashB = clash(b, a.roomId, a.id);
@@ -1235,7 +1257,7 @@ function stackedCountOn(roomId, booking) {
     ? x.checkIn === d
     : (x.checkIn <= d && d < x.checkOut);
   const dates = booking.kind === 'dayuse' ? [booking.checkIn] : datesInRange(booking.checkIn, booking.checkOut);
-  return bookings.filter(x => x && x.id !== booking.id && x.status === 'confirmed' && x.roomId === roomId
+  return bookings.filter(x => x && x.id !== booking.id && holdsRoom(x) && x.roomId === roomId
     && dates.some(d => occupies(x, d))).length;
 }
 // 호실판(4x4)용 층별 객실 상태. 폰은 층당 8실을 4칸씩 2줄,
@@ -1251,14 +1273,22 @@ function roomGrid(dateStr) {
         const todayBookings = bookings.filter(b => b.roomId === r.id && b.status !== 'cancelled' &&
           (b.kind === 'dayuse' ? b.checkIn === dateStr : (b.checkIn <= dateStr && dateStr < b.checkOut)));
         const overbooked = todayBookings.some(b => over.has(b.id));
-        const dayuse = todayBookings.find(b => b.kind === 'dayuse');
-        const stay = todayBookings.find(b => b.kind !== 'dayuse');
+        const dayuse = todayBookings.find(b => b.kind === 'dayuse' && !b.checkedOut);
+        const stay = todayBookings.find(b => b.kind !== 'dayuse' && !b.checkedOut);
+        // 조기 퇴실로 흐려진 카드 — 새 숙박이 없으면 방은 빈 방(free)이고, 카드만 흐리게 남는다.
+        const checkedOutBooking = todayBookings.find(b => b.checkedOut) || null;
         const status = overbooked ? 'overbooked' : stay ? 'occupied' : dayuse ? 'dayuse' : 'free';
         const main = stay || dayuse || null;
         return {
           id: r.id, number: r.number, typeId: r.typeId, status,
           booking: main ? { id: main.id, guestName: main.guestName, channel: main.channel, kind: main.kind, timeRange: main.timeRange, overbooked: over.has(main.id) } : null,
           bookingCount: todayBookings.length,
+          // 퇴실 카드(흐린 아래칸) — 화면·다른 기기가 같은 상태를 알 수 있게 함께 준다.
+          checkedOut: checkedOutBooking ? {
+            id: checkedOutBooking.id, guestName: checkedOutBooking.guestName, channel: checkedOutBooking.channel,
+            kind: checkedOutBooking.kind, checkedOutAt: checkedOutBooking.checkedOutAt || null,
+            checkedOutDate: checkedOutBooking.checkedOutDate || null,
+          } : null,
         };
       }),
     };
@@ -2305,6 +2335,10 @@ const server = http.createServer(async (req, res) => {
       b.roomId = null;
       b.assignment = 'unassigned';
       b.extension = null;
+      // 퇴실 표시도 함께 지운다 — 미배정 칸에 다시 올라온 예약이 '퇴실' 카드로 보이면 안 된다.
+      b.checkedOut = false;
+      b.checkedOutAt = null;
+      b.checkedOutDate = null;
       b.calendarTitle = newTitle;
       // 연장 노란 일정 지우기(있었을 때만)
       const extWrite = prevExt
@@ -2439,7 +2473,7 @@ const server = http.createServer(async (req, res) => {
         b = bookings.find(x => x.id === body.bookingIdB) || null;
       } else if (body.targetRoomId) {
         const date = body.date || a.checkIn;
-        b = bookings.find(x => x.id !== a.id && x.status === 'confirmed' && x.roomId === body.targetRoomId &&
+        b = bookings.find(x => x.id !== a.id && holdsRoom(x) && x.roomId === body.targetRoomId &&
           (x.kind === 'dayuse' ? x.checkIn === date : (x.checkIn <= date && date < x.checkOut))) || null;
       }
       if (!b) return send(res, 404, { error: '상대 예약을 찾을 수 없습니다.', code: 'counterpart_not_found' });
@@ -2591,6 +2625,66 @@ const server = http.createServer(async (req, res) => {
               : calendarNoteFor(extWrite, '연장 일정'),
         },
         undo: { count: undoHistory.length, summary: entry.summary },
+      });
+    }
+    // ---- 조기 [퇴실] (태경님 2026-12-12) --------------------------------------
+    //   POST /api/bookings/:id/checkout                     → checkedOut: true
+    //   POST /api/bookings/:id/checkout { checkedOut:false } → 퇴실 되돌리기
+    //  - 예약은 status='confirmed' 그대로 두고 checkedOut 플래그만 세운다.
+    //    → 호실 카드판에 카드가 흐리게(아래칸) 남아 누가 언제 나갔는지 보이고,
+    //      방 점유·충돌·잔여·15실 계산에서는 빠져 새 숙박을 같은 방에 바로 넣을 수 있다.
+    //  - 캘린더 제목·일정은 건드리지 않는다(퇴실은 화면·운영 상태다).
+    //  - 조기 퇴실로 방이 비면 닫혔던 채널이 다시 열릴 수 있어 자동 차단을 다시 평가한다.
+    //  - 실행취소(↶)로 checkedOut 이전 상태로 돌아온다.
+    if (p.startsWith('/api/bookings/') && p.endsWith('/checkout') && req.method === 'POST') {
+      const id = p.split('/')[3];
+      const b = bookings.find(x => x.id === id);
+      if (!b || b.deleted) return send(res, 404, { error: '예약이 없습니다.' });
+      if (b.status !== 'confirmed') return send(res, 409, { error: '취소된 예약은 퇴실할 수 없습니다.', code: 'not_confirmed' });
+      if (!b.roomId) return send(res, 409, { error: '미배정 예약은 퇴실할 수 없습니다. 먼저 호실을 배정해 주세요.', code: 'unassigned' });
+      const body = await readJson(req);
+      const wantOut = body.checkedOut === false ? false : true;
+      const room = roomById(b.roomId);
+      const roomLabel = room ? room.number + '호' : String(b.roomId).replace(/^R/, '') + '호';
+      // 이미 그 상태면 아무 일도 하지 않는다(두 번 눌러도 실행취소가 쌓이지 않게).
+      if (wantOut === isCheckedOut(b)) {
+        return send(res, 200, {
+          ok: true, unchanged: true, checkedOut: Boolean(b.checkedOut),
+          booking: { ...b }, roomId: b.roomId,
+          note: wantOut ? '이미 퇴실 상태입니다.' : '아직 퇴실 전입니다(묵는 중).',
+        });
+      }
+      const before = newUndoCollector();
+      before.snap(b);
+      if (wantOut) {
+        b.checkedOut = true;
+        b.checkedOutAt = new Date().toISOString();
+        b.checkedOutDate = businessToday();
+      } else {
+        b.checkedOut = false;
+        b.checkedOutAt = null;
+        b.checkedOutDate = null;
+      }
+      const summary = wantOut
+        ? `${roomLabel} ${b.guestName || '손님'} 조기 퇴실 — 새 숙박을 같은 방에 넣을 수 있어요`
+        : `${roomLabel} ${b.guestName || '손님'} 퇴실 취소 — 다시 묵는 중`;
+      const entry = pushUndoEntry('checkout', summary, before.list, []);
+      // 퇴실로 방이 비면 15실 자동 차단이 풀릴 수 있으니 다시 평가한다.
+      const blockChanges = refreshAutoBlocks(b.kind === 'dayuse' ? [b.checkIn] : datesInRange(b.checkIn, b.checkOut));
+      persist();
+      return send(res, 200, {
+        ok: true,
+        booking: { ...b, overbooked: wantOut ? false : overbookedIds().has(b.id) },
+        checkedOut: Boolean(b.checkedOut),
+        checkedOutAt: b.checkedOutAt || null,
+        checkedOutDate: b.checkedOutDate || null,
+        roomId: b.roomId,
+        roomNumber: room ? room.number : null,
+        autoBlockChanges: blockChanges,
+        undo: { count: undoHistory.length, summary: entry.summary },
+        note: wantOut
+          ? `${roomLabel} 퇴실로 처리했습니다. 카드는 흐린 아래칸에 남고, 이 방에 새 숙박·대실을 바로 넣을 수 있습니다. (↶ 실행취소로 되돌릴 수 있어요)`
+          : `${roomLabel} 퇴실을 되돌렸습니다 — 다시 묵는 중인 방으로 돌아왔습니다.`,
       });
     }
     // ---- 실행취소 (직전 배정·이동·맞바꾸기·연쇄이동을 즉시 원상 복구) ----------

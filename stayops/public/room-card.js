@@ -47,9 +47,22 @@
     if (!aIn || !aOut || !bIn || !bOut) return false;
     return aIn < bOut && bIn < aOut;
   }
+  // ---- 조기 퇴실([퇴실]) 카드 (태경님 2026-12-12) ------------------------------
+  //   "손님이 먼저 나간 방은 카드를 흐리게 아래칸에 남기고, 그 방에 새 숙박을 넣으면
+  //    새 숙박은 위칸·흐린 퇴실 카드는 아래칸으로 보여 줘."
+  //   - checkedOut 예약은 '방 이동' 경고에서 뺀다 — 이미 나갔으니 새 손님과 겹칠 일이 없다.
+  //   - 퇴실한 날(checkedOutDate)보다 앞선 날짜를 보고 있으면 그날은 아직 묵던 중이므로
+  //     흐리게 그리지 않는다(과거 날짜 화면이 '퇴실'로 뒤덮이지 않게).
+  function checkedOutOn(b, date) {
+    if (!b || !b.checkedOut) return false;
+    const out = ymd(b.checkedOutDate);
+    const day = ymd(date);
+    if (!out || !day) return true;
+    return out <= day;
+  }
   // 이 방·이 목록에 '방 이동' 경고가 필요한가 — 숙박+숙박 겹침만 true
   function moveConflict(hits) {
-    const list = (Array.isArray(hits) ? hits : []).filter(b => b && b.status !== 'cancelled');
+    const list = (Array.isArray(hits) ? hits : []).filter(b => b && b.status !== 'cancelled' && !b.checkedOut);
     for (let i = 0; i < list.length; i++) {
       for (let j = i + 1; j < list.length; j++) {
         if (staysOverlap(list[i], list[j])) return true;
@@ -134,15 +147,19 @@
   }
 
   // 카드 한 장 계산
-  //   input: { room, hits: [booking...], formatName: (name)=>string }
+  //   input: { room, hits: [booking...], formatName: (name)=>string, date: 'YYYY-MM-DD' }
+  //     date = 화면이 보고 있는 날짜 — 그 날짜에 이미 퇴실한 예약만 흐린 카드로 그린다.
   function buildCard(input) {
     const o = input || {};
+    const day = ymd(o.date);
+    const outNow = (b) => checkedOutOn(b, day);
     // 취소된 예약은 카드에 올리지 않는다 — 캘린더에서 취소·삭제돼 사라진 일정만큼 카드가 줄어든다.
     const hits = (Array.isArray(o.hits) ? o.hits : []).filter(b => b && b.status !== 'cancelled');
     const stays = hits.filter(b => !isDayuse(b));
     const days = hits.filter(isDayuse);
     // 아랫단: 숙박이 있으면 숙박. 숙박 없이 대실만 있으면 대실이 카드의 주인공.
-    const main = stays[0] || days[0] || null;
+    //   조기 퇴실한 카드보다는 아직 묵는 중인 예약을 주인공으로 본다.
+    const main = stays.find(s => !outNow(s)) || stays[0] || days.find(x => !outNow(x)) || days[0] || null;
     const mainIsDayuse = isDayuse(main);
 
     // 대실 줄 — 시간이 지나도 유지한다(취소·삭제로 hits에서 빠질 때만 사라짐)
@@ -173,7 +190,7 @@
     // 연장은 숙박에만 걸리므로 숙박 칸에 붙여 둔다(연장 바는 숙박 칸을 따라간다).
     const cells = [];
     for (const d of days) {
-      cells.push({ kind: 'dayuse', bookingId: d.id, booking: d, isDayuse: true, extension: null, extText: '' });
+      cells.push({ kind: 'dayuse', bookingId: d.id, booking: d, isDayuse: true, extension: null, extText: '', checkedOut: outNow(d) });
     }
     for (const s of stays) {
       const e = (s.extension && s.extension.minutes) ? s.extension : null;
@@ -184,8 +201,13 @@
         isDayuse: false,
         extension: e,
         extText: (e && B && B.extensionText) ? B.extensionText(e) : '',
+        checkedOut: outNow(s),
       });
     }
+    // 조기 퇴실 카드는 **아래칸** — 새 숙박(위칸) 아래로 내려 보낸다(태경님 2026-12-12).
+    //   같은 묶음 안에서만 순서를 바꾼다(위·아래 2단은 CSS가 세로로 세운다).
+    cells.sort((a, b) => (a.checkedOut ? 1 : 0) - (b.checkedOut ? 1 : 0)
+      || (a.isDayuse ? 0 : 1) - (b.isDayuse ? 0 : 1));
 
     return {
       occupied: hits.length > 0,
@@ -198,6 +220,8 @@
       twoTier,
       cells,
       cellCount: cells.length,
+      // 흐린 퇴실 카드 수 — 화면·테스트가 "퇴실 카드가 아래칸"을 확인한다.
+      checkedOutCount: cells.filter(c => c.checkedOut).length,
       move: moveConflict(hits),
     };
   }
@@ -206,6 +230,7 @@
     buildCard,
     moveConflict,
     staysOverlap,
+    checkedOutOn,
     dayuseLine,
     isDayuse,
     isCashCard,

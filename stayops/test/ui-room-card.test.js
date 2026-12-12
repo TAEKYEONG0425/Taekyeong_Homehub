@@ -16,7 +16,7 @@ const css = fs.readFileSync(path.join(PUBLIC, 'style.css'), 'utf8');
 const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 
 test('호실 카드는 room-card.js의 개별 칸(cells)으로 그린다', () => {
-  assert.match(app, /RoomCard\.buildCard\(\{ room: r, hits, formatName: guestDisplay \}\)/);
+  assert.match(app, /RoomCard\.buildCard\(\{ room: r, hits, formatName: guestDisplay, date: baseDate \}\)/);
   assert.match(app, /const cells = \(card && card\.cells/, '개별 칸 목록을 쓴다');
   assert.match(app, /function occupiedCellHtml/, '칸 한 장 그리는 함수');
   // 예약 한 건 = 카드 한 장 — 각 칸이 자기 data-booking-id와 방 정보를 갖는다
