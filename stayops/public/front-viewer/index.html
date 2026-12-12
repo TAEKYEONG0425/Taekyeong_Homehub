@@ -8,11 +8,17 @@
 <!--
   1번 창(SMP 객실 현황판) 실시간 뷰어 — 보기 + 터치.
   · 화면은 /api/front-viewer/stream/smp (MJPEG) 로 받고, 터치·클릭·스크롤은
-    /api/front-viewer/control 로 보낸다(좌표는 0~1 비율 — 폰 화면 크기와 무관).
+    /api/front-viewer/control 로 보낸다(좌표는 원본 프레임 기준 0~1 비율).
   · 상단 제목줄·하단 정보줄을 두지 않는다 — 화면이 폰 화면을 꽉 채우고, 우측 상단 [↻] 하나만 남긴다.
-  · object-fit: fill 로 레터박스(검은 여백)를 없앤다. 그림이 상자 전체에 그려지므로
-    터치 좌표는 #screen 의 getBoundingClientRect() 그대로 0~1 로 옮기면 된다
-    (501~509 · 301~309 양끝 호실도 잘리지 않는다 — 크롭이 아니라 늘리기).
+  · 크롭: SMP 창 전체를 그대로 보여 주면 왼쪽 시계·객실상태·집계표와 아래 빈 여백, 오른쪽 메뉴바가
+    화면의 큰 부분을 차지한다. 그래서 **501~509 · 301~309 16개 객실 타일만** 남기고 잘라 낸다.
+      자르는 값은 아래 스크립트의 CROP_X / CROP_Y / CROP_W / CROP_H 네 상수 하나뿐이고,
+      화면 크롭(#screen·#screenBuf 위치·크기)과 터치 좌표 역보정이 모두 그 값을 함께 쓴다.
+      실측(프런트 화면 사진): 가로 12.6% ~ 96.4%, 세로 10.0% ~ 55.8% → X 0.126 / Y 0.100 / W 0.838 / H 0.458
+  · 좌표: 보이는 크롭 영역(.stage) 안의 비율 (rx, ry) 를 원본 좌표로 되돌려 보낸다.
+      origX = CROP_X + rx * CROP_W,  origY = CROP_Y + ry * CROP_H   (0~1 clamp)
+  · 검은 화면 방지: <img> 두 장을 겹쳐 두고(#screen 앞, #screenBuf 뒤) 새 스트림은 **뒤 층**에 받는다.
+    첫 프레임이 실제로 그려진(onload) 뒤에야 층을 바꾸므로, 재연결 중에도 이전 화면이 그대로 남는다.
   · 2번 창(밝히는 CCTV)은 /cctv/bright/ — 그쪽은 보기 전용이다.
 -->
 <style>
@@ -26,13 +32,19 @@
     overflow: hidden; }
   body { display: flex; min-height: 100vh; min-height: 100dvh; }
 
-  /* 무대는 화면 전체 — 여백 없이 그림이 꽉 찬다. */
+  /* 무대는 화면 전체 — 크롭 상자(overflow: hidden)가 영상 밖을 잘라 낸다. */
   main { position: relative; flex: 1; display: block; background: #05080b; overflow: hidden; touch-action: none; }
-  #screen { display: block; width: 100%; height: 100%; object-fit: fill; background: #05080b;
-    image-rendering: auto; user-select: none; -webkit-user-drag: none; }
-  #screen.off { visibility: hidden; }
 
-  #waiting { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 10px;
+  /* 두 층(#screen = 보이는 층, #screenBuf = 뒤 버퍼) — 위치·크기는 스크립트가 상수로 계산해 넣는다.
+     기본값은 크롭 없음(전체) 과 같은 값이라, 스크립트가 돌기 전에도 그림이 어긋나지 않는다. */
+  #screen, #screenBuf { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block;
+    object-fit: fill; background: transparent; image-rendering: auto;
+    user-select: none; -webkit-user-drag: none; }
+  #screen { z-index: 2; }
+  #screenBuf { z-index: 1; }
+  #screen.off, #screenBuf.off { opacity: 0; }
+
+  #waiting { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; gap: 10px;
     align-items: center; justify-content: center; text-align: center; padding: 24px; }
   #waiting[hidden] { display: none; }
   #waiting .icon { font-size: 34px; line-height: 1; }
@@ -43,18 +55,18 @@
   #waiting .steps b { color: var(--text); font-weight: 700; }
 
   #ripple { position: absolute; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%;
-    border: 2px solid var(--touch); background: rgba(47,129,247,.25); pointer-events: none; opacity: 0; z-index: 2; }
+    border: 2px solid var(--touch); background: rgba(47,129,247,.25); pointer-events: none; opacity: 0; z-index: 4; }
   #ripple.on { animation: ping .42s ease-out; }
   @keyframes ping { 0% { opacity: .95; transform: scale(.35); } 100% { opacity: 0; transform: scale(1.5); } }
 
   #toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
     background: rgba(0,0,0,.78); border: 1px solid var(--line); color: var(--text);
-    font-size: 12px; padding: 7px 12px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 88%; z-index: 3; }
+    font-size: 12px; padding: 7px 12px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 88%; z-index: 5; }
   #toast.on { opacity: 1; }
 
   /* 유일한 버튼 — 우측 상단 작은 [↻]. 영상 위에 떠 있고, 터치 제어로 새지 않는다. */
   #btnReload { position: absolute; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right));
-    z-index: 4; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+    z-index: 6; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
     padding: 0; border-radius: 9px; border: 1px solid rgba(255,255,255,.22); background: rgba(0,0,0,.48);
     color: #cfe0f0; font-size: 15px; line-height: 1; font-family: inherit; font-weight: 700;
     backdrop-filter: blur(2px); }
@@ -64,6 +76,7 @@
 <body>
 <main id="stage">
   <img id="screen" class="off" alt="객실 화면 (1번 창)" draggable="false">
+  <img id="screenBuf" class="off" alt="" aria-hidden="true" draggable="false">
   <div id="waiting">
     <div class="icon">🖥️</div>
     <div class="title">화면을 기다리고 있습니다</div>
@@ -88,7 +101,18 @@
   var URL_STREAM = '/api/front-viewer/stream/' + SLOT;
   var URL_CONTROL = '/api/front-viewer/control';
 
-  var img = document.getElementById('screen');
+  // ---- 크롭 기준 (원본 프레임 0~1) -------------------------------------------
+  // 501~509 · 301~309 16개 타일 구역만 남긴다. 값을 고치면 화면 크롭과 터치 좌표가 함께 움직인다.
+  var CROP_X = 0.126;   // 왼쪽 시계·객실상태·집계표를 잘라 내는 지점
+  var CROP_Y = 0.100;   // 위 툴바를 잘라 내는 지점
+  var CROP_W = 0.838;   // 타일 구역 가로 폭 (오른쪽 좁은 메뉴바는 밖으로)
+  var CROP_H = 0.458;   // 타일 구역 세로 높이 (아래 빈 여백은 밖으로)
+
+  // 백그라운드에서 돌아왔을 때 재연결을 한 번으로 모으는 디바운스(ms).
+  var RECONNECT_DEBOUNCE_MS = 300;
+
+  var layers = [document.getElementById('screen'), document.getElementById('screenBuf')];
+  var front = 0;              // 지금 화면에 보이는 층 (layers[front])
   var waiting = document.getElementById('waiting');
   var waitDesc = document.getElementById('waitDesc');
   var toastEl = document.getElementById('toast');
@@ -98,9 +122,13 @@
 
   // 터치(클릭·더블클릭·스크롤)는 끄는 버튼 없이 항상 켜 둔다.
   var touchOn = true;
-  var streaming = false;
+  var streaming = false;      // 지금 화면에 영상이 흐르는 중
+  var connecting = false;     // 뒤 층에서 새 스트림을 받는 중
+  var loadToken = 0;          // 늦게 도착한 onload/onerror 를 버리기 위한 표
   var retryTimer = null;
+  var watchdogTimer = null;
   var pollTimer = null;
+  var reconnectTimer = null;
   var lastStatus = null;
   var toastTimer = null;
 
@@ -118,25 +146,92 @@
   }
   function hideWaiting() { waiting.hidden = true; }
 
-  function startStream() {
-    if (streaming) return;
-    streaming = true;
-    img.classList.remove('off');
-    // 캐시를 피하려고 시각을 붙인다 — MJPEG 연결은 열어 두면 계속 프레임이 온다.
-    img.src = URL_STREAM + '?t=' + Date.now();
+  // ---- 크롭: 두 층에 같은 값을 넣는다 ---------------------------------------
+  //  무대에 꽉 차게: 그림을 1/CROP_W, 1/CROP_H 배로 키우고 왼쪽·위를 그만큼 밀어 낸다.
+  function applyCrop() {
+    var left = -(CROP_X / CROP_W) * 100;
+    var top = -(CROP_Y / CROP_H) * 100;
+    var width = (1 / CROP_W) * 100;
+    var height = (1 / CROP_H) * 100;
+    for (var i = 0; i < layers.length; i += 1) {
+      layers[i].style.left = left + '%';
+      layers[i].style.top = top + '%';
+      layers[i].style.width = width + '%';
+      layers[i].style.height = height + '%';
+    }
   }
+
+  // ---- 스트림 (두 층 버퍼링) ------------------------------------------------
+  //  새 스트림은 **뒤 층**에 받는다. 첫 프레임이 그려진(onload) 뒤에 층을 바꾸므로,
+  //  재연결하는 동안에도 앞 층의 지난 화면이 그대로 남는다 — 검은 화면이 뜨지 않는다.
+  // 끊긴 뒤 1.5초 있다가 다시 붙인다(프런트 PC·서버가 살아 있을 때만).
+  function retryLater() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(function () {
+      var slot = lastStatus && lastStatus.slots && lastStatus.slots[SLOT];
+      if (lastStatus && lastStatus.connected && slot && slot.live) startStream();
+    }, 1500);
+  }
+
+  function startStream() {
+    if (connecting || streaming) return;
+    var back = layers[1 - front];
+    var token = (loadToken += 1);
+    connecting = true;
+
+    function showBack() {
+      if (token !== loadToken || !connecting) return;
+      connecting = false;
+      streaming = true;
+      clearTimeout(watchdogTimer);
+      var old = layers[front];
+      front = layers.indexOf(back);
+      back.style.zIndex = '2';
+      back.classList.remove('off');
+      old.classList.add('off');
+      old.style.zIndex = '1';
+      old.onload = null;
+      old.onerror = null;
+      if (old.getAttribute('src')) old.removeAttribute('src');   // 이전 스트림 연결을 닫는다
+      back.onerror = function () { streaming = false; retryLater(); };
+    }
+
+    back.onload = showBack;
+    back.onerror = function () {
+      if (token !== loadToken) return;
+      connecting = false;
+      streaming = false;
+      retryLater();      // 앞 층의 지난 화면은 그대로 둔다 — 검게 지우지 않는다.
+    };
+    // onload 를 안 알려 주는 브라우저를 위한 안전장치 — 첫 프레임이 이미 있으면 그때 바꾼다.
+    clearTimeout(watchdogTimer);
+    watchdogTimer = setTimeout(function () {
+      if (token !== loadToken || !connecting) return;
+      if (back.complete && back.naturalWidth > 0) showBack();
+    }, 3000);
+    // 숨김(opacity: 0) 상태여도 그림은 내려받고 그려 둔다 — 화면에 올리기 전까지 감춰 둘 뿐이다.
+    back.src = URL_STREAM + '?t=' + Date.now();
+  }
+
   function stopStream() {
     streaming = false;
-    img.classList.add('off');
-    img.removeAttribute('src');
+    connecting = false;
+    loadToken += 1;
+    for (var i = 0; i < layers.length; i += 1) {
+      var el = layers[i];
+      el.classList.add('off');
+      el.onload = null;
+      el.onerror = null;
+      if (el.getAttribute('src')) el.removeAttribute('src');
+    }
   }
-  img.addEventListener('error', function () {
-    // 프런트 PC 가 끊기면 MJPEG 연결도 끝난다 — 1.5초 뒤 다시 시도한다.
+
+  // 재연결 — 진행 중인 연결을 버리고 새 주소로 다시 붙는다(뒤 층에서).
+  function restartStream() {
+    connecting = false;
     streaming = false;
-    img.classList.add('off');
-    clearTimeout(retryTimer);
-    retryTimer = setTimeout(function () { if (lastStatus && lastStatus.live) startStream(); }, 1500);
-  });
+    startStream();
+  }
 
   function applyStatus(st) {
     lastStatus = st;
@@ -167,6 +262,20 @@
       });
   }
 
+  // ---- 백그라운드 복귀 시 MJPEG 자동 재연결 ---------------------------------
+  //  앱을 내렸다 올리면 <img> 의 MJPEG 연결이 끊겨 검게 남는다.
+  //  화면이 다시 보이는 순간(visibilitychange · pageshow · focus) 한 번만 다시 붙인다.
+  //  연달아 오는 이벤트는 디바운스로 하나로 모아 서버·프런트 PC 를 두 번 깨우지 않는다.
+  function reconnectStream() {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(function () {
+      reconnectTimer = null;
+      var slot = lastStatus && lastStatus.slots && lastStatus.slots[SLOT];
+      if (lastStatus && lastStatus.connected && slot && slot.selected && slot.live) restartStream();
+      else poll();   // 연결이 없거나 창을 안 골랐으면 상태부터 다시 확인한다
+    }, RECONNECT_DEBOUNCE_MS);
+  }
+
   // ---- 터치 → 1번 창 제어 -------------------------------------------------
   function sendControl(body) {
     if (!touchOn) return;
@@ -182,21 +291,21 @@
       .catch(function () { toast('제어를 보내지 못했습니다(서버 연결).'); });
   }
 
-  // 그림이 그려진 사각형 — object-fit: fill 이라 그림이 상자 전체에 그려진다(여백 없음).
-  //  그래서 #screen 의 getBoundingClientRect() 가 곧 그림의 사각형이고,
-  //  좌표는 이 상자 안에서의 비율(0~1)로 그대로 옮기면 된다.
-  function pictureRect() {
-    var box = img.getBoundingClientRect();
-    if (!box.width || !box.height) return { left: box.left, top: box.top, w: 0, h: 0 };
-    return { left: box.left, top: box.top, w: box.width, h: box.height };
-  }
-  function pointOf(ev) {
-    var r = pictureRect();
-    if (!r.w || !r.h) return null;
+  function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+
+  // 보이는 크롭 영역 안의 비율 (rx, ry) → 원본 프레임 좌표(0~1)로 되돌린다.
+  function toOrig(rx, ry) {
     return {
-      x: Math.min(1, Math.max(0, (ev.clientX - r.left) / r.w)),
-      y: Math.min(1, Math.max(0, (ev.clientY - r.top) / r.h)),
+      x: clamp01(CROP_X + clamp01(rx) * CROP_W),
+      y: clamp01(CROP_Y + clamp01(ry) * CROP_H),
     };
+  }
+
+  // 무대(.stage) 사각형 = 지금 보이는 크롭 영역. 이 상자 안의 비율을 원본 좌표로 되돌려 보낸다.
+  function pointOf(ev) {
+    var r = stage.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    return toOrig((ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height);
   }
 
   var down = null;      // {x,y,t,moved,scroll}
@@ -276,23 +385,36 @@
   btnReload.addEventListener('pointerdown', function (ev) { ev.stopPropagation(); });
   btnReload.addEventListener('click', function (ev) {
     ev.stopPropagation();
-    stopStream();
+    restartStream();
     poll();
-    setTimeout(function () { if (lastStatus && lastStatus.slots && lastStatus.slots[SLOT] && lastStatus.slots[SLOT].live) startStream(); }, 300);
     toast('화면을 다시 불러옵니다.');
   });
 
-  // 화면이 돌아오면 바로 다시 확인한다(폰 잠금 해제·탭 복귀).
+  // 화면이 돌아오면 바로 다시 붙인다(폰 잠금 해제·탭 복귀·앱 전환).
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') { poll(); }
+    if (document.visibilityState === 'visible') { reconnectStream(); poll(); }
   });
+  window.addEventListener('pageshow', function () { reconnectStream(); });
+  window.addEventListener('focus', function () { reconnectStream(); });
 
+  applyCrop();
   poll();
   pollTimer = setInterval(poll, 2500);
   window.addEventListener('beforeunload', function () {
     clearInterval(pollTimer);
     clearTimeout(retryTimer);
+    clearTimeout(watchdogTimer);
+    clearTimeout(reconnectTimer);
   });
+
+  // 테스트에서 크롭·역보정 값을 그대로 확인할 수 있게 내보낸다(동작에는 쓰이지 않는다).
+  window.__frontViewerCrop = {
+    CROP_X: CROP_X, CROP_Y: CROP_Y, CROP_W: CROP_W, CROP_H: CROP_H,
+    RECONNECT_DEBOUNCE_MS: RECONNECT_DEBOUNCE_MS,
+    toOrig: toOrig,
+    layers: layers,
+    frontIndex: function () { return front; },
+  };
 })();
 </script>
 </body>
