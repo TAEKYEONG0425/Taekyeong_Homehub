@@ -6,8 +6,10 @@
 //   node scripts/channel-login.js --login yeogi          # data/channel-secrets.json 의 아이디/비번으로 1회 로그인
 //   node scripts/channel-login.js --read yeogi --month 2026-12   # 한 달 현황 읽기(JSON)
 //   node scripts/channel-login.js --read naver --month 2026-12   # 네이버는 공개 달력으로 읽기
+//   node scripts/channel-login.js --import-state nol --file ./nol-state.json   # 외부 PC에서 로그인해 뺀 쿠키/storageState 넣기
 //
 // 로그인 정보는 data/channel-secrets.json(권한 600, GitHub 미포함)에서만 읽는다.
+// 세션 파일은 data/sessions/<채널>.json (권한 600, GitHub 미포함)에 둔다 — 값은 출력하지 않고 개수만 보여 준다.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -17,7 +19,7 @@ const cdp = require('../lib/channels/executor/cdp');
 const pageAgent = require('../lib/channels/executor/page-agent');
 
 function parseArgs(argv) {
-  const out = { check: false, channel: null, login: null, read: null, month: null, headless: true, json: false };
+  const out = { check: false, channel: null, login: null, read: null, month: null, headless: true, json: false, importState: null, file: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--check') out.check = true;
@@ -27,6 +29,8 @@ function parseArgs(argv) {
     else if (a === '--month') out.month = argv[++i];
     else if (a === '--headed') out.headless = false;
     else if (a === '--json') out.json = true;
+    else if (a === '--import-state') out.importState = argv[++i];
+    else if (a === '--file') out.file = argv[++i];
     else if (a === '--help' || a === '-h') { out.help = true; }
     else { console.error(`알 수 없는 인자: ${a}`); process.exit(2); }
   }
@@ -75,6 +79,33 @@ async function main() {
     return;
   }
 
+  // 외부 PC(사장님 브라우저)에서 로그인해 내보낸 쿠키/storageState JSON 을 실행기 세션으로 넣는다.
+  //  - Cloudflare Turnstile 이 실행기 IP/헤드리스에서 막힐 때 쓰는 우회로.
+  //  - 값은 화면에 찍지 않고, 쿠키 개수·도메인만 보여 준다.
+  if (args.importState) {
+    const site = sites.byId(args.importState);
+    if (!site) { console.error(`없는 채널: ${args.importState}`); process.exit(2); }
+    if (!args.file) { console.error('--file <쿠키/storageState JSON 경로> 가 필요합니다.'); process.exit(2); }
+    let json;
+    try { json = JSON.parse(fs.readFileSync(args.file, 'utf8')); }
+    catch (err) { console.error(`세션 파일을 읽지 못했습니다: ${err.message}`); process.exit(1); }
+    const norm = cdp.normalizeStorageState(json);
+    if (!norm.cookies.length && !norm.origins.length) {
+      console.error('쿠키가 하나도 없습니다 — Playwright storageState({cookies:[…]}) 또는 쿠키 편집기 내보내기(배열) 파일인지 확인해 주세요.');
+      process.exit(1);
+    }
+    const dir = path.join(dataDir, 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, `${args.importState}.json`);
+    fs.writeFileSync(target, JSON.stringify(json, null, 2), { mode: 0o600 });
+    try { fs.chmodSync(target, 0o600); } catch (_) { /* 무시 */ }
+    const domains = [...new Set(norm.cookies.map((c) => c.domain))].slice(0, 8).join(', ');
+    console.log(`✅ ${site.name}: 세션 저장 ${target}`);
+    console.log(`   쿠키 ${norm.cookies.length}개 (${domains || '-'}) · localStorage origin ${norm.origins.length}개 · 권한 600`);
+    console.log('   다음 실행부터 실행기가 이 세션을 먼저 넣고 시작합니다.');
+    return;
+  }
+
   if (args.read) {
     const site = sites.byId(args.read);
     if (!site) { console.error(`없는 채널: ${args.read}`); process.exit(2); }
@@ -89,7 +120,7 @@ async function main() {
     return;
   }
 
-  console.error('무엇을 할지 정해 주세요: --check | --login <채널> | --read <채널> --month YYYY-MM');
+  console.error('무엇을 할지 정해 주세요: --check | --login <채널> | --read <채널> --month YYYY-MM | --import-state <채널> --file <JSON>');
   process.exit(2);
 }
 

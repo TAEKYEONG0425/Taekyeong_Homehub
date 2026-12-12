@@ -85,12 +85,18 @@
 |---|---|---|---|---|---|
 | 여기어때 | ✅ 실제 화면 확인 | ✅ 달력 아래 [판매]/[마감] | 🔶 beta(판매설정 창) | 🔶 beta | 달력 칸 글자 파싱 + 버튼 조작 |
 | 놀 (NOL) | ✅ 실제 화면 확인 | ✅ [일괄 마감]/[일괄 판매] | ⏳ 미지원 | ⏳ 미지원 | 달력 칸 글자 파싱 + 버튼 조작 |
-| 꿀스테이 | 🔶 beta | ❌ | ❌ | ❌ | 달력 글자 패턴(구조 재확인 필요) |
-| 네이버 | ⏳ 로그인 필요 | ❌ | ❌ | ❌ | 공개 달력도 로그인 요구(12-12 확인) |
-| 아고다 | 🔶 beta | ❌ | ❌ | ❌ | 이 서버에서 portal.agoda.com DOM 미수신 |
+| 꿀스테이 | 🔶 beta | ✅ [숙박 마감]/[숙박 판매] · [대실 마감]/[대실 판매] | 🔶 beta | 🔶 beta | 숙박/대실 탭 → 날짜 선택 → 버튼. 설정 창은 후보 셀렉터 |
+| 네이버 | ✅ 공개 달력 | 🔶 beta (재고 0 = 마감) | 🔶 beta | 🔶 beta | 예약상품 → 일정/가격 → [재고수정] (기간·재고) |
+| 아고다 | 🔶 beta | ✅ Open/Closed + [Save] | 🔶 beta(Sell inclusive rate) | ✅ Remaining availability | ARI 달력 → 날짜 → 우측 패널 → Save |
 
 `capabilities`가 false인 항목은 **실행 전에 막고** 이유를 그대로 돌려줍니다(거짓 성공 없음).
 쓰기는 실행 후 **다시 읽어 확인**하고, 확인된 경우에만 `applied: true`가 됩니다.
+값이 `'beta'` 인 항목은 실행은 되지만 화면 구조가 아직 확정되지 않아, 요소를 못 찾으면
+`ui_changed`/`needs_check` + 그때 화면의 버튼·입력칸 글자(`evidence`)로 멈춥니다 — 현장에서 한 번 보면 셀렉터를 맞출 수 있습니다.
+
+> 2026-12-12 세 채널 어댑터(아고다·꿀스테이·네이버)를 켜면서 `open`·`close` 가 false 인 채널이 없어졌습니다.
+> 그래서 카드에 붙던 **“마감·열기 자동 반영은 아직 미지원 — 계획만 저장”** 안내는 더 이상 나오지 않습니다
+> (`public/app.js` 의 조건은 `caps.open === false && caps.close === false`).
 
 ## 6. 운영
 
@@ -116,6 +122,62 @@ systemctl status stayops-bridge; tail -f /home/ubuntu/stayops/bridge.log
    (아고다는 이메일 인증 방식 확인 필요)
 2. 네이버·아고다·꿀스테이 **쓰기**는 화면 구조 확인 후 순차로 켭니다.
 3. 화면(프런트)은 이 API로 현황 카드 + 일괄 적용 표를 그리면 됩니다 — 시안: `preview/channel-manager-preview.html`
+
+## 8. 수동 확인 (사장님이 haemil 실행기에서 한 번 해 주셔야 하는 것 · 2026-12-12)
+
+세 채널 모두 **자동 로그인을 켜지 않았습니다**(사람만 넘을 수 있는 관문이 있어서). 실행기 PC의 브라우저 프로필에서
+한 번 직접 로그인하면 그 세션이 유지되고, 이후로는 StayOps 가 그 프로필로 읽기·쓰기를 합니다.
+
+| 채널 | 한 번 해 주실 일 | 왜 자동으로 못 하나 |
+|---|---|---|
+| 아고다 | `portal.agoda.com` 로그인 → **이메일로 온 보안 로그인 링크** 클릭 | 비밀번호만으로 끝나지 않음(이메일 인증). `ycs.agoda.com` 은 `portal.agoda.com` 으로 넘어갑니다 |
+| 네이버 | `partner.booking.naver.com` 로그인 → **새 기기 로그인 알림/캡차** 통과 | 기기 인증·캡차는 자동으로 풀지 않습니다 |
+| 꿀스테이 | `pms.coolstay.co.kr/motel-biz-pc/login` 로그인(아이디/비밀번호) | 비밀번호 로그인은 되지만 점주 계정 확인이 필요할 수 있음 |
+| (공통) | 실행기 화면에서 `node scripts/channel-login.js --check` 로 5곳 세션 확인 | 세션이 만료되면 `session_expired` 로 멈추고 화면에 안내가 뜹니다 |
+
+처음 쓰기를 켠 뒤 한 번은 **파트너센터에서 직접 결과를 눈으로 확인**해 주세요.
+아고다는 객실이 `Bookable` 이 되려면 **객실 Open + Remaining availability + 요금제 Open(요금)** 세 가지가 모두 필요합니다.
+StayOps 는 요금제까지 켜지 못하면 재조회에서 `applied:false` 로 남기고 그 이유를 보여 줍니다.
+
+### 실행기에서 바로 확인하는 명령
+
+```bash
+cd /home/ubuntu/stayops
+node scripts/channel-login.js --check                       # 5곳 세션
+node scripts/channel-login.js --read agoda  --month 2026-12  # 아고다 한 달 읽기
+node scripts/channel-login.js --read kkulstay --month 2026-12
+node scripts/channel-login.js --read naver  --month 2026-12  # 공개 달력(로그인 없이)
+```
+
+### 8-1. 로그인 막힘 대응 (2026-12-12 haemil sync 테스트에서 잡은 두 건)
+
+**① 여기어때 — "아이디를 입력해주세요." 에서 멈춤 (고침)**
+
+- 원인: `ad.goodchoice.kr/login` 에는 숨은 ‘휴대폰 인증’ 폼(`input#phone_number`, `display:none`)이 먼저 있어,
+  예전 셀렉터(`input[type="text"]`)가 **숨은 폰번호 칸**에 아이디를 넣고 있었습니다. 비밀번호만 들어가서 서버가 아이디를 못 받았습니다.
+- 실제 칸: `<input name="uid" placeholder="아이디를 입력해주세요">` / 비밀번호: `<input type="password">`
+- 고침: `lib/channels/executor/login-form.js` 가 **보이는 칸만** 후보로 두고 `name`(`uid`·`id`·`email`) →
+  `placeholder`(“아이디/이메일”) → 비밀번호 바로 앞 칸 순서로 고른 뒤, **넣은 값을 다시 읽어** 확인합니다.
+  안 들어가면 `id_not_filled` 로 멈춰 비밀번호 반복 입력(계정 잠김)을 피합니다.
+
+**② 놀 — Cloudflare Turnstile “Performing security verification” 에서 멈춤**
+
+- `partner.yanolja.com` 로그인은 `account.yanolja.biz` 로 넘어가고, 데이터센터 IP·헤드리스 브라우저에는 Turnstile 이 뜹니다.
+- 이제 `guards.js` 가 이를 **`bot_challenge`** 로 따로 진단합니다(비밀번호 오류·캡차와 구분). 이 경우 아이디/비밀번호를 다시 넣지 않습니다.
+- 세 가지 길 중 하나로 풀면 됩니다.
+  1. **세션 재사용(권장)** — 사장님 PC 브라우저에서 `account.yanolja.biz` 까지 로그인한 뒤 쿠키를 내보내(Playwright `storageState` JSON 또는 쿠키 편집기 JSON) 실행기에 넣습니다.
+     ```bash
+     node scripts/channel-login.js --import-state nol --file ./nol-state.json
+     # → data/sessions/nol.json (권한 600). 다음 실행부터 실행기가 이 쿠키를 먼저 넣고 시작합니다.
+     ```
+  2. **헤드풀(xvfb)** — `STAYOPS_HEADLESS=0` 으로 화면 있는 크롬을 띄웁니다. haemil(1GB)은 X 서버가 없으므로 `xvfb-run` 으로:
+     ```bash
+     sudo apt-get install -y xvfb        # 한 번만
+     STAYOPS_HEADLESS=0 xvfb-run -a node bridge/worker.js --allow-live --driver bridge/driver-local.js
+     ```
+     (`--disable-blink-features=AutomationControlled`, `navigator.webdriver` 숨김, Windows Chrome UA·ko-KR 은 자동 적용)
+  3. **기기 신뢰** — 실행기 화면에서 한 번 직접 로그인하고 ‘로그인 유지’를 켜면 그 프로필 쿠키가 남습니다.
+- 같은 방식이 다른 채널에도 적용됩니다: `STAYOPS_STORAGE_STATE` 에 **디렉터리**를 주면 `<채널>.json` 을 찾습니다.
 
 ## 9. 화면 — 채널 관리 카드형 (2026-12-12 확정 시안)
 

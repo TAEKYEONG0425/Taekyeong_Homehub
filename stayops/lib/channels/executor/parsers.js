@@ -7,6 +7,7 @@
 'use strict';
 
 const STATES = ['매진', '마감', '판매', '준비중', '준비', '종료', '미설정', '설정됨'];
+const TYPES_FALLBACK = ['deluxe', 'mini', 'dayuse'];
 const PRICE_RE = /^(\d{1,3}(?:,\d{3})+|\d{4,6})\s*원?$/;
 
 function normLines(input) {
@@ -155,22 +156,28 @@ function parseKkulstayCell(lines) {
 }
 
 // ---------- 아고다 (portal.agoda.com ARI Calendar) --------------------------
-// 칸 표기(영문): 'Closed', 'Sold out', '1 left', 'KRW 50,000', 'Open'
-function parseAgodaCell(lines, productName) {
+// 칸 표기(영문): 'Closed', 'Sold out', '1 left', 'KRW 50,000', 'Open',
+//               'Bookable' / 'Unbookable'(Partner Portal 달력이 객실 아래에 적는 상태)
+// type 은 부르는 쪽이 객실 이름으로 정한다(Mini Room → mini, Deluxe → deluxe).
+function parseAgodaCell(lines, productName, type) {
   const text = normLines(lines).join(' ');
   const lower = text.toLowerCase();
   let open = null;
-  if (/\bclosed\b/.test(lower)) open = false;
-  else if (/\bsold\s*out\b/.test(lower)) open = true;
+  if (/\bunbookable\b/.test(lower)) open = false;
+  else if (/\bclosed\b/.test(lower)) open = false;
+  else if (/\bsold\s*out\b/.test(lower)) open = true; // 매진 = 판매 중·잔여 0
+  else if (/\bbookable\b/.test(lower)) open = true;
   else if (/\bopen\b/.test(lower)) open = true;
-  const left = /(\d+)\s*left/i.exec(text);
+  const left = /(\d+)\s*left/i.exec(text) || /remaining\s*(?:availability)?\s*[:：]?\s*(\d+)/i.exec(text);
   const price = /(?:KRW|₩)\s*([\d,]+)/i.exec(text) || /([\d,]{4,})\s*원/.exec(text);
-  const state = /\bclosed\b/i.test(text) ? 'Closed'
-    : /\bsold\s*out\b/i.test(text) ? 'Sold out'
-      : /\bopen\b/i.test(text) ? 'Open' : null;
+  const state = /\bunbookable\b/i.test(text) ? 'Unbookable'
+    : /\bclosed\b/i.test(text) ? 'Closed'
+      : /\bsold\s*out\b/i.test(text) ? 'Sold out'
+        : /\bbookable\b/i.test(text) ? 'Bookable'
+          : /\bopen\b/i.test(text) ? 'Open' : null;
   if (!state && !left && !price) return [];
   return [{
-    name: productName || '객실', type: 'deluxe', state, open,
+    name: productName || '객실', type: TYPES_FALLBACK.includes(type) ? type : 'deluxe', state, open,
     price: price ? toNumber(price[1]) : null,
     remaining: left ? toNumber(left[1]) : (open === false ? 0 : null),
     sold: null,
