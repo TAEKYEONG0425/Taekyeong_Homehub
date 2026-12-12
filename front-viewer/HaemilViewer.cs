@@ -1534,8 +1534,10 @@ internal sealed class FormMain : Form
         if (_cts != null) return;
         _cts = new CancellationTokenSource();
         CancellationToken ct = _cts.Token;
-        Task clientTask = _client.RunAsync(ct);
-        Task captureTask = CaptureLoopAsync(ct);
+        // Task.Run 으로 시작한다 — 화면(UI) 스레드의 SynchronizationContext 를 물려받으면
+        // 캡처·전송·JPEG 인코딩이 UI 스레드에서 돌아 창이 멈춘다.
+        Task clientTask = Task.Run(async delegate { await _client.RunAsync(ct); });
+        Task captureTask = Task.Run(async delegate { await CaptureLoopAsync(ct); });
         GC.KeepAlive(clientTask);
         GC.KeepAlive(captureTask);
     }
