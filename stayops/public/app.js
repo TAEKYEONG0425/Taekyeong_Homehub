@@ -2912,6 +2912,12 @@ function renderChvDates() {
       + `<b>${dt.getDate()}</b><span class="${tone}">${badge}</span></button>`);
   }
   box.innerHTML = cells.join('');
+  const prevBtn = $('#chv2Prev');
+  if (prevBtn) {
+    const atStart = start <= today;
+    prevBtn.disabled = atStart;
+    prevBtn.classList.toggle('off', atStart);
+  }
   const label = $('#chv2DateLabel');
   if (label) label.textContent = chvDateLabel(date) + (date === today ? ' · 오늘' : '');
   const admin = $('#channelAdmin');
@@ -2932,8 +2938,11 @@ function renderChvSummary() {
 
 function chvSwitchHtml(ch, open) {
   const on = open === true;
-  const label = `${CHV_META[ch].name} ${on ? '전체 마감' : '전체 열기'}`;
-  return `<button type="button" class="chv2-switch${on ? ' on' : ''}" data-switch="${ch}" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${label}"><i></i></button>`;
+  const unknown = open !== true && open !== false;
+  const label = unknown
+    ? `${CHV_META[ch].name} 판매 상태를 아직 읽지 못했습니다. 눌러서 전체 열기`
+    : `${CHV_META[ch].name} ${on ? '전체 마감' : '전체 열기'}`;
+  return `<button type="button" class="chv2-switch${on ? ' on' : ''}${unknown ? ' un' : ''}" data-switch="${ch}" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${label}"><i></i></button>`;
 }
 
 function chvStateText(open, hasAny) {
@@ -3026,7 +3035,11 @@ function chvSelectDate(date) {
 }
 function chvShiftWeek(delta) {
   const cur = chvDate || chvToday();
-  chvSelectDate(addDays(cur, delta * 7));
+  const today = chvToday();
+  let next = addDays(cur, delta * 7);
+  if (next < today) next = today; // 지난 날짜는 채널을 열고 닫을 일이 없다
+  if (next === cur) return;
+  chvSelectDate(next);
 }
 
 // ---- 예약처 조작 — 저장은 계획(channelCalendar)까지만, 실제 반영은 실행 작업 큐 --------
