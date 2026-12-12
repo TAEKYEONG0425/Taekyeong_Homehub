@@ -8,6 +8,8 @@
 //  · 프런트 PC 는 **나가는 연결(아웃바운드 WSS)** 하나만 엽니다 — 공유기·방화벽 설정을 건드리지 않습니다.
 //  · cloudflared 같은 임시 터널·문자(SOLAPI) 발송은 쓰지 않습니다. 주소는 haemil 고정 주소입니다.
 //  · 1번 창만 터치·클릭을 받습니다. 2번 창(CCTV)은 보기 전용입니다(서버도 403 으로 막습니다).
+//  · 2번 창은 **온디맨드** — 서버가 { "type":"watch", "slot":"cctv", "active":true } 를 내려 줄 때만
+//    찍어서 보냅니다. 보는 사람이 없으면(active:false) 화면은 대기(0fps)입니다.
 //  · SMP(객실 현황판)가 관리자 권한으로 떠 있어도 입력이 닿도록 이 프로그램도 관리자 권한으로 뜹니다
 //    (app.manifest 의 requireAdministrator — UIPI 차단 방지).
 //  · 외부 라이브러리 없음: .NET Framework 기본 기능(ClientWebSocket·GDI+)만 씁니다.
@@ -1403,6 +1405,9 @@ internal sealed class SlotRuntime
     public string Id = "";
     public string Label = "";
     public bool Interactive;
+    // 온디맨드 슬롯(2번 창) — 서버의 watch 명령이 올 때만 찍는다. 1번 창은 늘 찍는다.
+    public bool OnDemand;
+    public volatile bool Watching;
     public SlotConfig Config;
     public IntPtr Handle = IntPtr.Zero;
     public string Title = "";
@@ -1480,6 +1485,7 @@ internal sealed class FormMain : Form
         cctv.Id = "cctv";
         cctv.Label = "2번 창 · 밝히는 CCTV(6-3F)";
         cctv.Interactive = false;
+        cctv.OnDemand = true;        // 서버가 시청 중이라고 할 때만 송출
         cctv.Config = _config.Cctv;
         _slots["cctv"] = cctv;
     }
@@ -1554,7 +1560,7 @@ internal sealed class FormMain : Form
         // 3) 안내
         _hintLabel = new Label();
         _hintLabel.Dock = DockStyle.Fill;
-        _hintLabel.Text = "1번 창은 보기+터치, 2번 창(밝히는 CCTV)은 보기 전용입니다. 이 창은 켜 두세요(닫으면 화면이 끊깁니다).";
+        _hintLabel.Text = "1번 창은 보기+터치, 2번 창(밝히는 CCTV)은 보기 전용입니다. 2번 창은 폰에서 [▶ CCTV 보기] 를 누를 때만 화면을 보냅니다(평소 대기). 이 창은 켜 두세요.";
         root.Controls.Add(_hintLabel, 0, 2);
 
         // 4) 기록
@@ -1778,6 +1784,8 @@ internal sealed class FormMain : Form
     private async Task CaptureSlotAsync(SlotRuntime rt, long now, CancellationToken ct)
     {
         if (rt.Handle == IntPtr.Zero) return;
+        // 온디맨드 창(2번 창)은 서버가 '지금 보고 있다'고 알릴 때만 찍는다 — 평소에는 대기(0fps).
+        if (rt.OnDemand && !rt.Watching) return;
         if (!Win32.IsWindow(rt.Handle))
         {
             rt.Handle = IntPtr.Zero;
@@ -1907,7 +1915,7 @@ internal sealed class FormMain : Form
                 rt.LastSignature = null;
                 rt.LastSentMs = 0;
             }
-            Log("연결됨 — 두 창의 화면을 새로 보냅니다.");
+            Log("연결됨 — 창 상태를 새로 보냅니다(2번 창은 시청 중일 때만 화면).");
             foreach (SlotRuntime rt in _slots.Values) SendSlotState(rt, rt.Handle == IntPtr.Zero ? rt.LastNote : null);
         }
     }
@@ -1930,6 +1938,41 @@ internal sealed class FormMain : Form
             return;
         }
         if (type == "control") HandleControl(msg);
+        if (type == "watch") HandleWatch(msg);
+    }
+
+    // 서버의 온디맨드 명령 — { type:'watch', slot:'cctv', active:true|false }
+    //  true 가 켜지는 순간 지문·시각을 새로 잡아 첫 프레임을 바로 보낸다(1~3초 기다리지 않는다).
+    private void HandleWatch(Dictionary<string, object> msg)
+    {
+        string slot = Json.GetString(msg, "slot");
+        SlotRuntime rt;
+        if (slot == null || !_slots.TryGetValue(slot, out rt) || !rt.OnDemand) return;
+        bool active = false;
+        object raw;
+        if (msg.TryGetValue("active", out raw) && raw != null)
+        {
+            if (raw is bool) active = (bool)raw;
+            else
+            {
+                double n;
+                if (double.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out n)) active = n != 0;
+            }
+        }
+        if (rt.Watching == active) return;
+        rt.Watching = active;
+        if (active)
+        {
+            rt.LastSignature = null;
+            rt.LastSentMs = 0;
+            Log(rt.Label + ": 시청 시작 — 화면을 보냅니다.");
+        }
+        else
+        {
+            rt.LastSignature = null;
+            Log(rt.Label + ": 시청자 없음 — 화면 송출을 멈춥니다(대기).");
+        }
+        RefreshStatus();
     }
 
     private void HandleControl(Dictionary<string, object> msg)
@@ -2049,6 +2092,7 @@ internal sealed class FormMain : Form
         if (!_slots.TryGetValue(id, out rt)) return "-";
         string name = id == "smp" ? "1번 창" : "2번 창";
         if (rt.Handle == IntPtr.Zero) return name + " 없음";
+        if (rt.OnDemand && !rt.Watching) return name + " 대기(시청 전)";
         long age = NowMs() - rt.LastSentMs;
         string state = rt.Seq == 0 ? "대기" : (age < 6000 ? "보내는 중" : "멈춤");
         return name + " " + state;

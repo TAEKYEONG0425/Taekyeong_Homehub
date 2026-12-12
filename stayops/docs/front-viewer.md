@@ -5,7 +5,7 @@
 | 슬롯 | 무엇 | 주소 | 조작 |
 | --- | --- | --- | --- |
 | `smp` | **1번 창** SMP 객실 현황판 | `/front-viewer/` | 보기 + **터치**(클릭·더블클릭·스크롤) |
-| `cctv` | **2번 창** JWC CMS `6-3F` 밝히는 CCTV | `/cctv/bright/` | **읽기 전용** — 16:9, 모바일 390px 기준 |
+| `cctv` | **2번 창** JWC CMS `6-3F` 밝히는 CCTV | `/cctv/bright/` | **읽기 전용** — 16:9, **볼 때만 송출(온디맨드)** |
 
 ```
 [프런트 PC]  1번 창(SMP)   2번 창(JWC CMS 6-3F)
@@ -16,6 +16,7 @@
                  ├─ GET  /api/front-viewer/status            연결·창 제목·해상도·프레임 시각
                  ├─ GET  /api/front-viewer/stream/<slot>     MJPEG 실시간 화면
                  ├─ GET  /api/front-viewer/frame/<slot>.jpg  한 장 스냅숏
+                 ├─ POST /api/front-viewer/watch              2번 창 온디맨드 송출 start/stop
                  ├─ POST /api/front-viewer/control           1번 창 터치 (2번 창은 403)
                  ├─ POST /api/front-viewer/select            창 다시 고르기
                  ├─ GET  /front-viewer/                      1번 창 화면
@@ -30,6 +31,9 @@
   `lib/home-agent/ws.js` 의 RFC6455 서버 유틸을 그대로 씁니다.
 - **2번 창은 읽기 전용**입니다. `/api/front-viewer/control` 로 `slot: "cctv"` 가 오면 서버가 `403 read_only` 로
   거절하고 프런트 PC 로 아무것도 보내지 않습니다(허브·실행 파일 양쪽에서 한 번 더 막습니다).
+- **2번 창은 온디맨드**입니다 — 폰에서 **[▶ CCTV 보기]** 를 누른 동안에만 프런트 PC 가 그 창을 찍어 보내고,
+  보는 사람이 없으면 대기(**0fps**)입니다. 화면을 닫으면 약 7초(`watchGraceMs`) 유예 뒤에도 시청자가 0명이면
+  서버가 자동으로 송출을 멈춥니다(`watch: { slot: "cctv", active: false }`).
 
 ---
 
@@ -51,6 +55,8 @@ openssl rand -hex 24        # 예: 9a3f…  (서버와 프런트 PC 양쪽에 �
 STAYOPS_FRONT_VIEWER_TOKEN=<1-1 에서 만든 토큰>
 # 선택: 연결 감시 주기(ms). 기본 20000.
 # STAYOPS_FRONT_VIEWER_HEARTBEAT_MS=20000
+# 선택: 2번 창 온디맨드 유예(ms) — 시청자가 0명이 된 뒤 이만큼 기다렸다가도 0명이면 송출 중단. 기본 7000.
+# STAYOPS_CCTV_WATCH_GRACE_MS=7000
 ```
 
 서비스를 다시 시작하면 부팅 로그에 이 줄들이 보입니다.
@@ -124,6 +130,8 @@ stayops.193-123-164-212.sslip.io {
 | 창이 최소화됨 | 검은 화면이 올라가지 않도록 **보내지 않음**(화면은 '잠깐 멈춤') |
 | 화면이 그대로 | 2.5초(`forceEveryMs`)마다 한 장만 보냄 — 회선·CPU 절약 |
 | 화면이 바뀜 | 24×14 흑백 지문으로 비교해 바뀐 만큼만 최대 `maxFps` 로 보냄 |
+| 2번 창 — 시청 전 | **보내지 않음**(대기 0fps). 서버가 `{type:'watch', slot:'cctv', active:true}` 를 주면 시작 |
+| 2번 창 — 시청 종료 | `active:false` 를 받으면 바로 멈추고 대기(지문·시각 초기화) |
 | 1번 창 클릭·스크롤 | `PostMessage`(WM_LBUTTONDOWN/UP·DBLCLK·MOUSEWHEEL) — 좌표는 0~1 비율 |
 | 2번 창 제어 요청 | **보내지 않음**(읽기 전용) |
 
@@ -169,6 +177,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:3000/api/front-viewer
 - `https://stayops.193-123-164-212.sslip.io/front-viewer/` — 1번 창, 보기 + 터치
   (한 번 탭 = 클릭, 두 번 탭 = 더블클릭, 세로로 끌기·휠 = 스크롤)
 - `https://stayops.193-123-164-212.sslip.io/cctv/bright/` — 2번 창, **보기 전용**, 16:9
+  (가운데 실제 영상만 크롭 · **[▶ CCTV 보기]** 를 누른 동안에만 송출 · **[■ 그만 보기]** 또는 화면을 닫으면 7초 유예 뒤 중단)
 
 두 화면 모두 **연결 안 됨 / 창 미선택 / 잠깐 멈춤** 을 친절한 안내로 보여 주고, 2.5초마다 상태를 다시 확인합니다.
 
@@ -176,9 +185,10 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:3000/api/front-viewer
 
 | 메서드·경로 | 하는 일 | 오류 |
 | --- | --- | --- |
-| `GET /api/front-viewer/status` | `connected`, `slots.smp`, `slots.cctv`(프레임 시각·해상도·창 제목·fps) | — |
-| `GET /front-viewer/` | 1번 창 화면(보기+터치) | — |
-| `GET /cctv/bright/` | 2번 창 화면(읽기 전용, 16:9) | — |
+| `GET /api/front-viewer/status` | `connected`, `slots.smp`, `slots.cctv`(프레임 시각·해상도·창 제목·fps), `watch`(2번 창 시청 상태) | — |
+| `GET /front-viewer/` | 1번 창 화면(보기+터치) — 머리말·하단 정보줄 없이 꽉 채움, 우측 상단 `[↻]` | — |
+| `GET /cctv/bright/` | 2번 창 화면(읽기 전용, 16:9) — 가운데 영상만 크롭, `[▶ CCTV 보기]` | — |
+| `POST /api/front-viewer/watch` | `{slot:'cctv', action:'start'\|'stop'}` → 2번 창 온디맨드 송출 | `400 not_on_demand` · `400 bad_action` |
 | `GET /api/front-viewer/stream/<slot>` | MJPEG(`multipart/x-mixed-replace; boundary=stayopsframe`) | — |
 | `GET /api/front-viewer/frame/<slot>.jpg` | 마지막 프레임 JPEG | `409 no_frame` |
 | `POST /api/front-viewer/control` | `{slot, action, x, y, dy, key, text}` → 1번 창 | `403 read_only`(cctv) · `409 front_viewer_offline` · `400` |
@@ -214,7 +224,9 @@ cd stayops && TZ=Asia/Seoul npm test
 - **터널**: 가짜 프런트 PC(진짜 WebSocket 클라이언트)가 `/api/front-viewer/ws` 로 붙어 `connected` 가 되는지
 - **토큰 거부**: 틀린 토큰은 401 로 끊고, 토큰 없는 서버는 터널을 아예 열지 않는지
 - **2개 슬롯**: `smp`·`cctv` 프레임이 각각 도착하고 제목·해상도·프레임 시각이 상태에 보이는지
-- **화면**: `/front-viewer/`·`/cctv/bright/` 응답, MJPEG 경계선·JPEG, 스냅숏
+- **온디맨드**: 시청 전 `active:false` · 프레임 무시 → `[▶ CCTV 보기]` 로 `active:true` → 종료·스트림 끊김 뒤
+  유예(900ms, 테스트) 뒤 `active:false` 가 프런트 PC 로 가는지
+- **화면**: `/front-viewer/`·`/cctv/bright/` 응답, 2번 창 크롭·온디맨드 버튼, 1번 창 빈 여백 없음, MJPEG 경계선·JPEG, 스냅숏
 - **제어**: 1번 창 클릭·더블클릭·스크롤이 프런트 PC 로 전달되고, **2번 창 제어는 403 으로 막히는지**
 - **끊김**: 프런트 PC 가 끊기면 `connected:false` 가 되고 제어가 `409` 가 되는지
 
