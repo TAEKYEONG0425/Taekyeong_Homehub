@@ -25,6 +25,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -982,6 +983,26 @@ internal sealed class ViewerClient
         if (h != null) h(this, text);
     }
 
+    // 안쪽 원인(InnerException)까지 이어서 보여 준다.
+    // WebSocket 연결 실패는 겉메시지가 "예외가 발생한 대상..."처럼 뭉개지므로, 실제 원인
+    // (TLS 협상 실패·인증서·DNS·프록시 등)을 로그에서 바로 볼 수 있게 한다.
+    public static string ExceptionText(Exception ex)
+    {
+        if (ex == null) return "(알 수 없는 오류)";
+        StringBuilder sb = new StringBuilder();
+        sb.Append(ex.GetType().Name).Append(": ").Append(ex.Message);
+        Exception inner = ex.InnerException;
+        int depth = 0;
+        while (inner != null && depth < 8)
+        {
+            sb.Append(Environment.NewLine).Append("  └ 안쪽 원인: ")
+              .Append(inner.GetType().Name).Append(": ").Append(inner.Message);
+            inner = inner.InnerException;
+            depth++;
+        }
+        return sb.ToString();
+    }
+
     private void SetConnected(bool value)
     {
         if (Connected == value) return;
@@ -1011,7 +1032,7 @@ internal sealed class ViewerClient
             }
             catch (Exception ex)
             {
-                WriteLog("연결 실패: " + ex.Message);
+                WriteLog("연결 실패: " + ExceptionText(ex));
             }
             SetConnected(false);
             if (ct.IsCancellationRequested) break;
@@ -1918,6 +1939,12 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // TLS 1.2/1.1/TLS 1.0 을 함께 켠다(.NET Framework 4.x 기본값은 TLS 1.0 이라
+        // 최신 서버(Caddy·Let's Encrypt)와 핸드셰이크가 실패할 수 있다).
+        //   3072 = Tls12, 768 = Tls11, 192 = Tls, 12288 = Tls13(.NET 4.8 이상에서만 존재 — 없으면 무시)
+        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)768 | SecurityProtocolType.Tls;
+        try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)12288; } catch { }
+
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string dir = Path.GetDirectoryName(Application.ExecutablePath);
