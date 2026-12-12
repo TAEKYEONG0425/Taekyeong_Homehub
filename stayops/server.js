@@ -19,6 +19,8 @@ const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
 const calevents = require('./lib/calevents');
 const { enrichCompetitors, competitorSummary, refreshCompetitors, collectCompetitors } = require('./lib/competitors');
+// 경쟁가 매일 17:00 KST 자동 수집 스케줄(순수 계산) — lib/competitor-schedule.js
+const competitorSchedule = require('./lib/competitor-schedule');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const PUBLIC = path.join(__dirname, 'public');
@@ -1299,19 +1301,81 @@ async function runCompetitorCollection(radiusKm) {
     competitorRefreshing = false;
   }
 }
-// 시작 직후 · 3시간마다 자동 수집. 테스트(임시 STATE_FILE)에서는 돌지 않는다.
-// STAYOPS_COMPETITOR_AUTOCOLLECT=1 로 강제하거나 =0 으로 끌 수 있다.
+// 매일 17:00(KST) 정기 자동 수집 — 태경 님 요청(2026-12-12):
+// "두시간 말고 매일 오후 5시에 긁어오게 하고 수동으로 긁어올 수 있게 새로고침 넣어줘".
+//  - 피클·외부 cron 없이 Node 타이머만 쓴다. 기동할 때 다음 17:00 KST까지의 밀리초를
+//    계산해 첫 타이머를 걸고, 실행할 때마다 다음 17:00을 다시 계산해 이어 건다(24시간 간격).
+//  - 17:00에 성공하면 로그 '[competitors] 매일 17:00 정기 자동 수집 완료'와 함께
+//    competitorMeta를 갱신하고(persist) 연결된 화면에 broadcastStateChanged로 알린다.
+//  - 언제든 [지금 가격 새로고침] → POST /api/competitors/refresh 로 즉시 다시 받는다.
+//  - 테스트(임시 STATE_FILE)에서는 돌지 않는다. STAYOPS_COMPETITOR_AUTOCOLLECT=1 강제 / =0 정지.
+const DAILY_SCHEDULE_LOG = '[competitors] 매일 17:00 정기 자동 수집';
+// /api/status 로 화면·점검 스크립트가 스케줄을 확인할 수 있게 남긴다.
+let competitorDailyTimer = null;
 function startCompetitorAutoCollect() {
   const flag = process.env.STAYOPS_COMPETITOR_AUTOCOLLECT;
   const defaultFile = !process.env.STATE_FILE;
   const enabled = flag === '0' ? false : (flag === '1' ? true : defaultFile);
   if (!enabled) return;
-  const run = () => runCompetitorCollection(CONFIG.radiusKmDefault).catch(() => {});
-  const delay = competitors.length && competitorMeta ? 60 * 1000 : 3000;
-  const t = setTimeout(run, delay);
-  if (t.unref) t.unref();
-  const iv = setInterval(run, 3 * 60 * 60 * 1000);
-  if (iv.unref) iv.unref();
+
+  const plan = competitorSchedule.planDailySchedule({
+    now: new Date(),
+    lastCollectedAt: competitorMeta && competitorMeta.collectedAt,
+    hasData: competitors.length > 0,
+  });
+  competitorSchedule.info = {
+    dailyAt: '17:00', timezone: 'Asia/Seoul',
+    nextRunAt: plan.nextRunAt.toISOString(),
+    nextRunAtKst: plan.nextRunAtKst,
+    lastRunAt: null, lastRunOk: null,
+    bootstrap: plan.bootstrap, catchUp: plan.catchUp,
+  };
+
+  // 한 번 실행하고(로그·메타·알림) 다음 17:00 타이머를 다시 건다.
+  const runOnce = async (reason) => {
+    const res = await runCompetitorCollection(CONFIG.radiusKmDefault).catch((err) => ({
+      ok: false, refreshed: false, keptPrevious: true, error: String((err && err.message) || err),
+    }));
+    competitorSchedule.info.lastRunAt = new Date().toISOString();
+    competitorSchedule.info.lastRunReason = reason;
+    competitorSchedule.info.lastRunOk = !!(res && res.ok);
+    if (res && res.ok) {
+      console.log(`${DAILY_SCHEDULE_LOG} 완료 — 여기어때 ${res.count}곳 (${reason}, ${res.collectedAt})`);
+      // persist()가 이미 알리지만, 화면이 경쟁가 탭을 확실히 다시 읽게 이유를 붙여 한 번 더 알린다.
+      try { broadcastStateChanged('competitors-daily'); } catch (_) { /* 알림 실패는 무시 */ }
+    } else {
+      console.warn(`${DAILY_SCHEDULE_LOG} 실패 — 이전 수집분 유지: ${(res && res.error) || '알 수 없는 오류'}`);
+    }
+    return res;
+  };
+  const scheduleNext = () => {
+    const now = new Date();
+    const nextRunAt = competitorSchedule.nextDailyRunAt(now);
+    let delayMs = Math.max(0, nextRunAt.getTime() - now.getTime());
+    // 시험용 닻: 첫 타이머만 짧게 당겨 실제로 17:00까지 기다리지 않고 타이머 발동을 검증한다.
+    // (운영 /etc/stayops.env 에는 넣지 않는다 — test/competitor-schedule.test.js 에서만 쓴다)
+    const testMs = Number(process.env.STAYOPS_COMPETITOR_DAILY_TEST_MS);
+    const testOverride = !competitorSchedule.info.lastRunAt && Number.isFinite(testMs) && testMs > 0;
+    if (testOverride) delayMs = testMs;
+    competitorSchedule.info.nextRunAt = nextRunAt.toISOString();
+    competitorSchedule.info.nextRunAtKst = competitorSchedule.formatKst(nextRunAt);
+    if (competitorDailyTimer) clearTimeout(competitorDailyTimer);
+    competitorDailyTimer = setTimeout(async () => {
+      await runOnce('정기');
+      scheduleNext(); // 매 실행 뒤 다음 17:00으로 이어 건다
+    }, delayMs);
+    if (competitorDailyTimer.unref) competitorDailyTimer.unref();
+    console.log(`${DAILY_SCHEDULE_LOG} 예약 — 다음 실행 ${competitorSchedule.formatKst(nextRunAt)} (${testOverride ? `${delayMs}ms 뒤 · 시험 모드` : competitorSchedule.humanizeDelay(delayMs)})`);
+  };
+
+  // 다음 17:00 타이머를 먼저 건다(부트스트랩/밀린 수집이 오래 걸려도 스케줄은 그대로).
+  scheduleNext();
+  if (plan.runNow) {
+    const why = plan.bootstrap ? '저장된 경쟁가 없음 — 첫 수집' : '오늘 17:00 수집을 놓침 — 따라잡기';
+    console.log(`${DAILY_SCHEDULE_LOG} — ${why}`);
+    const t = setTimeout(() => { runOnce(plan.bootstrap ? '첫 수집' : '따라잡기'); }, 3000);
+    if (t.unref) t.unref();
+  }
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1355,7 +1419,7 @@ const server = http.createServer(async (req, res) => {
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
       // ?date= 로 받은 날짜의 일반 일정(예약이 아닌 구글 캘린더 일정 — 점검·청소·비품·메모성)도 함께 준다.
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, competitorSchedule: competitorSchedule.info, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
     }
     // ---- 일반 일정(예약이 아닌 캘린더 일정) 한 날짜치 ---------------------------
     // GET /api/calendar-events?date=YYYY-MM-DD

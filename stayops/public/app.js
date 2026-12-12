@@ -515,6 +515,7 @@ async function loadAll() {
   comps = await api('/api/competitors?radiusKm=' + radiusKm);
   // 경쟁가 통계(최저·평균·최고·추천가)·수집 시각·우리 매물 가격은 서버가 한 번에 계산해 준다.
   compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
+  compSchedule = st.competitorSchedule || compSchedule;
   await loadChannelStatus();
   await loadChannelJobs();
   await loadChannelCalendar();
@@ -2628,6 +2629,7 @@ function renderRules() {
 //  · 탭(평일/금·토 주말/당일)으로 같은 10곳을 다른 날짜 가격으로 본다.
 let compMode = 'weekday';
 let compSummaryData = null; // /api/competitors/summary (통계·수집 시각·우리 매물 가격)
+let compSchedule = null;   // /api/status competitorSchedule (매일 17:00 자동 수집 스케줄)
 // 막대·표·통계 계산은 competitors-view.js 한 곳에서만 (Node 테스트도 같은 파일을 쓴다)
 const CompView = (typeof window !== 'undefined' && window.StayOpsCompetitors) || null;
 const COMP_MODES = CompView ? CompView.MODES : ['weekday', 'weekend', 'sameDay'];
@@ -2660,9 +2662,18 @@ function fmtCollectedAt(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const p = (n) => String(n).padStart(2, '0');
-  return `${d.getMonth() + 1}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  const dayKey = (x) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  // 오늘·어제는 말로 — '오늘 17:00' (태경 님 2026-12-12: 마지막 수집 시간이 한눈에)
+  if (dayKey(d) === dayKey(new Date())) return `오늘 ${hm}`;
+  if (dayKey(d) === dayKey(new Date(Date.now() - 86400000))) return `어제 ${hm}`;
+  return `${d.getMonth() + 1}.${p(d.getDate())} ${hm}`;
 }
-function renderCompMeta() {
+// 서버가 알려 준 자동 수집 스케줄(/api/status competitorSchedule) — '오늘 17:00'처럼 짧게
+function fmtNextAutoRun(s) {
+  if (!s || !s.nextRunAt) return '';
+  return fmtCollectedAt(s.nextRunAt);
+}function renderCompMeta() {
   const el = $('#compMeta');
   if (!el) return;
   const m = compSummaryData && compSummaryData.meta;
@@ -2673,10 +2684,13 @@ function renderCompMeta() {
     return;
   }
   const parts = [
-    `여기어때 실시간 수집 · <b>${fmtCollectedAt(m.collectedAt)} 기준</b>`,
+    `여기어때 실시간 수집 · <b>마지막 수집: ${fmtCollectedAt(m.collectedAt) || '—'}</b>`,
     `평일 ${m.dates.weekday} · 금 ${m.dates.friday} · 토 ${m.dates.saturday} · 당일 ${m.dates.sameDay}`,
     `반경 ${compSummaryData.radiusKm}km 경쟁 ${compSummaryData.inRadiusCount}곳`,
   ];
+  // 매일 17:00 KST 자동 수집 — 오늘 17:00이면 군더더기 없이, 다른 날이면 '다음 …'을 붙인다.
+  const nextAuto = fmtNextAutoRun(compSchedule);
+  parts.push(nextAuto && nextAuto !== '오늘 17:00' ? `매일 17:00 자동 수집 (다음 ${nextAuto})` : '매일 17:00 자동 수집');
   const ours = compSummaryData.ourListing;
   if (ours && ours.listingName) parts.push(`우리 매물 ‘${escHtml(ours.listingName)}’ (여기어때)`);
   if (m.lastError) parts.push(`<span style="color:#c62828">마지막 새로고침 실패: ${escHtml(m.lastError)}</span>`);
