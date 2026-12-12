@@ -44,6 +44,13 @@ node server.js
 
 - 모텔 이름, 객실 수/타입, 기본가: `server.js` 상단 `CONFIG`에서 변경.
 - 가격 규칙: 화면에서 추가/토글하거나 `server.js`의 `pricingRules`에서 변경.
+  - **잔여실 기준** 규칙(옛 방식): 잔여실 임계값·기간·인상/할인 %·닫을 채널.
+  - **경쟁사 만실 인상**(`type: 'competitorSoldout'`, 2026-12-12 추가): 지정한(또는 반경 내 전체)
+    경쟁 숙소가 **만실**(당일 판매 불가 또는 남은 객실 0)이면 `raisePct`/`raiseKrw`만큼 올린다.
+    `maxRaiseKrw`(> 0)로 인상 상한을 건다. 경쟁가 스냅샷이 **6시간 이상 지났거나 없으면 인상하지 않고
+    상태 `보류`**로 두고, 계산 결과는 **`미리보기(실제 반영 대기)`**로만 보여 준다 —
+    채널 실제 가격은 이 규칙도, 시뮬레이션도 바꾸지 않는다(`dryRun: true`, `appliedToChannels: false`).
+    계산은 `lib/rules.js`, 화면 행은 `public/rules-view.js`.
 - 경쟁 숙소: 코드에 고정 스냅샷을 두지 않는다. 서버가 여기어때 공개 검색 API
   (`/api/gateway/web-product-api/places/search`)를 실제로 호출해 **오늘 당일 /
   다음 평일(월) / 다음 금요일 / 다음 토요일** 4개 날짜의 숙박 판매가와 좌표를 받아
@@ -51,8 +58,11 @@ node server.js
   - 화면의 **[지금 가격 새로고침]** = `POST /api/competitors/refresh` — 다시 수집하고
     표·차트·통계(최저·평균·최고·추천가)를 즉시 갱신한다.
   - 수집 실패(사이트 차단·네트워크) 시 **저장된 이전 수집분을 그대로 유지**하고 502와 이유를 돌려준다.
-  - 시작 직후·3시간마다 자동 수집(`data/state.json`을 쓰는 실서버에서만). 임시
-    `STATE_FILE`로 띄우는 테스트에서는 돌지 않는다 — `STAYOPS_COMPETITOR_AUTOCOLLECT=1|0`으로 강제/차단.
+  - **하루 4회 자동 수집** — 기본 `11:00 / 16:00 / 19:00 / 22:00` KST (`data/state.json`을 쓰는 실서버에서만).
+    `STAYOPS_COMPETITOR_TIMES="11:00,16:00,19:00,22:00"`로 시각을 바꾼다(형식 오류 값은 버리고 기본값).
+    임시 `STATE_FILE`로 띄우는 테스트에서는 돌지 않는다 — `STAYOPS_COMPETITOR_AUTOCOLLECT=1|0`으로 강제/차단.
+    스케줄은 `GET /api/status`(competitorSchedule)·`GET /api/competitors`(schedule·scheduleTimes·nextRunAt)·
+    `GET /api/competitors/schedule`에서 `nextRunAt`·`scheduleTimes`로 확인한다.
   - 가격을 못 받은 숙소는 후보에서 빼고, 4개 날짜 가격이 모두 있는 가장 가까운 모텔·호텔
     10곳을 쓴다(빈 칸 없음). 미확인 값은 null, 화면은 `—`.
 - 반경 기본값: `CONFIG.radiusKmDefault` (기본 3km).
@@ -637,12 +647,13 @@ node bridge/worker.js --status          # 채널 상태·대기 작업만 출력
 | 채널 닫기/열기 | `POST /api/channels/:id/open|close` dry-run (스텁) | 파트너센터 계정 + Playwright 실행기 연결 |
 | Google Calendar | 제목 파서 + 가져오기 + 호실 배정 훅, API 제목 업데이트는 스텁 | Google Calendar API OAuth + 캘린더 ID + 리프레시 토큰 |
 | 아고다 | Gmail 메일/포털 스펙 정리, 파싱 스텁 | Gmail OAuth 토큰 또는 포털 세션 쿠키 |
-| 경쟁가 | **여기어때 실시간 수집**(`lib/competitors.js`) — 경쟁 10곳 거리(m)·평일/금·토/당일 판매가, 시작·3시간마다 + [지금 가격 새로고침] | 야놀자·아고다 등 채널 추가 수집(어댑터) · 수집 주기 조정 |
+| 경쟁가 | **여기어때 실시간 수집**(`lib/competitors.js`) — 경쟁 10곳 거리(m)·평일/금·토/당일 판매가, 하루 4회(11:00·16:00·19:00·22:00 KST) + [지금 가격 새로고침] | 야놀자·아고다 등 채널 추가 수집(어댑터) · 수집 주기 조정 |
 
 ## 검증 (테스트)
 
 ```bash
-TZ=Asia/Seoul npm test   # 33개 파일 290개 테스트 — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·오버부킹·
+TZ=Asia/Seoul npm test   # 63개 파일 636개 테스트 — API·재배정·시뮬레이션·영속화·동기화 상태·캘린더 파서/가져오기/호실 배정·16실/304·504 거부·계정 마스킹·채널 개폐·호실판·타입 자동 배정·15개 차단·오버부킹·
+                          #   경쟁가 하루 4회 수집 스케줄(STAYOPS_COMPETITOR_TIMES)·경쟁사 만실 인상 규칙(6시간 신선도·상한·미리보기 전용)·
                           #   연장 노란 일정·실행취소·캘린더 인바운드·메모·일간 일정·2단 카드·현금/카드 금액·입실 취소·
                           #   즉시 캘린더 반영(instant-calendar) · 직접 채널 폐지(channel-cash-card) · 최종 색상/주간 달력 밀도(ui-final-colors)
 node --check server.js

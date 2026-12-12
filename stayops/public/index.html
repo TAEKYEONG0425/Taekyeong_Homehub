@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212v">
+<link rel="stylesheet" href="style.css?v=20261212x">
 </head>
 <body>
 <header class="app-header">
@@ -415,16 +415,24 @@
       <h3>규칙 추가</h3>
       <form id="ruleForm" class="form">
         <label>이름 <input id="rName" placeholder="예: 크리스마스 특가 +30%" required></label>
+        <label>규칙 종류 <select id="rType" title="경쟁사 만실 인상: 경쟁 숙소가 만실이면 올린다"><option value="residual">잔여실 기준</option><option value="competitorSoldout">경쟁사 만실 인상</option></select></label>
         <label>기간 시작일 <input type="date" id="rStart"></label>
         <label>기간 종료일 <input type="date" id="rEnd" title="비우면 시작일 하루만 적용"></label>
-        <label>임계값(잔여실) <input type="number" id="rThreshold" value="2"></label>
-        <label>비교 <select id="rCompare"><option value="<=">&lt;=</option><option value=">=">&gt;=</option></select></label>
-        <label>범위 <select id="rScope"><option value="type">객실 타입별</option><option value="all">전체</option></select></label>
+        <label class="r-residual">임계값(잔여실) <input type="number" id="rThreshold" value="2"></label>
+        <label class="r-residual">비교 <select id="rCompare"><option value="<=">&lt;=</option><option value=">=">&gt;=</option></select></label>
+        <label class="r-residual">범위 <select id="rScope"><option value="type">객실 타입별</option><option value="all">전체</option></select></label>
         <label>인상 % <input type="number" id="rRaise" value="15"></label>
-        <label>할인 % <input type="number" id="rLower" value="0"></label>
+        <label class="r-residual">할인 % <input type="number" id="rLower" value="0"></label>
+        <label class="r-competitor">인상액(원) <input type="number" id="rRaiseKrw" value="0" min="0" title="인상 %와 함께 쓸 수 있습니다"></label>
+        <label class="r-competitor">인상 상한(원) <input type="number" id="rMaxRaise" value="0" min="0" title="0이면 상한 없음"></label>
+        <div class="r-competitor r-comp-pick">
+          <span class="r-comp-title">경쟁 숙소 <span class="hint inline">선택 없으면 반경 내 전체</span></span>
+          <div id="rCompPick" class="r-comp-list"></div>
+        </div>
         <button type="submit">규칙 추가</button>
       </form>
-      <p class="hint">기간을 비우면 상시 규칙입니다. 날짜를 넣으면 그 날짜(기간)에만 적용되고, 기간 규칙이 일반 규칙보다 먼저 계산됩니다. 하루짜리 특정일은 시작일만 넣으세요(종료일 자동).</p>
+      <p class="hint">기간을 비우면 상시 규칙입니다. 날짜를 넣으면 그 날짜(기간)에만 적용되고, 기간 규칙이 일반 규칙보다 먼저 계산됩니다. 하루짜리 특정일은 시작일만 넣으세요(종료일 자동).<br>
+        <b>경쟁사 만실 인상</b>은 지정한(또는 반경 내 전체) 경쟁 숙소가 만실이면 올리는 규칙입니다. 경쟁가 스냅샷이 <b>6시간 이상 지났거나 없으면 올리지 않고 ‘보류’</b>로 두고, 계산 결과는 <b>‘미리보기(실제 반영 대기)’</b>로만 보여 줍니다 — 실제 채널 가격은 바뀌지 않습니다.</p>
     </section>
     <section class="card">
       <h2>시뮬레이션 <span class="sub">dry-run — 실제 가격을 바꾸지 않음</span></h2>
@@ -608,16 +616,16 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212v"></script>
-<script src="business-day.js?v=20261212v"></script>
-<script src="board-meta.js?v=20261212v"></script>
-<script src="room-card.js?v=20261212v"></script>
-<script src="daily-view.js?v=20261212v"></script>
-<script src="rules-view.js?v=20261212v"></script>
-<script src="competitors-view.js?v=20261212v"></script>
-<script src="calendar-events-view.js?v=20261212v"></script>
-<script src="memo-view.js?v=20261212v"></script>
-<script src="touch-dnd.js?v=20261212v"></script>
-<script src="app.js?v=20261212v"></script>
+<script src="unassigned-filter.js?v=20261212x"></script>
+<script src="business-day.js?v=20261212x"></script>
+<script src="board-meta.js?v=20261212x"></script>
+<script src="room-card.js?v=20261212x"></script>
+<script src="daily-view.js?v=20261212x"></script>
+<script src="rules-view.js?v=20261212x"></script>
+<script src="competitors-view.js?v=20261212x"></script>
+<script src="calendar-events-view.js?v=20261212x"></script>
+<script src="memo-view.js?v=20261212x"></script>
+<script src="touch-dnd.js?v=20261212x"></script>
+<script src="app.js?v=20261212x"></script>
 </body>
 </html>

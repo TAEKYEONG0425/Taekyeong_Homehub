@@ -21,8 +21,10 @@ const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
 const calevents = require('./lib/calevents');
 const { enrichCompetitors, competitorSummary, refreshCompetitors, collectCompetitors } = require('./lib/competitors');
-// 경쟁가 매일 17:00 KST 자동 수집 스케줄(순수 계산) — lib/competitor-schedule.js
+// 경쟁가 하루 4회(11:00·16:00·19:00·22:00 KST) 자동 수집 스케줄(순수 계산) — lib/competitor-schedule.js
 const competitorSchedule = require('./lib/competitor-schedule');
+// 가격 규칙 엔진 — '경쟁사 만실 인상'(competitorSoldout) 계산·검증 — lib/rules.js
+const ruleEngine = require('./lib/rules');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const PUBLIC = path.join(__dirname, 'public');
@@ -1432,17 +1434,42 @@ function simulate(dateStr, typeId) {
   let closed = new Set();
   const log = [];
   const appliedRules = [];
+  // 경쟁사 만실 규칙의 판정 결과(보류 포함) — 화면이 상태 칩으로 보여 준다.
+  const ruleStatuses = [];
+  const competitorRules = [];
   log.push(`[${dateStr}] ${type.name} 기본가 ${price.toLocaleString()}원, 잔여 ${rem}/${total}실 (전체 잔여 ${remAll}실)`);
   for (const rule of orderedPricingRules()) {
     if (rule.autoBlock) continue; // 자동 차단(rule-5)은 예약 건수 기준으로 아래에서 따로 판정
+    // 경쟁사 만실 규칙은 잔여실 임계값이 아니라 경쟁가 스냅샷으로 판정한다.
+    const competitorRule = ruleEngine.isCompetitorRule(rule);
     const scopeRem = rule.scope === 'all' ? remAll : rem;
-    const cond = rule.compare === '<=' ? scopeRem <= rule.threshold : scopeRem >= rule.threshold;
+    const cond = competitorRule ? true : (rule.compare === '<=' ? scopeRem <= rule.threshold : scopeRem >= rule.threshold);
     let dayOk = true;
     if (rule.weekendOnly && !isWeekend(dateStr)) dayOk = false;
     if (rule.weekdayOnly && !isWeekday(dateStr)) dayOk = false;
     if (rule.sameDayOnly && dateStr !== businessToday()) dayOk = false;
     if (!ruleDateOk(rule, dateStr)) { log.push(`- 규칙 "${rule.name}" 미적용 (기간 ${rulePeriodLabel(rule)} 밖)`); continue; }
     if (!cond || !dayOk) { log.push(`- 규칙 "${rule.name}" 미적용 (조건 불일치)`); continue; }
+    if (competitorRule) {
+      // 경쟁사 만실 인상 — 스냅샷 6시간 신선도 + 만실 여부 + 인상 상한.
+      // 계산만 한다: 채널 실제 가격을 바꾸는 코드는 여기에도, 어디에도 없다.
+      const ev = ruleEngine.evaluate(rule, { competitors, competitorMeta, price, now: new Date() });
+      competitorRules.push(ev);
+      ruleStatuses.push({
+        id: rule.id, name: rule.name, type: 'competitorSoldout', status: ev.status,
+        statusReason: ev.statusReason, raiseKrw: ev.raiseKrwApplied, priceBefore: ev.priceBefore,
+        priceAfter: ev.priceAfter, capped: ev.capped, snapshotAt: ev.snapshotAt, ageHours: ev.ageHours,
+        dryRun: true, appliedToChannels: false,
+      });
+      if (ev.status === ruleEngine.STATUS.PREVIEW && typeof ev.priceAfter === 'number') {
+        price = ev.priceAfter;
+        appliedRules.push({ id: rule.id, name: rule.name, period: rulePeriodLabel(rule), type: 'competitorSoldout', status: ev.status, raiseKrw: ev.raiseKrwApplied, capped: ev.capped });
+        log.push(`- 규칙 "${rule.name}" ${ev.status}: ${ev.statusReason}`);
+      } else {
+        log.push(`- 규칙 "${rule.name}" ${ev.status} — ${ev.statusReason}`);
+      }
+      continue;
+    }
     appliedRules.push({ id: rule.id, name: rule.name, period: rulePeriodLabel(rule) });
     if (rule.raisePct) { price = Math.round(price * (1 + rule.raisePct / 100)); log.push(`- 규칙 "${rule.name}" 적용: +${rule.raisePct}% → ${price.toLocaleString()}원`); }
     if (rule.raiseKrw) { price += rule.raiseKrw; log.push(`- 규칙 "${rule.name}" 적용: +${rule.raiseKrw.toLocaleString()}원 → ${price.toLocaleString()}원`); }
@@ -1463,12 +1490,17 @@ function simulate(dateStr, typeId) {
   }
   // 파트너 채널(마감·열기 대상)만 — 현금·카드·직접은 외부 채널이 아니므로 뺐다.
   const channels = CONFIG.channels.filter(c => !c.offline).map(c => ({ ...c, open: !closed.has(c.id) }));
-  return { date: dateStr, typeId: type.id, typeName: type.name, basePrice: type.basePrice, price, remaining: rem, total, remainingAll: remAll, bookingsCount, autoBlock: { active: autoBlocked, bookingsCount, blockedChannels: autoBlocked ? [...PARTNER_CHANNELS] : [] }, channels, appliedRules, log, dryRun: true };
+  return { date: dateStr, typeId: type.id, typeName: type.name, basePrice: type.basePrice, price, remaining: rem, total, remainingAll: remAll, bookingsCount, autoBlock: { active: autoBlocked, bookingsCount, blockedChannels: autoBlocked ? [...PARTNER_CHANNELS] : [] }, channels, appliedRules, ruleStatuses, competitorRules, log, dryRun: true,
+    // 미리보기 전용 — 이 서버에는 실제 채널 가격을 바꾸는 경로가 없다.
+    previewOnly: true, appliedToChannels: false };
 }
 
 // 규칙 입력 정리: 기간 날짜는 YYYY-MM-DD만 받고, 빈 값은 상시(조건 없음)로 본다.
+// 경쟁사 만실 규칙(competitorSoldout)의 필드도 여기서 검증한다(lib/rules.js).
 function normalizeRuleInput(input) {
-  const body = { ...(input || {}) };
+  const cleaned = ruleEngine.normalize(input);
+  if (cleaned.error) return { error: cleaned.error };
+  const body = { ...cleaned.body };
   for (const k of ['startDate', 'endDate']) {
     if (!(k in body)) continue;
     const s = String(body[k] == null ? '' : body[k]).slice(0, 10);
@@ -1479,6 +1511,13 @@ function normalizeRuleInput(input) {
     return { error: `기간 종료일(${body.endDate})이 시작일(${body.startDate})보다 빠릅니다.` };
   }
   return { body };
+}
+
+// 규칙 목록에 보여 줄 경쟁사 만실 규칙의 상태(보류 / 미리보기(실제 반영 대기) / 조건 미충족).
+// 목록(GET)은 가격 없이 상태만 붙인다 — 금액은 시뮬레이션에서 계산한다.
+function describeRule(rule) {
+  const d = ruleEngine.describe(rule, { competitors, competitorMeta, now: new Date() });
+  return d ? { ...rule, ...d } : rule;
 }
 
 // ---- HTTP ------------------------------------------------------------------
@@ -1528,35 +1567,85 @@ async function runCompetitorCollection(radiusKm) {
     competitorRefreshing = false;
   }
 }
-// 매일 17:00(KST) 정기 자동 수집 — 태경 님 요청(2026-12-12):
-// "두시간 말고 매일 오후 5시에 긁어오게 하고 수동으로 긁어올 수 있게 새로고침 넣어줘".
-//  - 피클·외부 cron 없이 Node 타이머만 쓴다. 기동할 때 다음 17:00 KST까지의 밀리초를
-//    계산해 첫 타이머를 걸고, 실행할 때마다 다음 17:00을 다시 계산해 이어 건다(24시간 간격).
-//  - 17:00에 성공하면 로그 '[competitors] 매일 17:00 정기 자동 수집 완료'와 함께
-//    competitorMeta를 갱신하고(persist) 연결된 화면에 broadcastStateChanged로 알린다.
+// 하루 4회(KST) 정기 자동 수집 — 태경 님 요청(2026-12-12):
+// "경쟁사 가격을 하루 4번(11시·16시·19시·22시) 긁어오게 해줘".
+//  - 피클·외부 cron 없이 Node 타이머만 쓴다. 기동할 때 다음 수집 시각(하루 4회 중 하나)까지의
+//    밀리초를 계산해 첫 타이머를 걸고, 실행할 때마다 다음 시각을 다시 계산해 이어 건다.
+//  - 시각은 `STAYOPS_COMPETITOR_TIMES`(기본 "11:00,16:00,19:00,22:00")로 바꾼다 —
+//    형식이 틀린 값은 버리고 기본값으로 돌아간다(수집이 멈추지 않게, +기동 로그에 남긴다).
+//  - 성공할 때마다 로그 '[competitors] 정기 자동 수집 완료'와 함께 competitorMeta를
+//    갱신하고(persist) 연결된 화면에 broadcastStateChanged로 알린다.
 //  - 언제든 [지금 가격 새로고침] → POST /api/competitors/refresh 로 즉시 다시 받는다.
 //  - 테스트(임시 STATE_FILE)에서는 돌지 않는다. STAYOPS_COMPETITOR_AUTOCOLLECT=1 강제 / =0 정지.
 //    (판정은 lib/competitor-schedule.js autoCollectEnabled — 운영 STATE_FILE 은 켜짐이다.)
-const DAILY_SCHEDULE_LOG = '[competitors] 매일 17:00 정기 자동 수집';
-// /api/status 로 화면·점검 스크립트가 스케줄을 확인할 수 있게 남긴다.
+const DAILY_SCHEDULE_LOG = '[competitors] 정기 자동 수집';
+// /api/status·/api/competitors 로 화면·점검 스크립트가 스케줄을 확인할 수 있게 남긴다.
 let competitorDailyTimer = null;
+
+// 화면·API에 보여 줄 스케줄 — 하루 4회(기본 11:00·16:00·19:00·22:00 KST),
+// `STAYOPS_COMPETITOR_TIMES`로 바꾼 시각이 그대로 반영된다.
+function competitorScheduleView(now = new Date()) {
+  const parsed = competitorTimesState();
+  const times = parsed.times;
+  const info = competitorSchedule.info || {};
+  let next = info.nextRunAt ? new Date(info.nextRunAt) : null;
+  if (!next || !Number.isFinite(next.getTime()) || next.getTime() <= now.getTime()) {
+    next = competitorSchedule.nextRunAt(now, times);
+  }
+  return {
+    timezone: 'Asia/Seoul',
+    times: [...times],
+    scheduleTimes: [...times],
+    timesText: competitorSchedule.formatTimes(times),
+    dailyAt: times.join(', '),
+    runsPerDay: times.length,
+    nextRunAt: next.toISOString(),
+    nextRunAtKst: competitorSchedule.formatKst(next),
+    lastRunAt: info.lastRunAt || null,
+    lastRunReason: info.lastRunReason || null,
+    lastRunOk: info.lastRunOk == null ? null : info.lastRunOk,
+    autoCollect: competitorSchedule.autoCollectEnabled(process.env),
+    source: parsed.source,
+    envName: competitorSchedule.DEFAULT_TIMES_ENV,
+    invalidTimes: parsed.invalid,
+  };
+}
+function competitorTimesState() {
+  const info = competitorSchedule.info;
+  if (info && Array.isArray(info.times) && info.times.length) {
+    return { times: info.times, source: info.timesSource || 'default', invalid: info.invalidTimes || [] };
+  }
+  return competitorSchedule.scheduleTimesFromEnv(process.env);
+}
+
 function startCompetitorAutoCollect() {
   if (!competitorSchedule.autoCollectEnabled(process.env)) return;
 
-  const plan = competitorSchedule.planDailySchedule({
+  const parsed = competitorSchedule.scheduleTimesFromEnv(process.env);
+  const times = parsed.times;
+  if (parsed.invalid.length) {
+    console.warn(`${DAILY_SCHEDULE_LOG} — ${competitorSchedule.DEFAULT_TIMES_ENV}에서 읽지 못한 시각: ${parsed.invalid.join(', ')}` +
+      ` (기본 ${competitorSchedule.formatTimes(competitorSchedule.DEFAULT_TIMES)} 사용)`);
+  }
+
+  const plan = competitorSchedule.planSchedule({
     now: new Date(),
     lastCollectedAt: competitorMeta && competitorMeta.collectedAt,
     hasData: competitors.length > 0,
+    times,
   });
   competitorSchedule.info = {
-    dailyAt: '17:00', timezone: 'Asia/Seoul',
+    timezone: 'Asia/Seoul',
+    times: [...times], timesSource: parsed.source, invalidTimes: parsed.invalid,
+    timesText: competitorSchedule.formatTimes(times),
+    dailyAt: times.join(', '), runsPerDay: times.length,
     nextRunAt: plan.nextRunAt.toISOString(),
     nextRunAtKst: plan.nextRunAtKst,
-    lastRunAt: null, lastRunOk: null,
+    lastRunAt: null, lastRunOk: null, lastRunReason: null,
     bootstrap: plan.bootstrap, catchUp: plan.catchUp,
   };
 
-  // 한 번 실행하고(로그·메타·알림) 다음 17:00 타이머를 다시 건다.
+  // 한 번 실행하고(로그·메타·알림) 다음 수집 시각 타이머를 다시 건다.
   const runOnce = async (reason) => {
     const res = await runCompetitorCollection(defaultRadiusKm()).catch((err) => ({
       ok: false, refreshed: false, keptPrevious: true, error: String((err && err.message) || err),
@@ -1575,28 +1664,30 @@ function startCompetitorAutoCollect() {
   };
   const scheduleNext = () => {
     const now = new Date();
-    const nextRunAt = competitorSchedule.nextDailyRunAt(now);
+    const nextRunAt = competitorSchedule.nextRunAt(now, times);
     let delayMs = Math.max(0, nextRunAt.getTime() - now.getTime());
-    // 시험용 닻: 첫 타이머만 짧게 당겨 실제로 17:00까지 기다리지 않고 타이머 발동을 검증한다.
+    // 시험용 닻: 첫 타이머만 짧게 당겨 실제 시각까지 기다리지 않고 타이머 발동을 검증한다.
     // (운영 /etc/stayops.env 에는 넣지 않는다 — test/competitor-schedule.test.js 에서만 쓴다)
-    const testMs = Number(process.env.STAYOPS_COMPETITOR_DAILY_TEST_MS);
+    const testMs = Number(process.env.STAYOPS_COMPETITOR_DAILY_TEST_MS || process.env.STAYOPS_COMPETITOR_TEST_MS);
     const testOverride = !competitorSchedule.info.lastRunAt && Number.isFinite(testMs) && testMs > 0;
     if (testOverride) delayMs = testMs;
     competitorSchedule.info.nextRunAt = nextRunAt.toISOString();
     competitorSchedule.info.nextRunAtKst = competitorSchedule.formatKst(nextRunAt);
     if (competitorDailyTimer) clearTimeout(competitorDailyTimer);
     competitorDailyTimer = setTimeout(async () => {
-      await runOnce('정기');
-      scheduleNext(); // 매 실행 뒤 다음 17:00으로 이어 건다
+      const kstLabel = competitorSchedule.formatKst(new Date()).slice(11);
+      await runOnce(`정기 ${kstLabel}`);
+      scheduleNext(); // 매 실행 뒤 다음 수집 시각으로 이어 건다
     }, delayMs);
     if (competitorDailyTimer.unref) competitorDailyTimer.unref();
-    console.log(`${DAILY_SCHEDULE_LOG} 예약 — 다음 실행 ${competitorSchedule.formatKst(nextRunAt)} (${testOverride ? `${delayMs}ms 뒤 · 시험 모드` : competitorSchedule.humanizeDelay(delayMs)})`);
+    console.log(`${DAILY_SCHEDULE_LOG} 예약 — 다음 실행 ${competitorSchedule.formatKst(nextRunAt)}` +
+      ` (하루 ${times.length}회 ${competitorSchedule.formatTimes(times)} KST, ${testOverride ? `${delayMs}ms 뒤 · 시험 모드` : competitorSchedule.humanizeDelay(delayMs)})`);
   };
 
-  // 다음 17:00 타이머를 먼저 건다(부트스트랩/밀린 수집이 오래 걸려도 스케줄은 그대로).
+  // 다음 수집 시각 타이머를 먼저 건다(부트스트랩/밀린 수집이 오래 걸려도 스케줄은 그대로).
   scheduleNext();
   if (plan.runNow) {
-    const why = plan.bootstrap ? '저장된 경쟁가 없음 — 첫 수집' : '오늘 17:00 수집을 놓침 — 따라잡기';
+    const why = plan.bootstrap ? '저장된 경쟁가 없음 — 첫 수집' : `가장 최근 수집 시각(${competitorSchedule.formatKst(competitorSchedule.lastRunAt(new Date(), times)).slice(11)})을 놓침 — 따라잡기`;
     console.log(`${DAILY_SCHEDULE_LOG} — ${why}`);
     const t = setTimeout(() => { runOnce(plan.bootstrap ? '첫 수집' : '따라잡기'); }, 3000);
     if (t.unref) t.unref();
@@ -1644,7 +1735,7 @@ const server = http.createServer(async (req, res) => {
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
       // ?date= 로 받은 날짜의 일반 일정(예약이 아닌 구글 캘린더 일정 — 점검·청소·비품·메모성)도 함께 준다.
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorSchedule.info, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorScheduleView(), overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
     }
     // ---- 일반 일정(예약이 아닌 캘린더 일정) 한 날짜치 ---------------------------
     // GET /api/calendar-events?date=YYYY-MM-DD
@@ -3009,7 +3100,8 @@ const server = http.createServer(async (req, res) => {
       persist();
       return send(res, 200, { ...b, overbooked: overbookedIds().has(b.id), autoBlockChanges: blockChanges });
     }
-    if (p === '/api/pricing/rules' && req.method === 'GET') return send(res, 200, pricingRules);
+    // 규칙 목록 — 경쟁사 만실 규칙은 지금 스냅샷 기준 상태(보류/미리보기(실제 반영 대기))를 함께 준다.
+    if (p === '/api/pricing/rules' && req.method === 'GET') return send(res, 200, pricingRules.map(describeRule));
     if (p === '/api/pricing/rules' && req.method === 'POST') {
       const raw = await readJson(req);
       const { body, error } = normalizeRuleInput(raw);
@@ -3023,7 +3115,8 @@ const server = http.createServer(async (req, res) => {
         persist();
         return send(res, 200, r);
       }
-      const nr = { id: 'rule-' + Date.now(), enabled: true, threshold: 2, compare: '<=', scope: 'type', closeChannels: [], raisePct: 0, raiseKrw: 0, lowerPct: 0, ...body };
+      // 새 규칙 — type이 없으면 예전처럼 잔여실 기준(residual)이다.
+      const nr = { id: 'rule-' + Date.now(), enabled: true, type: 'residual', threshold: 2, compare: '<=', scope: 'type', closeChannels: [], raisePct: 0, raiseKrw: 0, lowerPct: 0, ...body };
       pricingRules.push(nr);
       persist();
       return send(res, 201, nr);
@@ -3039,19 +3132,37 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/pricing/simulate' && req.method === 'POST') {
       const body = await readJson(req);
-      return send(res, 200, simulate(body.date || businessToday(), body.typeId || 'DLX'));
+      const out = simulate(body.date || businessToday(), body.typeId || 'DLX');
+      // 실제 반영(dryRun: false) 요청도 막는다 — 채널 가격은 사람이 채널 화면에서만 바꾼다.
+      if (body.dryRun === false) out.liveApplyBlocked = true;
+      return send(res, 200, out);
+    }
+    // 경쟁가 자동 수집 스케줄 — 하루 4회(기본 11:00·16:00·19:00·22:00 KST).
+    if (p === '/api/competitors/schedule' && req.method === 'GET') {
+      return send(res, 200, competitorScheduleView());
     }
     // 경쟁 숙소 목록: 저장된 최신 실데이터(여기어때 수집분)를 반환한다.
-    // 반경 안/밖과 우리 가격 대비 차액을 붙인다. 배열 형태 유지(프론트가 배열로 받는다).
+    // 반경 안/밖과 우리 가격 대비 차액을 붙인다.
+    //  · 기본 응답 = { ok, competitors: [...], schedule } — 스케줄(nextRunAt·scheduleTimes)을 함께 준다.
+    //  · ?format=array 는 예전처럼 배열만 돌려 준다(옛 화면·점검 스크립트 호환).
     if (p === '/api/competitors' && req.method === 'GET') {
       const r = Number(url.searchParams.get('radiusKm') || defaultRadiusKm());
-      return send(res, 200, enrichCompetitors(competitors, r, competitorMeta && competitorMeta.ours));
+      const list = enrichCompetitors(competitors, r, competitorMeta && competitorMeta.ours);
+      if (url.searchParams.get('format') === 'array') return send(res, 200, list);
+      const schedule = competitorScheduleView();
+      return send(res, 200, {
+        ok: true, competitors: list, count: list.length, radiusKm: r,
+        schedule, scheduleTimes: schedule.times, nextRunAt: schedule.nextRunAt, nextRunAtKst: schedule.nextRunAtKst,
+      });
     }
     if (p === '/api/competitors/summary' && req.method === 'GET') {
       const r = Number(url.searchParams.get('radiusKm') || defaultRadiusKm());
-      return send(res, 200, competitorSummary(competitors, r, {
-        ours: competitorMeta && competitorMeta.ours, meta: competitorMeta,
-      }));
+      return send(res, 200, {
+        ...competitorSummary(competitors, r, {
+          ours: competitorMeta && competitorMeta.ours, meta: competitorMeta,
+        }),
+        schedule: competitorScheduleView(),
+      });
     }
     // [지금 가격 새로고침] — 여기어때에서 실제로 다시 받아 온다(수집 10초 안팎).
     // 실패하면 저장된 이전 수집분을 그대로 두고 502와 이유를 돌려준다.

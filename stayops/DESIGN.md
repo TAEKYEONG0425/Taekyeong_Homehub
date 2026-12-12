@@ -124,6 +124,11 @@ stayops/
 - 규칙은 `GET /api/pricing/rules`로 조회, 화면에서 토글/수정 가능(프로토타입은 메모리 저장).
 - **시뮬레이션(dry-run)**: `POST /api/pricing/simulate` — 실제 가격/채널을 바꾸지 않고,
   주어진 날짜·규칙으로 “어떤 채널이 닫히고, 가격이 얼마가 되는지”만 계산해서 로그와 함께 반환한다.
+- **경쟁사 만실 인상**(`type: 'competitorSoldout'`, 2026-12-12): `competitorIds[]`(비우면 반경 내 전체)·
+  `competitorSource: 'yeogi'`·`raisePct`/`raiseKrw`·`maxRaiseKrw`(상한). 판정은 `lib/rules.js`.
+  - 스냅샷(`competitorMeta.collectedAt`)이 **6시간 이상 지났거나 없으면** 인상하지 않고 `보류`.
+  - 스냅샷이 신선하고 지정 경쟁 숙소가 **만실**(`todaySoldOut` 또는 `todayRemainCount === 0`)이면 인상액 계산(상한 적용).
+  - 결과는 언제나 **`미리보기(실제 반영 대기)`** — `dryRun: true`, `appliedToChannels: false`. 채널 실제 가격을 바꾸는 경로는 없다.
 
 ### 3.5 competitors (경쟁 모텔) — 2026-12-11 실제 수집 10곳
 
@@ -223,10 +228,11 @@ stayops/
 | GET | /api/channels/blocks | 날짜별 자동 차단 기록 (`?date=` 필터, 활성 목록 포함) |
 | POST | /api/bookings/:id/assign-room | 미배정 예약에 호실 지정 + 캘린더 제목 업데이트 훅 |
 | GET | /api/channels | 채널 목록 + 색상 |
-| GET | /api/pricing/rules | 가격 규칙 목록 |
-| POST | /api/pricing/rules | 규칙 추가/수정 |
-| POST | /api/pricing/simulate | 가격 시뮬레이션 (dry-run) |
-| GET | /api/competitors?radiusKm= | 경쟁 모텔 목록 (10곳, 반경·차액 보강) |
+| GET | /api/pricing/rules | 가격 규칙 목록 (경쟁사 만실 규칙은 `status`·`statusReason` 동봉) |
+| POST | /api/pricing/rules | 규칙 추가/수정 (잔여실 기준 / `competitorSoldout` 경쟁사 만실 인상) |
+| POST | /api/pricing/simulate | 가격 시뮬레이션 (dry-run 전용 — `ruleStatuses`·`competitorRules`·`previewOnly: true`) |
+| GET | /api/competitors?radiusKm= | 경쟁 모텔 목록 — `{ ok, competitors, schedule, scheduleTimes, nextRunAt }` (`?format=array`는 옛 배열 응답) |
+| GET | /api/competitors/schedule | 경쟁가 자동 수집 스케줄 (하루 4회 `times`·`nextRunAtKst`) |
 | GET | /api/competitors/summary | 경쟁가 요약 (추천가 = 반경 안 평일가 평균, 미확인 시 null) |
 | POST | /api/competitors | 경쟁 모텔 추가/수정 (가격 모르면 null) |
 | POST | /api/competitors/refresh | 최신 수집 결과(10곳)로 교체 |

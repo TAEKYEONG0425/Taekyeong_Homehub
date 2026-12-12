@@ -616,8 +616,8 @@ test('화면: noVNC 를 iframe 모달로 띄우고 새 창 링크를 함께 둔�
   assert.match(css, /\.manual-login-box/);
   assert.match(css, /#manualLoginFrame\{[^}]*width:100%/);
   // 캐시 버스트 — 예전 index.html 이 iframe 없는 화면을 계속 보여 주지 않게.
-  assert.match(html, /app\.js\?v=20261212v/);
-  assert.match(html, /style\.css\?v=20261212v/);
+  assert.match(html, /app\.js\?v=20261212x/);
+  assert.match(html, /style\.css\?v=20261212x/);
   assert.ok(!/\?v=20261212u/.test(html), '예전 캐시 버전이 남아 있으면 안 된다');
 });
 
