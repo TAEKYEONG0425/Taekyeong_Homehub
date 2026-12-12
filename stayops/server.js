@@ -220,6 +220,30 @@ function nonSecretChannelIdentifier(channelId) {
   }
   return null;
 }
+// 채널 로그인 세션의 '지금' 상태 — 오래된 브리지 보고를 사실처럼 쓰지 않는다.
+//  ① 실행기가 마지막 sync 에서 확인한 값(live.session, 12시간 이내)을 먼저 본다.
+//  ② 그다음 30분 이내 브리지 생존 보고.
+//  ③ 둘 다 없으면 null(모름) — 화면은 '확인 필요'로 보여 준다.
+const SESSION_FRESH_MS = 30 * 60 * 1000;
+const SESSION_TRUST_MS = 12 * 60 * 60 * 1000;
+function liveSession(state, channelId, now = Date.now()) {
+  const live = (state.channelLive || {})[channelId] || null;
+  if (live && live.session && live.session.at) {
+    const at = Date.parse(live.session.at);
+    if (Number.isFinite(at) && now - at < SESSION_TRUST_MS) {
+      return { hasSession: live.session.ok === true, at: live.session.at, source: 'executor' };
+    }
+  }
+  const b = (state.bridge && state.bridge.channels && state.bridge.channels[channelId]) || null;
+  if (b && b.seenAt) {
+    const at = Date.parse(b.seenAt);
+    if (Number.isFinite(at) && now - at < SESSION_FRESH_MS) {
+      return { hasSession: b.hasSession === true, at: b.seenAt, source: 'bridge' };
+    }
+  }
+  return { hasSession: null, at: null, source: null };
+}
+
 function channelReadiness(channelId) {
   const acct = (settings.partnerAccounts || {})[channelId] || null;
   const bridgeChannel = (state.bridge && state.bridge.channels && state.bridge.channels[channelId]) || null;
@@ -1292,10 +1316,13 @@ const server = http.createServer(async (req, res) => {
         const view = channelLive.channelView(state, c.id, { date, now });
         const site = channelSites.byId(c.id);
         const st = queue.channelStatus(state, c.id, { today: date });
+        const sess = liveSession(state, c.id, now);
         return {
           id: c.id, name: c.name, kind: c.kind, partnerUrl: c.partnerUrl,
           capabilities: site ? site.capabilities : null,
-          hasSession: Boolean(st.hasSession),
+          hasSession: sess.hasSession,
+          sessionAt: sess.at,
+          sessionSource: sess.source,
           lastSyncAt: st.lastSyncAt,
           pendingJobs: st.pendingJobs,
           ...view,
@@ -1361,9 +1388,12 @@ const server = http.createServer(async (req, res) => {
           const b = (state.bridge.channels || {})[c.id] || {};
           const live = (state.channelLive || {})[c.id] || {};
           const readiness = channelReadiness(c.id);
+          const sess = liveSession(state, c.id, Date.now());
           return {
             id: c.id, name: c.name,
-            hasSession: Boolean(b.hasSession),
+            hasSession: sess.hasSession,
+            sessionAt: sess.at,
+            sessionSource: sess.source,
             seenAt: b.seenAt || null,
             lastSyncAt: b.lastSyncAt || null,
             lastError: b.lastError || live.error || null,

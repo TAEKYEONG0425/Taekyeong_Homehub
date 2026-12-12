@@ -1,0 +1,31 @@
+[Unit]
+# StayOps — 채널 실행기(브리지) 상시 가동.
+#   큐의 작업(마감/열기·금액·객실 수·현황 조회)을 가져와 haemil 서버의 headless Chrome 으로
+#   실제 파트너센터를 다루고 결과를 서버에 기록한다.
+# 설치:
+#   sudo cp deploy/stayops-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now stayops-bridge
+# 토큰: /etc/stayops-bridge.env (STAYOPS_BRIDGE_TOKEN=...) — stayops.service 와 같은 값.
+Description=StayOps channel executor (headless Chrome bridge)
+After=network-online.target stayops.service
+Wants=network-online.target stayops.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/stayops
+EnvironmentFile=-/etc/stayops-bridge.env
+Environment=STAYOPS_URL=http://127.0.0.1:3000
+Environment=STAYOPS_BRIDGE_ALLOW_LIVE=1
+Environment=STAYOPS_DATA_DIR=/home/ubuntu/stayops/data
+# 1GB VM 보호 — 브라우저가 폭주해도 서버 전체가 죽지 않게 상한을 둔다.
+MemoryMax=700M
+ExecStart=/usr/bin/node /home/ubuntu/stayops/bridge/worker.js --allow-live --driver bridge/driver-local.js --interval 20 --bridge-id haemil-executor --limit 2
+Restart=always
+RestartSec=15
+StandardOutput=append:/home/ubuntu/stayops/bridge.log
+StandardError=append:/home/ubuntu/stayops/bridge.log
+
+[Install]
+WantedBy=multi-user.target
