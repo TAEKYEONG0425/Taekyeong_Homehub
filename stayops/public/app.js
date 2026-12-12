@@ -509,6 +509,8 @@ async function loadAll() {
   await loadChannelStatus();
   await loadChannelJobs();
   await loadChannelCalendar();
+  await loadChannelBlocks();   // 채널 관리 7일 스트립의 '마감' 배지(15실 자동 마감 기록)
+  await loadChannelLive();     // 채널 관리 카드(예약처 실시간 현황 + 저장 계획)
   try { memos = ((await api('/api/memos')).memos) || []; } catch (_) { memos = []; }
   renderMemos();
   // 채널 목록: '직접/전화'(manual)는 폐지 — 현장 결제는 현금·카드 둘로 나뉜다(태경님 2026-12-12).
@@ -1230,8 +1232,8 @@ function channelActionMsg(text, isErr) {
 }
 // 실제 마감: 확인 다이얼로그를 한 번 더 띄우고 confirm:true로 보낸다.
 $('#closeTodayBtn').onclick = () => {
-  const d = baseDate || todayStr;
-  $('#closeConfirmText').textContent = `${d} 5개 채널(아고다·여기어때·놀·꿀스테이·네이버)을 모두 만실 마감할까요? 실제 외부 사이트에 반영됩니다.`;
+  const d = chvDate || baseDate || todayStr;
+  $('#closeConfirmText').textContent = `${d} 5개 예약처(여기어때·야놀자·아고다·네이버·꿀스테이)를 모두 만실 마감할까요? 실제 외부 사이트에 반영됩니다.`;
   $('#closeConfirmMsg').textContent = '';
   $('#closeConfirmModal').style.display = 'flex';
 };
@@ -1239,13 +1241,13 @@ $('#closeCancelBtn').onclick = () => { $('#closeConfirmModal').style.display = '
 $('#closeConfirmModal').onclick = (e) => { if (e.target.id === 'closeConfirmModal') $('#closeConfirmModal').style.display = 'none'; };
 $('#closeDryRunBtn').onclick = async () => {
   try {
-    const r = await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, dryRun: true }) });
+    const r = await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: chvDate || baseDate || todayStr, dryRun: true }) });
     $('#closeConfirmMsg').textContent = '모의 실행 결과: ' + describeChannelResult(r);
   } catch (err) { $('#closeConfirmMsg').textContent = '모의 실행 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)'; }
 };
 $('#closeConfirmBtn').onclick = async () => {
   try {
-    const r = await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, confirm: true }) });
+    const r = await api('/api/channels/close-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: chvDate || baseDate || todayStr, confirm: true }) });
     $('#closeConfirmModal').style.display = 'none';
     channelActionMsg('마감 요청됨: ' + describeChannelResult(r));
     await loadChannelStatus(); await loadChannelJobs();
@@ -1253,14 +1255,14 @@ $('#closeConfirmBtn').onclick = async () => {
 };
 $('#openOneBtn').onclick = async () => {
   try {
-    const r = await api('/api/channels/open-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: baseDate || todayStr, confirm: true }) });
+    const r = await api('/api/channels/open-today', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: chvDate || baseDate || todayStr, confirm: true }) });
     channelActionMsg('1실 열기 요청됨: ' + describeChannelResult(r));
     await loadChannelStatus(); await loadChannelJobs();
   } catch (err) { channelActionMsg('1실 열기 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
 };
 $('#syncBtn').onclick = async () => {
   try {
-    const r = await api('/api/channels/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channels: CHANNEL_ORDER, dateFrom: baseDate || todayStr, dateTo: addDays(baseDate || todayStr, 6) }) });
+    const r = await api('/api/channels/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channels: CHANNEL_ORDER, dateFrom: chvDate || baseDate || todayStr, dateTo: addDays(chvDate || baseDate || todayStr, 6) }) });
     channelActionMsg('동기화 요청됨: ' + describeChannelResult(r));
     await loadChannelStatus(); await loadChannelJobs();
   } catch (err) { channelActionMsg('동기화 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
@@ -1370,7 +1372,11 @@ function chcalToggleDate(date) {
 
 // 빠른 선택: 그 달의 평일(일~목) / 금 / 토 / 전체 날짜를 한 번에 선택·해제(토글).
 function chcalGroupDates(kind) {
-  const all = chcalMonthDates(chcalMonth || chcalMonthOf(todayStr || todayLocal()));
+  // 기간(시작일~종료일)을 정해 두었으면 그 안에서만 고른다 — 비어 있으면 그 달 전체.
+  const from = $('#chcalFrom') ? $('#chcalFrom').value : '';
+  const to = $('#chcalTo') ? $('#chcalTo').value : '';
+  const all = chcalMonthDates(chcalMonth || chcalMonthOf(todayStr || todayLocal()))
+    .filter((d) => (!from || d >= from) && (!to || d <= to));
   if (kind === 'all') return all;
   const want = { weekday: [0, 1, 2, 3, 4], fri: [5], sat: [6] }[kind] || [];
   return all.filter((d) => want.includes(chcalWeekday(d)));
@@ -1459,6 +1465,10 @@ async function chcalApply() {
     chcalMsg((r && r.note) ? r.note : ('저장했습니다. ' + cells + '칸 · 실행 작업 ' + jobs + '건'), false);
     await loadChannelJobs();
     await loadChannelCalendar(); // 서버 값으로 최종 확인(다른 화면과 같은 값)
+    // 고른 날짜가 지금 카드에 보이는 날짜와 같은 달이면, 채널 관리 카드도 새 계획으로 다시 그린다.
+    if (typeof loadChannelLive === 'function' && (chvDate || '').slice(0, 7) === (r && r.month ? r.month : (chvDate || '').slice(0, 7))) {
+      await loadChannelLive();
+    }
   } catch (err) {
     chcalMsg('일괄 적용 실패: ' + err.message, true);
   } finally {
@@ -2724,6 +2734,541 @@ if ($('#topRefreshBtn')) $('#topRefreshBtn').onclick = async () => {
   b.disabled = true; b.classList.add('loading');
   try { await loadAll(); } finally { b.classList.remove('loading'); b.disabled = false; }
 };
+
+// ============================================================================
+// 채널 관리 v2 — 태경 님 확정 카드 UI (2026-12-12, stayops-shots/spacious-clean.png)
+//   ① 날짜 카드: 7일 스트립(선택 날짜 다크 필) + 좌우 이동 + [달력] + [기간 일괄 변경]
+//   ② 전체 판매 요약 + 맨 위 빠른 버튼 [전체 마감] · [전체 1개 열기]
+//   ③ 예약처 5곳 독립 카드: 타입별 `N판 / M남` · [-/+] · 금액(누르면 그 자리에서 수정)
+//
+// 값의 출처를 섞지 않는다(2026-12-12 태경 님 기준):
+//  - 판매중/마감·판/남 = 예약처에서 실제로 읽어 온 값(state.channelLive, 실행기 sync 결과)
+//  - 아직 읽지 못한 곳은 StayOps에 저장한 계획(channelCalendar: 열어 둘 객실 수·금액)으로 보여 주고
+//    카드에 '계획' 표시를 붙인다. 둘 다 없으면 '—'로 두고 0으로 꾸미지 않는다.
+//  - 판(몇 실 나갔는지)의 마지막 근거는 우리 원장(예약의 채널·타입·날짜) — 예약처가 안 알려 줄 때 쓴다.
+// ============================================================================
+const CHV_ORDER = ['yeogi', 'nol', 'agoda', 'naver', 'kkulstay'];
+// 예약처 정식 이름·브랜드 색 (태경 님 확정 2026-12-12: 여기어때 빨강 · 야놀자 파랑 · 아고다 보라 · 네이버 초록 · 꿀스테이 노랑)
+const CHV_META = {
+  yeogi: { name: '여기어때', color: '#E53935', fg: '#FFFFFF' },
+  nol: { name: '야놀자', color: '#1E88E5', fg: '#FFFFFF' },
+  agoda: { name: '아고다', color: '#8E24AA', fg: '#FFFFFF' },
+  naver: { name: '네이버', color: '#2E7D32', fg: '#FFFFFF' },
+  kkulstay: { name: '꿀스테이', color: '#FBC02D', fg: '#1B1B1B' },
+};
+const CHV_TYPES = [
+  { id: 'deluxe', name: '디럭스', typeId: 'DLX' },
+  { id: 'mini', name: '미니룸', typeId: 'MINI' },
+  { id: 'dayuse', name: '대실', typeId: null },
+];
+let chvDate = null;        // 카드가 보여 주는 날짜 'YYYY-MM-DD'
+let chvWeekStart = null;   // 7일 스트rip 첫 날(일요일)
+let chvLive = null;        // GET /api/channels/live-status?date=… 응답
+let chvPlan = null;        // GET /api/channels/calendar?month=… 응답(StayOps 저장 계획)
+let chvBlocks = [];        // GET /api/channels/blocks — 15실 자동 마감 기록
+let chvBusy = false;       // 저장 중복 클릭 방지
+let chvPriceTarget = null; // 금액 수정 중인 { ch, type }
+let chvPickMonth = null;   // [달력] 모달이 보는 달 'YYYY-MM'
+let chvNote = '';          // 카드 위 안내 문구
+
+function chvPad2(n) { return String(n).padStart(2, '0'); }
+function chvWeekdayKo(dateStr) { return ['일', '월', '화', '수', '목', '금', '토'][parseYmd(dateStr).getDay()]; }
+// 7일 스트립의 첫 칸 — 고른 날짜 앞 2칸부터(오늘보다 앞은 보여 주지 않는다).
+function chvWeekStartOf(dateStr) {
+  const today = chvToday();
+  const back = addDays(dateStr, -2);
+  return back < today ? today : back;
+}
+function chvDateLabel(dateStr) {
+  const dt = parseYmd(dateStr);
+  return `${dt.getMonth() + 1}월 ${dt.getDate()}일 (${chvWeekdayKo(dateStr)})`;
+}
+function chvToday() { return todayStr || todayLocal(); }
+function chvMoney(n) { return n == null || !Number.isFinite(Number(n)) ? '—' : Number(n).toLocaleString('ko-KR') + '원'; }
+function chvTypeName(typeId) { return typeId === 'deluxe' ? '디럭스' : typeId === 'mini' ? '미니룸' : '대실'; }
+function chvMsg(text, isErr) {
+  const el = $('#channelActionMsg');
+  chvNote = text || '';
+  if (!el) return;
+  el.textContent = chvNote;
+  el.classList.toggle('err', Boolean(isErr));
+}
+
+// 우리 원장 — 배정된 예약 + 미배정 예약. (미배정도 방을 잡아 둔 것이라 '판'으로 센다)
+function chvLedger() {
+  const u = (typeof unassigned !== 'undefined' && Array.isArray(unassigned)) ? unassigned : [];
+  return bookings.concat(u);
+}
+function chvIsStay(b) { return b && b.kind !== 'dayuse' && !b.deleted && (b.status || 'confirmed') === 'confirmed'; }
+// 그 날짜·타입(대실이면 null)·예약처의 판매 건수. channelId가 없으면 전체.
+function chvSoldOn(dateStr, typeId, channelId) {
+  return chvLedger().filter((b) => {
+    if (b.deleted || (b.status || 'confirmed') !== 'confirmed') return false;
+    if (channelId && b.channel !== channelId) return false;
+    if (typeId === null) return b.kind === 'dayuse' && b.checkIn === dateStr;
+    if (b.kind === 'dayuse') return false;
+    if (b.typeId !== typeId) return false;
+    return b.checkIn <= dateStr && dateStr < b.checkOut;
+  }).length;
+}
+// 그 날짜에 잡힌 숙박 실수(대실 제외) — 16실 중 몇 실이 찼는지
+function chvStayCount(dateStr) {
+  return chvLedger().filter((b) => chvIsStay(b) && b.checkIn <= dateStr && dateStr < b.checkOut).length;
+}
+function chvTotalRooms() { return (rooms || []).length || 16; }
+function chvTypeTotal(typeId) {
+  if (typeId === 'dayuse') return null; // 대실은 시간제라 '총 실수'가 없다
+  const code = typeId === 'mini' ? 'MINI' : 'DLX';
+  return (rooms || []).filter((r) => r.typeId === code).length;
+}
+function chvBlockedOn(dateStr) {
+  return (chvBlocks || []).some((b) => b && b.date === dateStr && b.active);
+}
+function chvPlanCell(dateStr, ch, typeId) {
+  // GET /api/channels/calendar 응답은 days[date] = { channels: {yeogi: {deluxe: {...}}}, summary }.
+  const day = chvPlan && chvPlan.days ? chvPlan.days[dateStr] : null;
+  const per = day && day.channels && day.channels[ch] ? day.channels[ch] : null;
+  return (per && per[typeId]) || null;
+}
+function chvLiveChannel(ch) {
+  if (!chvLive || !Array.isArray(chvLive.channels)) return null;
+  if (chvLive.date && chvDate && chvLive.date !== chvDate) return null; // 다른 날짜 값은 쓰지 않는다
+  return chvLive.channels.find((c) => c.id === ch) || null;
+}
+function chvLiveType(ch, typeId) {
+  const c = chvLiveChannel(ch);
+  if (!c || !c.types) return null;
+  const t = c.types[typeId];
+  if (!t) return null;
+  if (t.supported === false) return { unsupported: true };
+  if (t.supported == null && t.open == null && t.remaining == null && t.price == null) return null;
+  return t;
+}
+function chvBasePrice(typeId) {
+  const code = typeId === 'mini' ? 'MINI' : typeId === 'deluxe' ? 'DLX' : null;
+  if (!code) return null;
+  const t = (types || []).find((x) => x.id === code);
+  return t && t.basePrice != null ? t.basePrice : null;
+}
+
+// 카드 한 줄(예약처 × 타입)에 필요한 값을 한 곳에서 만든다.
+function chvRowModel(ch, type) {
+  const live = chvLiveType(ch, type.id);
+  if (live && live.unsupported) return { unsupported: true, source: 'live' };
+  const plan = chvPlanCell(chvDate, ch, type.id) || {};
+  const ledgerSold = type.id === 'dayuse'
+    ? chvSoldOn(chvDate, null, ch)
+    : chvSoldOn(chvDate, type.typeId, ch);
+  const liveSold = live && Number.isFinite(Number(live.sold)) ? Number(live.sold) : null;
+  const sold = liveSold != null ? liveSold : ledgerSold;
+  const liveRemaining = live && Number.isFinite(Number(live.remaining)) ? Number(live.remaining) : null;
+  const allot = Number.isFinite(Number(plan.allotment)) ? Number(plan.allotment) : null;
+  const remaining = liveRemaining != null ? liveRemaining : (allot != null ? Math.max(0, allot - ledgerSold) : null);
+  const price = (live && Number.isFinite(Number(live.price)) ? Number(live.price) : null)
+    ?? (Number.isFinite(Number(plan.price)) ? Number(plan.price) : chvBasePrice(type.id));
+  let open = null;
+  if (live && (live.open === true || live.open === false)) open = live.open;
+  else if (plan.open === true || plan.open === false) open = plan.open;
+  const source = (live && (live.open != null || liveRemaining != null || live.price != null)) ? 'live'
+    : ((plan.open != null || allot != null || plan.price != null) ? 'plan' : 'none');
+  return {
+    unsupported: false,
+    sold, remaining, price, open, source,
+    ledgerSold, allotment: allot, liveRemaining,
+    baseAllot: allot != null ? allot : (liveRemaining != null ? liveRemaining + (liveSold || 0) : 0),
+  };
+}
+
+function chvChannelOpen(ch) {
+  let anyOpen = false, anyClosed = false;
+  for (const t of CHV_TYPES) {
+    if (ch === 'agoda' && t.id === 'dayuse') continue;
+    const m = chvRowModel(ch, t);
+    if (m.unsupported) continue;
+    if (m.open === true) anyOpen = true;
+    else if (m.open === false) anyClosed = true;
+  }
+  if (anyOpen) return true;
+  if (anyClosed) return false;
+  return null;
+}
+
+// ---- 그리기 ------------------------------------------------------------------
+function renderChvDates() {
+  const box = $('#chv2Days');
+  if (!box) return;
+  const date = chvDate || chvToday();
+  const start = chvWeekStart || chvWeekStartOf(date);
+  const today = chvToday();
+  const cells = [];
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(start, i);
+    const dt = parseYmd(d);
+    const sel = d === date;
+    const left = chvTotalRooms() - chvStayCount(d);
+    let badge = (left <= 0 ? '만실' : left + '남음'), tone = left <= 0 ? 'full' : 'ok';
+    if (chvBlockedOn(d) && left > 0) { badge = '마감'; tone = 'closed'; }
+    cells.push(`<button type="button" class="chv2-day${sel ? ' sel' : ''}${d === today ? ' today' : ''}" data-date="${d}" aria-pressed="${sel ? 'true' : 'false'}" title="${chvDateLabel(d)} · ${badge}">`
+      + `<b>${dt.getDate()}</b><span class="${tone}">${badge}</span></button>`);
+  }
+  box.innerHTML = cells.join('');
+  const label = $('#chv2DateLabel');
+  if (label) label.textContent = chvDateLabel(date) + (date === today ? ' · 오늘' : '');
+  const admin = $('#channelAdmin');
+  if (admin) admin.dataset.date = date; // 화면·검사 도구가 지금 보고 있는 날짜를 알 수 있게
+}
+
+function renderChvSummary() {
+  const el = $('#chv2Summary');
+  if (!el) return;
+  const date = chvDate || chvToday();
+  const soldDlx = chvSoldOn(date, 'DLX', null);
+  const soldMini = chvSoldOn(date, 'MINI', null);
+  const dayuse = chvSoldOn(date, null, null);
+  const totalDlx = chvTypeTotal('deluxe') || 14;
+  const totalMini = chvTypeTotal('mini') || 2;
+  el.textContent = `디럭스 ${soldDlx}/${totalDlx} · 미니룸 ${soldMini}/${totalMini} · 대실 ${dayuse}건`;
+}
+
+function chvSwitchHtml(ch, open) {
+  const on = open === true;
+  const label = `${CHV_META[ch].name} ${on ? '전체 마감' : '전체 열기'}`;
+  return `<button type="button" class="chv2-switch${on ? ' on' : ''}" data-switch="${ch}" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${label}"><i></i></button>`;
+}
+
+function chvStateText(open, hasAny) {
+  if (open === true) return '<span class="chv2-state on">판매중</span>';
+  if (open === false) return '<span class="chv2-state off">마감</span>';
+  return `<span class="chv2-state un">${hasAny ? '확인 중' : '미연결'}</span>`;
+}
+
+function renderChvCards() {
+  const wrap = $('#chv2Cards');
+  if (!wrap) return;
+  const date = chvDate || chvToday();
+  if (!chvDate) chvDate = date;
+  const html = CHV_ORDER.map((ch) => {
+    const meta = CHV_META[ch];
+    const liveCh = chvLiveChannel(ch);
+    const open = chvChannelOpen(ch);
+    const rows = CHV_TYPES.map((t) => {
+      const m = chvRowModel(ch, t);
+      // 아고다에는 대실 상품이 없다(어댑터·실제 화면 확인). 그 밖의 예약처는 읽어 온 값이
+      // '미지원'일 때만 미지원으로 그린다 — 실행기 자동화 능력(capabilities)과 팔 수 있는
+      // 상품은 다른 것이라, 능력값으로 대실 줄을 숨기지 않는다.
+      if (m.unsupported || (ch === 'agoda' && t.id === 'dayuse')) {
+        return `<div class="chv2-row" data-ch="${ch}" data-type="${t.id}"><span class="chv2-tname">${t.name}</span>`
+          + `<span class="chv2-pn muted">미지원</span><span class="chv2-step"></span><span class="chv2-pricebox"></span></div>`;
+      }
+      const soldTxt = m.sold == null ? '<i>–</i>' : m.sold;
+      const remTxt = m.remaining == null ? '<i>–</i>' : m.remaining;
+      const pn = `${soldTxt}판 / ${remTxt}남`;
+      const planTag = m.source === 'plan' ? '<span class="chv2-src" title="예약처에서 읽지 못해 StayOps에 저장한 계획으로 보여 줍니다">계획</span>' : '';
+      return `<div class="chv2-row" data-ch="${ch}" data-type="${t.id}">`
+        + `<span class="chv2-tname">${t.name}</span>`
+        + `<span class="chv2-pn${m.open === false ? ' off' : ''}">${pn}${planTag}</span>`
+        + `<span class="chv2-step">`
+        + `<button type="button" class="chv2-minus" data-step="-1" data-ch="${ch}" data-type="${t.id}" aria-label="${meta.name} ${t.name} 1실 줄이기">−</button>`
+        + `<button type="button" class="chv2-plus" data-step="1" data-ch="${ch}" data-type="${t.id}" aria-label="${meta.name} ${t.name} 1실 늘리기">+</button>`
+        + `</span>`
+        + `<button type="button" class="chv2-price${m.price == null ? ' empty' : ''}" data-price-ch="${ch}" data-price-type="${t.id}" aria-label="${meta.name} ${t.name} 금액 수정">${chvMoney(m.price)}</button>`
+        + `</div>`;
+    }).join('');
+    const foot = [];
+    if (liveCh && liveCh.error) foot.push(`<span class="chv2-warn">${String(liveCh.error).slice(0, 40)}</span>`);
+    else if (liveCh && liveCh.status === 'stale') foot.push('<span class="chv2-src">읽은 값이 조금 지났어요</span>');
+    else if (open === null) foot.push('<span class="chv2-src">연결 상태 확인 필요</span>');
+    return `<article class="chv2-ch" data-ch="${ch}">`
+      + `<div class="chv2-chhead">`
+      + `<span class="chv2-brand" style="background:${meta.color};color:${meta.fg}">${meta.name}</span>`
+      + chvStateText(open, Boolean(liveCh))
+      + chvSwitchHtml(ch, open)
+      + `</div><div class="chv2-rows">${rows}</div>`
+      + (foot.length ? `<div class="chv2-chfoot">${foot.join('')}</div>` : '')
+      + `</article>`;
+  }).join('');
+  wrap.innerHTML = html;
+}
+
+function renderChv2() {
+  renderChvDates();
+  renderChvSummary();
+  renderChvCards();
+}
+
+// ---- 불러오기 ----------------------------------------------------------------
+async function loadChannelLive() {
+  if (!$('#chv2Cards')) return;
+  if (!chvDate) chvDate = chvToday();
+  if (!chvWeekStart) chvWeekStart = chvWeekStartOf(chvDate);
+  const want = chvDate;
+  let data = null, plan = null;
+  try { data = await api('/api/channels/live-status?date=' + encodeURIComponent(want)); } catch (_) { data = null; }
+  try { plan = await api('/api/channels/calendar?month=' + encodeURIComponent(want.slice(0, 7))); } catch (_) { plan = null; }
+  // 기다리는 사이 날짜가 바뀌었으면 늦게 온 옛 값을 버린다.
+  if (want !== chvDate) return;
+  chvLive = data;
+  chvPlan = plan;
+  try { chvBlocks = ((await api('/api/channels/blocks')) || {}).blocks || []; } catch (_) { chvBlocks = []; }
+  renderChv2();
+}
+async function loadChannelBlocks() {
+  try { chvBlocks = ((await api('/api/channels/blocks')) || {}).blocks || []; } catch (_) { chvBlocks = []; }
+  renderChvDates();
+}
+function chvSelectDate(date) {
+  if (!date) return;
+  chvDate = date;
+  chvWeekStart = chvWeekStartOf(date);
+  chvNote = '';
+  renderChv2();
+  loadChannelLive();
+}
+function chvShiftWeek(delta) {
+  const cur = chvDate || chvToday();
+  chvSelectDate(addDays(cur, delta * 7));
+}
+
+// ---- 예약처 조작 — 저장은 계획(channelCalendar)까지만, 실제 반영은 실행 작업 큐 --------
+async function chvApply(channels, rules, note) {
+  const r = await api('/api/channels/calendar/apply', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    // confirm:true — 사장이 화면에서 직접 누른 조작이라 실행 작업을 브리지 대기로 넣는다.
+    body: JSON.stringify({ dates: [chvDate], channels, rules, confirm: true, requestedBy: 'ui', note: note || null }),
+  });
+  if (r && r.days) chvPlan = { month: r.month || chvDate.slice(0, 7), days: r.days };
+  await loadChannelBlocks();
+  await loadChannelJobs();
+  return r;
+}
+function chvJobsNote(r) {
+  const n = r && Array.isArray(r.jobs) ? r.jobs.length : 0;
+  return n ? `실행 작업 ${n}건을 실행기 대기로 넣었어요.` : '이미 대기 중인 작업이 있어 새로 만들지 않았어요.';
+}
+
+async function chvStep(ch, typeId, delta) {
+  if (chvBusy) return;
+  const type = CHV_TYPES.find((t) => t.id === typeId);
+  if (!type) return;
+  const m = chvRowModel(ch, type);
+  const base = Number.isFinite(m.baseAllot) ? m.baseAllot : 0;
+  const next = Math.max(0, base + delta);
+  chvBusy = true;
+  chvMsg(`${CHV_META[ch].name} ${type.name} ${next}실로 저장 중…`);
+  try {
+    const r = await chvApply([ch], { [typeId]: { open: next > 0, allotment: next } },
+      `${chvDate} ${CHV_META[ch].name} ${type.name} ${next}실`);
+    renderChv2();
+    chvMsg(`${dateSafe()} ${CHV_META[ch].name} ${type.name} → ${next}실로 저장. ${chvJobsNote(r)}`);
+  } catch (err) {
+    chvMsg('저장 실패: ' + err.message, true);
+  } finally { chvBusy = false; }
+}
+function dateSafe() { return chvDate || chvToday(); }
+
+async function chvToggleChannel(ch) {
+  if (chvBusy) return;
+  const open = !(chvChannelOpen(ch) === true);
+  const rules = {};
+  for (const t of CHV_TYPES) {
+    if (ch === 'agoda' && t.id === 'dayuse') continue;
+    rules[t.id] = { open };
+  }
+  chvBusy = true;
+  chvMsg(`${CHV_META[ch].name} 전체 ${open ? '열기' : '마감'} 저장 중…`);
+  try {
+    const r = await chvApply([ch], rules, `${chvDate} ${CHV_META[ch].name} 전체 ${open ? '열기' : '마감'}`);
+    renderChv2();
+    chvMsg(`${CHV_META[ch].name} 전체 ${open ? '열기' : '마감'}로 저장. ${chvJobsNote(r)}`);
+  } catch (err) {
+    chvMsg('저장 실패: ' + err.message, true);
+  } finally { chvBusy = false; }
+}
+
+async function chvSavePrice(ch, typeId, price) {
+  const type = CHV_TYPES.find((t) => t.id === typeId);
+  if (!type) return;
+  const r = await chvApply([ch], { [typeId]: { price } },
+    `${chvDate} ${CHV_META[ch].name} ${type.name} 금액 ${price.toLocaleString('ko-KR')}원`);
+  renderChv2();
+  chvMsg(`${CHV_META[ch].name} ${type.name} 금액을 ${chvMoney(price)}로 저장. ${chvJobsNote(r)}`);
+}
+
+// ---- 금액 수정 모달 -----------------------------------------------------------
+function chvOpenPrice(ch, typeId) {
+  const type = CHV_TYPES.find((t) => t.id === typeId);
+  if (!type || !$('#chvPriceModal')) return;
+  chvPriceTarget = { ch, typeId };
+  const m = chvRowModel(ch, type);
+  const title = $('#chvPriceTitle');
+  if (title) title.textContent = `${CHV_META[ch].name} · ${type.name} 금액`;
+  const sub = $('#chvPriceSub');
+  if (sub) {
+    const now = chvMoney(m.price);
+    const from = m.source === 'live' ? '예약처에서 읽은 값' : (m.source === 'plan' ? 'StayOps에 저장한 계획' : '기본가');
+    sub.textContent = `${chvDateLabel(chvDate)} · 지금 ${now} (${from}). 새 금액은 이 날짜의 ${CHV_META[ch].name} ${type.name}에만 저장됩니다.`;
+  }
+  const inp = $('#chvPriceInput');
+  if (inp) inp.value = m.price == null ? '' : String(m.price);
+  const msg = $('#chvPriceMsg');
+  if (msg) msg.textContent = '';
+  $('#chvPriceModal').style.display = 'flex';
+  if (inp) setTimeout(() => { try { inp.focus(); inp.select(); } catch (_) {} }, 60);
+}
+function chvClosePrice() { if ($('#chvPriceModal')) $('#chvPriceModal').style.display = 'none'; }
+
+// ---- 7일 스트립·버튼 연결 -----------------------------------------------------
+function chvBindOnce() {
+  const days = $('#chv2Days');
+  if (days && !days.dataset.bound) {
+    days.dataset.bound = '1';
+    days.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-date]');
+      if (b) chvSelectDate(b.dataset.date);
+    });
+  }
+  const cards = $('#chv2Cards');
+  if (cards && !cards.dataset.bound) {
+    cards.dataset.bound = '1';
+    cards.addEventListener('click', (e) => {
+      const step = e.target.closest('button[data-step]');
+      if (step) { chvStep(step.dataset.ch, step.dataset.type, Number(step.dataset.step)); return; }
+      const sw = e.target.closest('button[data-switch]');
+      if (sw) { chvToggleChannel(sw.dataset.switch); return; }
+      const pr = e.target.closest('button[data-price-ch]');
+      if (pr) { chvOpenPrice(pr.dataset.priceCh, pr.dataset.priceType); return; }
+    });
+  }
+}
+chvBindOnce(); // 스트립·카드 클릭 위임(한 번만)
+// 화면 검사 도구가 지금 상태를 들여다볼 수 있게 (읽기 전용)
+if (typeof window !== 'undefined') {
+  window.__chv2 = {
+    get date() { return chvDate; },
+    get plan() { return chvPlan; },
+    get live() { return chvLive; },
+    get note() { return chvNote; },
+  };
+}
+if ($('#chv2Prev')) $('#chv2Prev').onclick = () => chvShiftWeek(-1);
+if ($('#chv2Next')) $('#chv2Next').onclick = () => chvShiftWeek(1);
+
+// ---- [달력] — 날짜 하나 고르기 -------------------------------------------------
+function renderChvPick() {
+  const grid = $('#chvCalGrid');
+  if (!grid) return;
+  const month = chvPickMonth || (chvDate || chvToday()).slice(0, 7);
+  const [y, m] = month.split('-').map(Number);
+  const firstWd = new Date(y, m - 1, 1).getDay();
+  const last = new Date(y, m, 0).getDate();
+  const today = chvToday();
+  const cells = [];
+  for (let i = 0; i < firstWd; i++) cells.push('<span class="chcal-cell empty" aria-hidden="true"></span>');
+  for (let d = 1; d <= last; d++) {
+    const date = `${month}-${chvPad2(d)}`;
+    const wd = new Date(y, m - 1, d).getDay();
+    const cls = ['chcal-cell', 'wd' + wd];
+    if (date === chvDate) cls.push('sel');
+    if (date === today) cls.push('today');
+    const left = chvTotalRooms() - chvStayCount(date);
+    const badge = chvBlockedOn(date) && left > 0 ? '마감' : (left <= 0 ? '만실' : left + '남음');
+    cells.push(`<button type="button" class="${cls.join(' ')}" data-pick="${date}" aria-label="${chvDateLabel(date)} ${badge}" title="${chvDateLabel(date)} · ${badge}">`
+      + `<span class="chcal-dnum">${d}</span><span class="chcal-badges"><span class="chcal-bdg ${left <= 0 ? 'closed' : 'opened'}">${badge}</span></span></button>`);
+  }
+  grid.innerHTML = cells.join('');
+  const label = $('#chvCalMonth');
+  if (label) label.textContent = `${y}년 ${chvPad2(m)}월`;
+}
+function chvOpenCal() {
+  chvPickMonth = (chvDate || chvToday()).slice(0, 7);
+  renderChvPick();
+  const modal = $('#chvCalModal');
+  if (modal) modal.style.display = 'flex';
+}
+if ($('#chv2CalBtn')) $('#chv2CalBtn').onclick = chvOpenCal;
+if ($('#chvCalClose')) $('#chvCalClose').onclick = () => { $('#chvCalModal').style.display = 'none'; };
+if ($('#chvCalModal')) $('#chvCalModal').onclick = (e) => { if (e.target.id === 'chvCalModal') e.currentTarget.style.display = 'none'; };
+if ($('#chvCalPrev')) $('#chvCalPrev').onclick = () => {
+  const [y, m] = (chvPickMonth || chvToday().slice(0, 7)).split('-').map(Number);
+  const dt = new Date(y, m - 2, 1);
+  chvPickMonth = dt.getFullYear() + '-' + chvPad2(dt.getMonth() + 1);
+  renderChvPick();
+};
+if ($('#chvCalNext')) $('#chvCalNext').onclick = () => {
+  const [y, m] = (chvPickMonth || chvToday().slice(0, 7)).split('-').map(Number);
+  const dt = new Date(y, m, 1);
+  chvPickMonth = dt.getFullYear() + '-' + chvPad2(dt.getMonth() + 1);
+  renderChvPick();
+};
+if ($('#chvCalGrid')) $('#chvCalGrid').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-pick]');
+  if (!b) return;
+  $('#chvCalModal').style.display = 'none';
+  chvSelectDate(b.dataset.pick);
+});
+
+// ---- [기간 일괄 변경] 시트 -----------------------------------------------------
+function chvOpenSheet() {
+  const modal = $('#channelCalendarCard');
+  if (!modal) return;
+  const base = chvDate || chvToday();
+  // 시트의 달력·기간을 지금 보고 있는 날짜로 맞춘다.
+  chcalMonth = base.slice(0, 7);
+  chcalSelectedMonth = chcalMonth;
+  chcalSelected.clear();
+  chcalSelected.add(base);
+  const from = $('#chcalFrom'), to = $('#chcalTo');
+  if (from) from.value = base;
+  if (to) to.value = base;
+  modal.style.display = 'flex';
+  loadChannelCalendar();
+}
+function chvCloseSheet() { const m = $('#channelCalendarCard'); if (m) m.style.display = 'none'; }
+if ($('#chv2BulkBtn')) $('#chv2BulkBtn').onclick = chvOpenSheet;
+if ($('#chv2SheetClose')) $('#chv2SheetClose').onclick = chvCloseSheet;
+if ($('#channelCalendarCard')) $('#channelCalendarCard').onclick = (e) => { if (e.target.id === 'channelCalendarCard') chvCloseSheet(); };
+// 기간(시작일~종료일)을 정하면 그 안의 날짜를 전부 선택한다.
+function chcalApplyRange() {
+  const from = $('#chcalFrom') ? $('#chcalFrom').value : '';
+  const to = $('#chcalTo') ? $('#chcalTo').value : '';
+  if (!from && !to) return;
+  const s = from || to, e = to || from;
+  if (s > e) return;
+  chcalMonth = s.slice(0, 7);
+  chcalSelectedMonth = chcalMonth;
+  chcalSelected.clear();
+  for (const d of chcalMonthDates(chcalMonth)) { if (d >= s && d <= e) chcalSelected.add(d); }
+  loadChannelCalendar();
+}
+if ($('#chcalFrom')) $('#chcalFrom').onchange = chcalApplyRange;
+if ($('#chcalTo')) $('#chcalTo').onchange = chcalApplyRange;
+
+// ---- 금액 모달 연결 -----------------------------------------------------------
+if ($('#chvPriceClose')) $('#chvPriceClose').onclick = chvClosePrice;
+if ($('#chvPriceCancel')) $('#chvPriceCancel').onclick = chvClosePrice;
+if ($('#chvPriceModal')) $('#chvPriceModal').onclick = (e) => { if (e.target.id === 'chvPriceModal') chvClosePrice(); };
+if ($('#chvPriceForm')) $('#chvPriceForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!chvPriceTarget) return;
+  const raw = $('#chvPriceInput') ? String($('#chvPriceInput').value).trim() : '';
+  const price = Number(raw);
+  const msg = $('#chvPriceMsg');
+  if (!raw || !Number.isFinite(price) || price < 0 || !Number.isInteger(price)) {
+    if (msg) { msg.textContent = '0원 이상 정수로 넣어 주세요.'; msg.style.color = '#b71c1c'; }
+    return;
+  }
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn) btn.disabled = true;
+  try {
+    await chvSavePrice(chvPriceTarget.ch, chvPriceTarget.typeId, price);
+    chvClosePrice();
+  } catch (err) {
+    if (msg) { msg.textContent = '저장 실패: ' + err.message; msg.style.color = '#b71c1c'; }
+  } finally { if (btn) btn.disabled = false; }
+});
+if ($('#chvPriceForm')) $('#chvPriceForm').querySelectorAll('[data-price]').forEach((b) => {
+  b.onclick = () => { const inp = $('#chvPriceInput'); if (inp) inp.value = b.dataset.price; };
+});
 
 loadAll();
 // 주소 끝 #settings 로 들어오면 설정 화면을 바로 연다(웹 서브 탭에서는 설정을 뺐다 — 2026-12-12).

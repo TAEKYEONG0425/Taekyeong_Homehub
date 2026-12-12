@@ -2678,7 +2678,13 @@ const server = http.createServer(async (req, res) => {
         settings.browserExecutor = { ...settings.browserExecutor, ...body.browserExecutor };
         delete body.browserExecutor;
       }
+      const autoCloseWas = Boolean(settings.autoCloseChannels);
       settings = { ...settings, ...body, externalUrls: { ...settings.externalUrls, ...(body.externalUrls || {}) } };
+      // 15실 자동 마감 토글을 켠 순간, 이미 쌓여 있던 '승인 대기' 자동 마감 작업도
+      // 브리지 대기로 올린다 — 토글을 켜기 전에 15실이 된 날짜가 그대로 멈춰 있지 않게.
+      if (!autoCloseWas && settings.autoCloseChannels === true) {
+        queue.promoteAutoCloseJobs(state, { today: businessToday() });
+      }
       persist();
       return send(res, 200, publicSettings());
     }

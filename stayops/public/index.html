@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212l">
+<link rel="stylesheet" href="style.css?v=20261212m">
 </head>
 <body>
 <header class="app-header">
@@ -183,128 +183,196 @@
        [실행 작업 보기]·[Google Calendar 가져오기]는 2026-12-12 태경 님 요청으로 설정 화면(tab-settings) 맨 밑으로 옮겼다. -->
   <section id="tab-work" class="tabpage">
 
-    <!-- 채널 관리: 헤더에서 내려온 채널 상태 칩과 마감·열기·동기화 버튼 -->
-    <section class="card channel-admin-card" id="channelAdmin">
-      <div class="card-head">
-        <h2>채널 관리 <span class="sub">연결 상태 · 마감 · 열기 · 동기화</span></h2>
-      </div>
-      <div class="chbar">
-        <div id="channelBadges" class="ch-badges"><span class="hint">채널 상태 확인 중…</span></div>
-        <div class="ch-actions">
-          <button id="closeTodayBtn" class="mini danger" type="button" title="기준일에 5개 채널 만실 마감">마감</button>
-          <button id="openOneBtn" class="mini ok" type="button" title="기준일 1실 열기">열기</button>
-          <button id="syncBtn" class="mini gold" type="button" title="채널 동기화">동기화</button>
+    <!-- 채널 관리 v2 — 태경 님 확정 시안(2026-12-12, stayops-shots/spacious-clean.png).
+         ① 날짜 카드(7일 스트립 · 기간 일괄 변경) ② 전체 판매 요약 + [전체 마감]·[전체 1개 열기]
+         ③ 예약처 5곳 독립 카드(타입별 판/남 · [-/+] · 금액). 길면 스크롤해서 본다. -->
+    <section class="card chv2" id="channelAdmin">
+      <div class="chv2-top">
+        <span id="channelActionMsg" class="chv2-msg" role="status"></span>
+        <span id="channelBadges" class="chv2-badges" hidden></span>
+        <div class="chv2-topline">
+          <div class="chv2-date" id="chv2DateLabel">—</div>
+          <div class="chv2-tools">
+            <button id="chv2CalBtn" class="chv2-pill" type="button">달력</button>
+            <button id="chv2BulkBtn" class="chv2-pill" type="button">기간 일괄 변경</button>
+          </div>
         </div>
-        <span id="channelActionMsg" class="ch-msg"></span>
+        <div class="chv2-striprow">
+          <button id="chv2Prev" class="chv2-arrow" type="button" aria-label="이전 주">‹</button>
+          <div id="chv2Days" class="chv2-days" role="group"></div>
+          <button id="chv2Next" class="chv2-arrow" type="button" aria-label="다음 주">›</button>
+        </div>
+        <div class="chv2-sum">
+          <div class="chv2-sumtext"><span class="chv2-sumlabel">전체 판매</span><b id="chv2Summary">—</b></div>
+          <div class="chv2-quick">
+            <button id="closeTodayBtn" class="chv2-btn danger">전체 마감</button>
+            <button id="openOneBtn" class="chv2-btn ok">전체 1개 열기</button>
+            <button id="syncBtn" class="chv2-mini" type="button">동기화</button>
+          </div>
+        </div>
       </div>
+      <div id="chv2Cards" class="chv2-cards"><div class="chv2-loading">예약처 현황 확인 중…</div></div>
+      <p class="chv2-note">판매·남음은 예약처에서 읽어 온 값이고, 아직 읽지 못한 곳은 StayOps에 저장한 계획(열어 둔 실수)으로 보여 줍니다. <b>[-]·[+]</b>는 그 예약처의 열어 둘 객실 수를 1실 줄이거나 늘리고, 금액을 누르면 바로 고칠 수 있어요.</p>
     </section>
 
-
-    <!-- 한 달 캘린더 + 일괄 적용 (2026-12-12 태경 님 요청): 날짜를 여러 개 골라
-         5개 예약처(여기어때·야놀자(놀)·아고다·네이버·꿀스테이)의 디럭스·미니룸·대실을
-         한 번에 열기/닫기하고 금액·열어 둘 객실 수를 바꾼다.
-         저장은 StayOps(data/state.json)에 하고, 실제 파트너센터 반영은 실행 작업 큐를
-         가져간 브리지가 한다 — 이 화면은 반영됐다고 꾸미지 않는다. -->
-    <section class="card channel-calendar-card" id="channelCalendarCard">
-      <div class="card-head">
-        <h2>한 달 캘린더 <span class="sub">날짜 선택 → 열기·닫기·금액·객실 수 일괄 적용</span></h2>
-      </div>
-
-      <div class="chcal-nav">
-        <button id="chcalPrevBtn" class="nav-arrow" type="button" aria-label="이전 달">◀</button>
-        <span id="chcalMonthLabel" class="chcal-month" aria-live="polite">—</span>
-        <button id="chcalNextBtn" class="nav-arrow" type="button" aria-label="다음 달">▶</button>
-      </div>
-
-      <div class="chcal-quick" role="group" aria-label="빠른 날짜 선택">
-        <button id="chcalQuickWeekday" type="button" title="이 달의 일~목요일을 한 번에 선택/해제">평일(일~목)</button>
-        <button id="chcalQuickFri" type="button" title="이 달의 금요일을 한 번에 선택/해제">금</button>
-        <button id="chcalQuickSat" type="button" title="이 달의 토요일을 한 번에 선택/해제">토</button>
-        <button id="chcalQuickAll" type="button" title="이 달 전체 날짜를 한 번에 선택/해제">전체</button>
-        <button id="chcalQuickClear" class="btn-ghost" type="button" title="선택 모두 해제">해제</button>
-        <span id="chcalSelectedCount" class="chcal-count">선택 0일</span>
-      </div>
-
-      <div class="chcal-weekdays" aria-hidden="true">
-        <span class="wd0">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span class="wd5">금</span><span class="wd6">토</span>
-      </div>
-      <div id="chcalGrid" class="chcal-grid" role="group" aria-label="한 달 날짜 선택"></div>
-      <div class="chcal-legend">
-        <span class="chcal-bdg closed">닫힘</span>
-        <span class="chcal-bdg opened">열림</span>
-        <span class="chcal-bdg edited">수정</span>
-        <span class="hint inline">날짜를 누를 때마다 선택/해제됩니다. 여러 날을 자유롭게 고르세요.</span>
-      </div>
-
-      <h3 class="chcal-subtitle">일괄 적용</h3>
-
-      <div class="chcal-channels" id="chcalChannels">
-        <span class="chcal-ch-label">예약처</span>
-        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="yeogi" checked> 여기어때</label>
-        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="nol" checked> 야놀자(놀)</label>
-        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="agoda" checked> 아고다</label>
-        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="naver" checked> 네이버</label>
-        <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="kkulstay" checked> 꿀스테이</label>
-        <button id="chcalChannelAll" class="chcal-ch all" type="button" aria-pressed="true" title="5개 예약처 전체 선택/해제">전체</button>
-      </div>
-
-      <div class="chcal-rules">
-        <div class="chcal-rule" data-type="deluxe">
-          <span class="chcal-type">디럭스</span>
-          <label class="chcal-field">판매
-            <select class="chcal-open" data-type="deluxe" aria-label="디럭스 판매 상태">
-              <option value="">변경 안 함</option>
-              <option value="open">열기</option>
-              <option value="close">닫기</option>
-            </select>
-          </label>
-          <label class="chcal-field">금액(원)
-            <input type="number" class="chcal-price" data-type="deluxe" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="디럭스 금액">
-          </label>
-          <label class="chcal-field">열어 둘 객실 수(개)
-            <input type="number" class="chcal-allot" data-type="deluxe" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="디럭스 열어 둘 객실 수">
-          </label>
+    <!-- 기간 일괄 변경 시트 — 기간(시작일~종료일)·평일/금/토 빠른 선택·달력에서 고른 날짜에
+         예약처 5곳 × 디럭스·미니룸·대실의 판매/금액/열어 둘 객실 수를 한 번에 저장한다.
+         저장은 StayOps(data/state.json)까지만 하고, 실제 파트너센터 반영은 실행 작업 큐를
+         가져간 실행기가 한다 — 화면은 반영됐다고 꾸미지 않는다. -->
+    <div id="channelCalendarCard" class="modal chv2-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="chv2SheetTitle">
+      <div class="modal-box chv2-sheet">
+        <div class="chv2-sheethead">
+          <h3 id="chv2SheetTitle">기간 일괄 변경</h3>
+          <button id="chv2SheetClose" class="chv2-x" type="button" aria-label="닫기">✕</button>
         </div>
-        <div class="chcal-rule" data-type="mini">
-          <span class="chcal-type">미니룸</span>
-          <label class="chcal-field">판매
-            <select class="chcal-open" data-type="mini" aria-label="미니룸 판매 상태">
-              <option value="">변경 안 함</option>
-              <option value="open">열기</option>
-              <option value="close">닫기</option>
-            </select>
-          </label>
-          <label class="chcal-field">금액(원)
-            <input type="number" class="chcal-price" data-type="mini" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="미니룸 금액">
-          </label>
-          <label class="chcal-field">열어 둘 객실 수(개)
-            <input type="number" class="chcal-allot" data-type="mini" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="미니룸 열어 둘 객실 수">
-          </label>
-        </div>
-        <div class="chcal-rule" data-type="dayuse">
-          <span class="chcal-type">대실</span>
-          <label class="chcal-field">판매
-            <select class="chcal-open" data-type="dayuse" aria-label="대실 판매 상태">
-              <option value="">변경 안 함</option>
-              <option value="open">열기</option>
-              <option value="close">닫기</option>
-            </select>
-          </label>
-          <label class="chcal-field">금액(원)
-            <input type="number" class="chcal-price" data-type="dayuse" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="대실 금액">
-          </label>
-          <label class="chcal-field">열어 둘 객실 수(개)
-            <input type="number" class="chcal-allot" data-type="dayuse" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="대실 열어 둘 객실 수">
-          </label>
-        </div>
-      </div>
+        <p class="hint">기간을 정하거나 아래 달력에서 날짜를 누른 뒤, 예약처·객실 타입별 판매·금액·열어 둘 객실 수를 한 번에 바꿉니다.</p>
 
-      <div class="chcal-actions">
-        <button id="chcalApplyBtn" class="btn-gold" type="button">선택 날짜(0일)에 일괄 적용</button>
-        <span id="chcalMsg" class="chcal-msg" role="status"></span>
+        <div class="chv2-range">
+          <label>시작일 <input type="date" id="chcalFrom" aria-label="기간 시작일"></label>
+          <label>종료일 <input type="date" id="chcalTo" aria-label="기간 종료일"></label>
+        </div>
+
+        <div class="chcal-nav">
+          <button id="chcalPrevBtn" class="nav-arrow" type="button" aria-label="이전 달">◀</button>
+          <span id="chcalMonthLabel" class="chcal-month" aria-live="polite">—</span>
+          <button id="chcalNextBtn" class="nav-arrow" type="button" aria-label="다음 달">▶</button>
+        </div>
+
+        <div class="chcal-quick" role="group" aria-label="빠른 날짜 선택">
+          <button id="chcalQuickWeekday" type="button" title="이 기간의 일~목요일을 한 번에 선택/해제">평일(일~목)</button>
+          <button id="chcalQuickFri" type="button" title="이 기간의 금요일을 한 번에 선택/해제">금</button>
+          <button id="chcalQuickSat" type="button" title="이 기간의 토요일을 한 번에 선택/해제">토</button>
+          <button id="chcalQuickAll" type="button" title="이 기간의 날짜를 한 번에 선택/해제">전체</button>
+          <button id="chcalQuickClear" class="btn-ghost" type="button" title="선택 모두 해제">해제</button>
+          <span id="chcalSelectedCount" class="chcal-count">선택 0일</span>
+        </div>
+
+        <div class="chcal-weekdays" aria-hidden="true">
+          <span class="wd0">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span class="wd5">금</span><span class="wd6">토</span>
+        </div>
+        <div id="chcalGrid" class="chcal-grid" role="group" aria-label="한 달 날짜 선택"></div>
+        <div class="chcal-legend">
+          <span class="chcal-bdg closed">닫힘</span>
+          <span class="chcal-bdg opened">열림</span>
+          <span class="chcal-bdg edited">수정</span>
+          <span class="hint inline">날짜를 누를 때마다 선택/해제됩니다.</span>
+        </div>
+
+        <h3 class="chcal-subtitle">일괄 적용</h3>
+
+        <div class="chcal-channels" id="chcalChannels">
+          <span class="chcal-ch-label">예약처</span>
+          <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="yeogi" checked> 여기어때</label>
+          <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="nol" checked> 야놀자</label>
+          <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="agoda" checked> 아고다</label>
+          <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="naver" checked> 네이버</label>
+          <label class="chcal-ch"><input type="checkbox" class="chcal-channel" value="kkulstay" checked> 꿀스테이</label>
+          <button id="chcalChannelAll" class="chcal-ch all" type="button" aria-pressed="true" title="5개 예약처 전체 선택/해제">전체</button>
+        </div>
+
+        <div class="chcal-rules">
+          <div class="chcal-rule" data-type="deluxe">
+            <span class="chcal-type">디럭스</span>
+            <label class="chcal-field">판매
+              <select class="chcal-open" data-type="deluxe" aria-label="디럭스 판매 상태">
+                <option value="">변경 안 함</option>
+                <option value="open">열기</option>
+                <option value="close">닫기</option>
+              </select>
+            </label>
+            <label class="chcal-field">금액(원)
+              <input type="number" class="chcal-price" data-type="deluxe" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="디럭스 금액">
+            </label>
+            <label class="chcal-field">열어 둘 객실 수(개)
+              <input type="number" class="chcal-allot" data-type="deluxe" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="디럭스 열어 둘 객실 수">
+            </label>
+          </div>
+          <div class="chcal-rule" data-type="mini">
+            <span class="chcal-type">미니룸</span>
+            <label class="chcal-field">판매
+              <select class="chcal-open" data-type="mini" aria-label="미니룸 판매 상태">
+                <option value="">변경 안 함</option>
+                <option value="open">열기</option>
+                <option value="close">닫기</option>
+              </select>
+            </label>
+            <label class="chcal-field">금액(원)
+              <input type="number" class="chcal-price" data-type="mini" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="미니룸 금액">
+            </label>
+            <label class="chcal-field">열어 둘 객실 수(개)
+              <input type="number" class="chcal-allot" data-type="mini" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="미니룸 열어 둘 객실 수">
+            </label>
+          </div>
+          <div class="chcal-rule" data-type="dayuse">
+            <span class="chcal-type">대실</span>
+            <label class="chcal-field">판매
+              <select class="chcal-open" data-type="dayuse" aria-label="대실 판매 상태">
+                <option value="">변경 안 함</option>
+                <option value="open">열기</option>
+                <option value="close">닫기</option>
+              </select>
+            </label>
+            <label class="chcal-field">금액(원)
+              <input type="number" class="chcal-price" data-type="dayuse" min="0" max="10000000" step="1000" inputmode="numeric" placeholder="변경 안 함" aria-label="대실 금액">
+            </label>
+            <label class="chcal-field">열어 둘 객실 수(개)
+              <input type="number" class="chcal-allot" data-type="dayuse" min="0" max="99" step="1" inputmode="numeric" placeholder="변경 안 함" aria-label="대실 열어 둘 객실 수">
+            </label>
+          </div>
+        </div>
+
+        <div class="chcal-actions">
+          <button id="chcalApplyBtn" class="btn-gold" type="button">선택 날짜(0일)에 일괄 적용</button>
+          <span id="chcalMsg" class="chcal-msg" role="status"></span>
+        </div>
+        <p class="hint">적용하면 판매 계획이 StayOps에 저장되고 실행 작업이 큐에 들어갑니다. 실제 파트너센터 반영은 로그인 세션을 가진 실행기가 작업을 가져간 뒤에 이뤄지며, 아직 반영되지 않은 것은 화면에도 반영으로 표시하지 않습니다.</p>
       </div>
-      <p class="hint">적용하면 판매 계획이 StayOps에 저장되고 실행 작업이 큐에 들어갑니다. 실제 파트너센터 반영은 로그인 세션을 가진 브리지가 작업을 가져간 뒤에 이뤄지며, 아직 반영되지 않은 것은 화면에도 반영으로 표시하지 않습니다.</p>
-    </section>
+    </div>
+
+    <!-- 달력에서 날짜 하나 고르기 -->
+    <div id="chvCalModal" class="modal chv2-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="chvCalTitle">
+      <div class="modal-box chv2-sheet small">
+        <div class="chv2-sheethead">
+          <h3 id="chvCalTitle">날짜 고르기</h3>
+          <button id="chvCalClose" class="chv2-x" type="button" aria-label="닫기">✕</button>
+        </div>
+        <div class="chcal-nav">
+          <button id="chvCalPrev" class="nav-arrow" type="button" aria-label="이전 달">◀</button>
+          <span id="chvCalMonth" class="chcal-month" aria-live="polite">—</span>
+          <button id="chvCalNext" class="nav-arrow" type="button" aria-label="다음 달">▶</button>
+        </div>
+        <div class="chcal-weekdays" aria-hidden="true">
+          <span class="wd0">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span class="wd5">금</span><span class="wd6">토</span>
+        </div>
+        <div id="chvCalGrid" class="chcal-grid chv2-pickgrid" role="group" aria-label="달력에서 날짜 고르기"></div>
+        <p class="hint">날짜를 누르면 그 날짜의 예약처 카드로 돌아갑니다.</p>
+      </div>
+    </div>
+
+    <!-- 예약처 금액 바로 수정 -->
+    <div id="chvPriceModal" class="modal chv2-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="chvPriceTitle">
+      <div class="modal-box chv2-sheet small">
+        <div class="chv2-sheethead">
+          <h3 id="chvPriceTitle">금액 수정</h3>
+          <button id="chvPriceClose" class="chv2-x" type="button" aria-label="닫기">✕</button>
+        </div>
+        <p id="chvPriceSub" class="hint"></p>
+        <form id="chvPriceForm" class="chv2-priceform">
+          <input type="number" id="chvPriceInput" inputmode="numeric" min="0" max="10000000" step="1000" aria-label="금액(원)">
+          <div class="chv2-pricechips">
+            <button type="button" data-price="50000">5만</button>
+            <button type="button" data-price="65000">6.5만</button>
+            <button type="button" data-price="70000">7만</button>
+            <button type="button" data-price="90000">9만</button>
+          </div>
+          <div class="chv2-priceacts">
+            <button type="submit" class="btn-gold">저장</button>
+            <button type="button" id="chvPriceCancel" class="btn-ghost">취소</button>
+          </div>
+          <span id="chvPriceMsg" class="chcal-msg" role="status"></span>
+        </form>
+      </div>
+    </div>
 
     <!-- 예약 목록: 기본 접힘 — 탭을 열면 제목 줄만 보이고, 누르면 펼쳐진다(2026-12-12 태경 님 요청) -->
     <section class="card bookings-card">
@@ -496,6 +564,6 @@
 <script src="daily-view.js?v=20261212l"></script>
 <script src="rules-view.js?v=20261212l"></script>
 <script src="touch-dnd.js?v=20261212l"></script>
-<script src="app.js?v=20261212l"></script>
+<script src="app.js?v=20261212m"></script>
 </body>
 </html>
