@@ -108,7 +108,8 @@ function emptySlot(id) {
     url: null,
     width: null,
     height: null,
-    at: null,
+    at: null,          // 서버가 프레임을 받은 시각(ms) — live 판정 기준
+    clientAt: null,    // 프런트 PC 가 보낸 원래 시각(ms) — 참고용(시계 오차 진단)
     bytes: 0,
     seq: 0,
     frames: 0,
@@ -303,11 +304,15 @@ class FrontViewerHub extends EventEmitter {
       this.rejectedFrames += 1;
       return;
     }
-    const at = msg.at ? Date.parse(msg.at) : NaN;
-    const atMs = Number.isFinite(at) ? at : this.now();
+    // 프런트 PC 의 시계가 서버보다 몇 분 느리면 PC 가 보낸 at 은 과거가 되어
+    // ageMs > staleFrameMs → live:false 로 오판한다. live 판정·표시 시각은
+    // 항상 **서버가 실제로 받은 시각**을 쓰고, PC 가 보낸 at 은 참고용(clientAt)으로만 남긴다.
+    const receivedAtMs = this.now();
+    const clientAt = msg.at ? Date.parse(msg.at) : NaN;
     slot.selected = true;
     slot.jpeg = jpeg;
-    slot.at = atMs;
+    slot.at = receivedAtMs;
+    slot.clientAt = Number.isFinite(clientAt) ? clientAt : null;
     slot.bytes = jpeg.length;
     slot.width = Number(msg.width) || slot.width;
     slot.height = Number(msg.height) || slot.height;
@@ -316,7 +321,7 @@ class FrontViewerHub extends EventEmitter {
     slot.note = null;
     slot.seq = Number(msg.seq) || slot.seq + 1;
     slot.frames += 1;
-    slot.stamps.push(atMs);
+    slot.stamps.push(receivedAtMs);
     if (slot.stamps.length > 16) slot.stamps.shift();
     this.emit('frame', { slot: id, jpeg, meta: this.slotView(id) });
   }
@@ -359,6 +364,7 @@ class FrontViewerHub extends EventEmitter {
       height: s.height || null,
       at: s.at ? new Date(s.at).toISOString() : null,
       atKst: kstHms(s.at),
+      clientAt: s.clientAt ? new Date(s.clientAt).toISOString() : null,
       ageMs,
       bytes: s.bytes || 0,
       seq: s.seq || 0,

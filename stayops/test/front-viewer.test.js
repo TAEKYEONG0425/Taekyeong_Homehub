@@ -190,6 +190,36 @@ test('프런트 화면: 허브는 연결이 없으면 409, 2번 창 제어는 40
   } finally { hub.close(); }
 });
 
+test('프런트 화면: PC 시계가 5분 느려 at 이 300초 과거여도 서버 수신 시각 기준으로 live: true 를 유지한다', () => {
+  // 서버 시각은 고정 — PC 가 보낸 at 만 5분(300초) 과거로 둔다.
+  const SERVER_NOW = Date.parse('2026-12-13T03:00:00.000Z');
+  const hub = hubMod.createHub({ token: 't', now: () => SERVER_NOW });
+  try {
+    hub.agent = {
+      id: 1, lastSeenAt: SERVER_NOW, hello: true,
+      conn: { send: () => true, close: () => {}, ping: () => {} },
+    };
+    const jpeg = fakeJpeg(0x55, 800).toString('base64');
+    const pcAt = new Date(SERVER_NOW - 300 * 1000).toISOString(); // 프런트 PC 시계가 5분 느림
+    hub._onFrame(hub.agent, { type: 'frame', slot: 'smp', seq: 1, at: pcAt, width: 720, height: 450, data: jpeg });
+    let view = hub.slotView('smp');
+    assert.equal(view.live, true, 'PC 시계가 느리다고 live:false 로 오판하면 안 된다');
+    assert.equal(view.ageMs, 0, '나이는 서버가 받은 시각 기준이어야 한다');
+    assert.equal(view.at, new Date(SERVER_NOW).toISOString(), 'at 은 서버 수신 시각');
+    assert.equal(view.clientAt, pcAt, 'PC 가 보낸 시각은 참고용으로만 남긴다');
+    // 반대쪽(PC 시계가 5분 빠름)도 서버 수신 시각을 쓴다.
+    hub._onFrame(hub.agent, { type: 'frame', slot: 'smp', seq: 2, at: new Date(SERVER_NOW + 300 * 1000).toISOString(), data: jpeg });
+    view = hub.slotView('smp');
+    assert.equal(view.live, true);
+    assert.equal(view.ageMs, 0);
+    // at 이 아예 없거나 깨져 있어도 서버 수신 시각으로 본다.
+    hub._onFrame(hub.agent, { type: 'frame', slot: 'smp', seq: 3, data: jpeg });
+    view = hub.slotView('smp');
+    assert.equal(view.live, true);
+    assert.equal(view.clientAt, null);
+  } finally { hub.close(); }
+});
+
 // ==== 2) 토큰 거부 ==========================================================
 test('프런트 화면: 잘못된 토큰으로는 붙지 못한다(401)', async () => {
   const before = (await api('/api/front-viewer/status')).body.connections;
