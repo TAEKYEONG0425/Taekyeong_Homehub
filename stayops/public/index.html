@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212n">
+<link rel="stylesheet" href="style.css?v=20261212o">
 </head>
 <body>
 <header class="app-header">
@@ -436,7 +436,8 @@
     <section class="card">
       <h2>경쟁가 대시보드</h2>
       <!-- 경쟁 숙소 가격은 서버가 여기어때 공개 검색에서 실시간으로 받아 옵니다.
-           [지금 가격 새로고침]은 실제 수집을 다시 돌리고, 실패하면 이전 수집분을 그대로 보여 줍니다. -->
+           매일 17:00(KST)에 서버 타이머가 저절로 한 번 받고(lib/competitor-schedule.js),
+           [지금 가격 새로고침]은 그 자리에서 즉시 다시 돌립니다. 실패하면 이전 수집분을 그대로 보여 줍니다. -->
       <p class="comp-lead" id="compMeta">아직 실시간 수집 전입니다.</p>
       <div class="comp-bar">
         <div class="comp-tabs" id="compTabs" role="tablist" aria-label="가격 기준">
@@ -581,15 +582,15 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212n"></script>
-<script src="business-day.js?v=20261212n"></script>
-<script src="board-meta.js?v=20261212n"></script>
-<script src="room-card.js?v=20261212n"></script>
-<script src="daily-view.js?v=20261212n"></script>
-<script src="rules-view.js?v=20261212n"></script>
-<script src="competitors-view.js?v=20261212n"></script>
-<script src="calendar-events-view.js?v=20261212n"></script>
-<script src="touch-dnd.js?v=20261212n"></script>
-<script src="app.js?v=20261212n"></script>
+<script src="unassigned-filter.js?v=20261212o"></script>
+<script src="business-day.js?v=20261212o"></script>
+<script src="board-meta.js?v=20261212o"></script>
+<script src="room-card.js?v=20261212o"></script>
+<script src="daily-view.js?v=20261212o"></script>
+<script src="rules-view.js?v=20261212o"></script>
+<script src="competitors-view.js?v=20261212o"></script>
+<script src="calendar-events-view.js?v=20261212o"></script>
+<script src="touch-dnd.js?v=20261212o"></script>
+<script src="app.js?v=20261212o"></script>
 </body>
 </html>

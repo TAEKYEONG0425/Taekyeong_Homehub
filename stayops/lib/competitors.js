@@ -31,7 +31,7 @@ const HAEMIL = {
 // 수집 설정 — 검색어·반경·요청 한도. 가격·거리 같은 '값'은 여기 없다.
 const COLLECTOR = {
   sourceName: '여기어때',
-  apiBase: 'https://www.yeogi.com/api/gateway/web-product-api/places/search',
+  apiBase: process.env.STAYOPS_COMPETITOR_API_BASE || 'https://www.yeogi.com/api/gateway/web-product-api/places/search',
   detailBase: 'https://www.yeogi.com/domestic-accommodations',
   keyword: '대구 동성로',
   radiusKm: 3,
