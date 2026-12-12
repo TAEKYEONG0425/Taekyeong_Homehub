@@ -4,7 +4,8 @@
 // No credentials are ever stored here.
 const fs = require('fs');
 const path = require('path');
-const { REAL_COMPETITORS, collectCompetitors } = require('./competitors');
+// 경쟁 숙소는 고정 스냅샷을 넣지 않는다 — 서버가 여기어때에서 실시간으로 받아
+// state.json에 저장하고, refresh 때마다 갱신한다(lib/competitors.js).
 // 채널 표기가 없는 예약(현장·전화)의 분류는 lib/calendar.js 한 곳에서만 한다.
 const { channelFromText } = require('./calendar');
 
@@ -45,9 +46,10 @@ function defaultState() {
       // 일반 규칙 루프에서는 건너뛰고 simulate()의 전용 처리에서 적용한다.
       { id: 'rule-5', enabled: true, name: '예약 15개 이상(잔여 1실 이하): 남은 채널 자동 닫기', threshold: 1, compare: '<=', scope: 'all', closeChannels: ['naver', 'yeogi', 'nol', 'kkulstay', 'agoda'], raisePct: 0, raiseKrw: 0, lowerPct: 0, autoBlock: true },
     ],
-    // 경쟁 모텔: 2026-12-11 수집한 동성로 실제 숙소 10곳 (lib/competitors.js).
-    // 가격은 확인된 값만, 미확인은 null(확인 불가). 구버전 샘플 5곳은 폐기.
-    competitors: JSON.parse(JSON.stringify(REAL_COMPETITORS)),
+    // 경쟁 숙소: 첫 실행 때 서버가 여기어때에서 실시간 수집해 채운다(빈 배열로 시작).
+    // 고정 가격·거리를 코드에 박아 두지 않는다. competitorMeta에 수집 시각·기준 날짜.
+    competitors: [],
+    competitorMeta: null,
     // 3단 메뉴(예약관리/객실관리/설정)용 설정 + 객실관리 로그.
     // externalUrls: 객실 화면 등 외부 URL을 설정에서 바꿀 수 있게 둔다.
     // partnerAccounts: 파트너센터 계정 (채널별 {loginId, password, updatedAt}).
@@ -98,16 +100,18 @@ function normalize(state) {
   if (!state.settings) state.settings = defaultState().settings;
   // v6: 구버전 샘플 경쟁 모텔('(샘플)' 이름)은 2026-12-11 수집한 실제 10곳으로
   // 교체한다. 사용자가 직접 추가한 경쟁 모텔은 유지한다.
+  // 구버전 '(샘플)' 항목은 버린다(고정 스냅샷으로 되돌리지 않는다 — 실시간 수집이 채운다).
   if (Array.isArray(state.competitors) && state.competitors.some((c) => /\(샘플\)/.test(c.name || ''))) {
-    const kept = state.competitors.filter((c) => !/\(샘플\)/.test(c.name || ''));
-    state.competitors = [...collectCompetitors().competitors, ...kept];
+    state.competitors = state.competitors.filter((c) => !/\(샘플\)/.test(c.name || ''));
   }
+  if (!('competitorMeta' in state)) state.competitorMeta = null;
   // 경쟁 모텔 필드 보강 (구버전·수동 추가분): 없는 필드는 null로 채운다.
   if (Array.isArray(state.competitors)) {
     for (const c of state.competitors) {
       if (!c.prices) c.prices = { weekday: null, weekend: null, sameDay: null };
       for (const k of ['weekday', 'weekend', 'sameDay']) if (!(k in c.prices)) c.prices[k] = null;
       if (!('distanceKm' in c)) c.distanceKm = null;
+      if (!('distanceM' in c)) c.distanceM = c.distanceKm == null ? null : Math.round(c.distanceKm * 1000);
       if (!('collectedAt' in c)) c.collectedAt = null;
       if (!('sourceUrl' in c)) c.sourceUrl = null;
     }

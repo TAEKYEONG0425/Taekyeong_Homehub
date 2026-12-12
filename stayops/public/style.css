@@ -846,18 +846,44 @@ h4{font-size:12px;font-weight:800}
 .embed .go{display:inline-block;background:var(--navy);color:#fff;border-radius:999px;padding:8px 15px;font-size:12px;font-weight:800;text-decoration:none}
 .embed-note{font-size:10.5px;color:var(--muted);margin-top:9px}
 
+/* ---------- 경쟁가 대시보드 ---------- */
+.comp-lead{font-size:11.5px;color:var(--muted);line-height:1.5;margin:2px 0 8px;word-break:keep-all}
+.comp-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+.comp-tabs{display:flex;gap:4px;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:3px}
+.comp-tab{border:0;background:transparent;color:var(--ink-2);font-size:12px;font-weight:800;padding:6px 11px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.comp-tab.active{background:var(--navy);color:#fff}
+.comp-radius{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ink-2);margin-left:auto}
+.comp-radius input{width:58px;padding:5px 7px;border:1px solid var(--line-strong);border-radius:9px;font-size:12px;text-align:right}
+.comp-btn{border:1px solid var(--line-strong);background:#fff;color:var(--ink);font-size:11.5px;font-weight:800;border-radius:999px;padding:7px 11px;cursor:pointer}
+.comp-btn-gold{border:0;background:linear-gradient(180deg,var(--gold-2),var(--gold));color:#3a2a00;font-size:11.5px;font-weight:900;border-radius:999px;padding:8px 12px;cursor:pointer;white-space:nowrap}
+.comp-btn-gold[disabled]{opacity:.6;cursor:default}
+.comp-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:0 0 10px}
+.comp-stat{background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:8px 9px;min-width:0}
+.comp-stat b{display:block;font-size:10px;color:var(--muted);font-weight:800;white-space:nowrap}
+.comp-stat span{display:block;font-size:13px;font-weight:900;color:var(--ink);margin-top:2px;word-break:keep-all}
+.comp-stat.hi{background:#FFF8E2;border-color:#EBD9A6}
+.comp-stat.hi span{color:#8a6400}
+.comp-summary{font-size:11.5px;color:var(--ink-2);line-height:1.6;margin:8px 0 0;word-break:keep-all}
+.comp-summary b{color:var(--ink)}
+#compTable td .comp-src{font-size:10px;color:var(--muted);margin-top:2px;line-height:1.35}
+#compTable td.comp-up{color:#c62828;font-weight:800}
+#compTable td.comp-down{color:#1d6fb8;font-weight:800}
+#compTable tr.comp-out td{opacity:.62}
+.comp-out{display:inline-block;font-size:9.5px;font-weight:800;color:#8a6a2c;background:#FFF3D6;border-radius:999px;padding:1px 6px;margin-left:4px;vertical-align:middle}
+
 /* ---------- 경쟁가 차트 ---------- */
-.chart{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;min-height:170px;background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:12px 12px 8px;margin:12px 0;overflow-x:auto}
-.chart .summary{flex:1 1 100%;margin:8px 0 0}
-.bar{flex:1 0 62px;min-width:62px;text-align:center;font-size:11px;display:flex;flex-direction:column;justify-content:flex-end}
-.bar .val{font-weight:800;font-size:11px;color:var(--ink-2)}
+.chart{position:relative;display:block;background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:12px 12px 10px;margin:12px 0 0;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.comp-bars{position:relative;display:flex;align-items:flex-end;gap:8px;min-width:100%;width:max-content;padding-bottom:2px}
+.bar{flex:0 0 64px;width:64px;text-align:center;font-size:11px;display:flex;flex-direction:column;justify-content:flex-end}
+.bar .val{font-weight:800;font-size:10.5px;color:var(--ink-2);white-space:nowrap}
 .barwrap{height:110px;display:flex;align-items:flex-end;justify-content:center}
-.bar i{display:block;background:var(--navy-2);border-radius:5px 5px 0 0;width:58%;min-height:2px}
+.bar i{display:block;background:var(--navy-2);border-radius:5px 5px 0 0;width:60%;min-height:3px}
 .bar.ours i{background:linear-gradient(180deg,var(--gold-2),var(--gold))}
-.bar .lbl{font-size:10px;color:var(--muted);line-height:1.3;margin-top:4px}
-.bar.ours .lbl{font-weight:800;color:var(--ink)}
-.avg-line{position:absolute;left:12px;right:12px;border-top:2px dashed #c62828;pointer-events:none}
-.avg-line span{position:absolute;right:0;top:-17px;font-size:10px;color:#c62828;background:#fff;padding:0 4px;white-space:nowrap;border-radius:4px}
+.bar .lbl{font-size:9.5px;color:var(--muted);line-height:1.28;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar .lbl em{font-style:normal;color:#9a9384;font-size:9px}
+.bar.ours .lbl{font-weight:900;color:var(--ink)}
+.avg-line{position:absolute;left:0;right:0;border-top:2px dashed #c62828;pointer-events:none}
+.avg-line span{position:absolute;right:2px;top:-16px;font-size:9.5px;color:#c62828;background:#fff;padding:0 4px;white-space:nowrap;border-radius:4px}
 
 /* ---------- .ics / details ---------- */
 .ics-card{padding:0}
@@ -992,9 +1018,20 @@ h4{font-size:12px;font-weight:800}
   .hint.inline{display:none}
   .tablewrap{margin:0 -12px}
   th,td{font-size:11px;padding:6px 8px}
-  .chart{padding:10px 8px 6px;gap:8px}
-  .bar{flex-basis:54px;min-width:54px;font-size:10px}
+  .chart{padding:10px 8px 8px;gap:8px}
+  .bar{flex:0 0 56px;width:56px;min-width:56px;font-size:10px}
   .barwrap{height:96px}
+  /* 경쟁가 대시보드: 390px·폴드7 접힘에서 탭·버튼이 한 줄을 넘지 않게 */
+  .comp-bar{gap:5px}
+  .comp-tab{padding:5px 9px;font-size:11.5px}
+  .comp-radius{margin-left:0;font-size:11px}
+  .comp-radius input{width:48px}
+  .comp-btn{padding:6px 9px;font-size:11px}
+  .comp-btn-gold{padding:7px 10px;font-size:11px}
+  .comp-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  .comp-stat span{font-size:12.5px}
+  .comp-summary{font-size:11px}
+  .comp-lead{font-size:11px}
   .form label{width:100%}
   .form input,.form select{width:100%}
   .form button{width:100%}

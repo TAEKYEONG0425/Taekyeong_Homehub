@@ -1,21 +1,83 @@
-// StayOps competitor tests — Node built-in only. Run: npm test (node --test test/)
-// Fresh server on a temp STATE_FILE, so the real data/state.json is untouched.
+// StayOps 경쟁가 테스트 — Node 내장 러너만 쓴다. 실행: npm test (node --test test/)
+//
+// 2026-12-12 개편: 경쟁 숙소는 코드에 박은 고정 스냅샷이 아니라 여기어때 공개 검색
+// API를 실제로 호출하는 수집기(lib/competitors.js)가 채운다. 이 파일은
+//  ① 수집기 파싱·후보 선정·통계 계산을 가짜 응답(오프라인)으로 검증하고,
+//  ② 실제 네트워크 수집은 test/competitors-live.test.js (STAYOPS_LIVE=1 일 때만)에서 본다.
+// 서버 테스트는 임시 STATE_FILE에 실제 수집 결과 모양의 데이터를 심어서 돌린다.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { REAL_COMPETITORS, HAEMIL, haversineKm, enrichCompetitors, competitorSummary, isLegacySample, collectCompetitors } = require('../lib/competitors');
+const {
+  HAEMIL, COLLECTOR, MODES, planDateBuckets, buildSearchUrl, parseSearchPayload,
+  mapItemToRecord, collectCompetitors, pickCompetitors, normalizeName, toCompetitor,
+  haversineKm, withDistance, enrichCompetitors, modeStats, competitorSummary,
+  isLegacySample, refreshCompetitors,
+} = require('../lib/competitors');
+const { defaultState, saveState } = require('../lib/store');
 
-const PORT = 3459;
+const PORT = 3461;
 const BASE = `http://127.0.0.1:${PORT}`;
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stayops-comp-test-'));
 const STATE_FILE = path.join(tmpDir, 'state.json');
 let proc;
 
+// ---- 가짜 여기어때 응답 (실제 응답 필드 이름 그대로) --------------------------
+// 해밀스테이 좌표에서 북쪽으로 조금씩 떨어진 숙소 12곳 + 우리 매물 1곳.
+const OFFSETS = [
+  { id: 1, name: '동성로 테스트모텔A', dLat: 0.0010, grade: '모텔', type: 'MOTEL' },
+  { id: 2, name: '동성로 테스트호텔B', dLat: 0.0020, grade: '호텔', type: 'NON_MOTEL' },
+  { id: 3, name: '테스트모텔C', dLat: 0.0030, grade: '모텔', type: 'MOTEL' },
+  { id: 4, name: '테스트호텔D 대구역점', dLat: 0.0040, grade: '모텔', type: 'MOTEL' },
+  { id: 5, name: '테스트모텔E', dLat: 0.0050, grade: '모텔', type: 'MOTEL' },
+  { id: 6, name: '테스트호텔F', dLat: 0.0060, grade: '호텔', type: 'NON_MOTEL' },
+  { id: 7, name: '테스트모텔G', dLat: 0.0070, grade: '모텔', type: 'MOTEL' },
+  { id: 8, name: '테스트호텔H', dLat: 0.0080, grade: '모텔', type: 'MOTEL' },
+  { id: 9, name: '테스트모텔I', dLat: 0.0090, grade: '모텔', type: 'MOTEL' },
+  { id: 10, name: '테스트호텔J', dLat: 0.0100, grade: '호텔', type: 'NON_MOTEL' },
+  { id: 11, name: '테스트모텔K', dLat: 0.0110, grade: '모텔', type: 'MOTEL' },
+  { id: 12, name: '테스트호텔L', dLat: 0.0120, grade: '모텔', type: 'MOTEL' },
+  { id: 13, name: '테스트 게스트하우스', dLat: 0.0005, grade: '게스트하우스', type: 'NON_MOTEL' },
+];
+const OUR_ID = 99;
+
+function fakeItem({ id, name, dLat, grade, type }, checkIn) {
+  // 날짜별 가격: 평일 40,000 + id*1,000 / 금·토는 1.5배 / 당일(오늘)은 1.2배
+  const dow = new Date(checkIn + 'T00:00:00Z').getUTCDay();
+  const base = 40000 + id * 1000;
+  const mult = dow === 5 || dow === 6 ? 1.5 : 1;
+  const price = Math.round(base * mult);
+  return {
+    meta: {
+      id, name, grade, category: 1,
+      address: { traffic: '중앙로역 도보 5분' },
+      review: { rate: 9.1, count: 100 + id },
+      location: { latitude: HAEMIL.lat + dLat, longitude: HAEMIL.lon },
+    },
+    room: { type, stay: { name: '스탠다드', label: { remain: null }, price: { discountPrice: price, totalPrice: price + 5000 } } },
+  };
+}
+
+// 여기어때 검색 API 대역 — URL의 checkIn을 보고 그 날짜 가격으로 응답한다.
+function fakeFetch(url) {
+  const q = new URL(url).searchParams;
+  const checkIn = q.get('checkIn');
+  const page = Number(q.get('page') || 1);
+  const items = page > 1 ? [] : [
+    ...OFFSETS.map((o) => fakeItem(o, checkIn)),
+    // 우리 매물: 해밀스테이와 같은 좌표
+    fakeItem({ id: OUR_ID, name: '동성로 해밀스테이', dLat: 0, grade: '모텔', type: 'MOTEL' }, checkIn),
+    // 가격 미확인(품절) 숙소 — 후보에서 빠져야 한다
+    { meta: { id: 50, name: '동성로 품절모텔', grade: '모텔', address: { traffic: null }, location: { latitude: HAEMIL.lat + 0.0007, longitude: HAEMIL.lon } }, room: { type: 'MOTEL', stay: { name: null, label: {}, price: null } } },
+  ];
+  return Promise.resolve({ ok: true, status: 200, json: async () => ({ timestamp: 1, body: { items }, pagination: { totalCount: items.length, totalPageCount: 1, currentPageViewSize: 30, currentPageNum: page } }) });
+}
+
 async function waitUp() {
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 60; i++) {
     try { const r = await fetch(BASE + '/api/status'); if (r.ok) return; } catch (_) {}
     await new Promise(r => setTimeout(r, 200));
   }
@@ -23,7 +85,7 @@ async function waitUp() {
 }
 function startServer() {
   proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), STATE_FILE },
+    env: { ...process.env, PORT: String(PORT), STATE_FILE, STAYOPS_COMPETITOR_AUTOCOLLECT: '0' },
     stdio: 'pipe',
   });
   return waitUp();
@@ -38,133 +100,225 @@ async function api(p, opts) {
 }
 const json = (o) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) });
 
-before(async () => { await startServer(); });
-after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+// ---- 수집기 단위 테스트 (오프라인) ------------------------------------------
 
-// ---- 수집 데이터 자체 검증 (단위) ----
-
-test('수집 스냅샷: 동성로 실제 숙소 10곳, 샘플 이름 없음', () => {
-  assert.equal(REAL_COMPETITORS.length, 10);
-  const names = REAL_COMPETITORS.map((c) => c.name);
-  assert.equal(new Set(names).size, 10, '이름 중복 없음');
-  for (const c of REAL_COMPETITORS) {
-    assert.ok(!/\(샘플\)/.test(c.name), c.name + ' — 샘플 이름이 남아 있음');
-    assert.ok(c.collectedAt, c.name + ' — 수집 시각 없음');
-    assert.ok(c.sourceName, c.name + ' — 출처 이름 없음');
-    assert.ok(c.prices && 'weekday' in c.prices && 'weekend' in c.prices && 'sameDay' in c.prices, c.name + ' — 가격 필드 누락');
+test('날짜 계획: 당일 / 다음 평일(월) / 다음 금 / 다음 토 (KST)', () => {
+  // 2026-12-12(토) 12:00 KST
+  const d = planDateBuckets(new Date('2026-12-12T03:00:00Z'));
+  assert.equal(d.sameDay.checkIn, '2026-12-12');
+  assert.equal(d.weekday.checkIn, '2026-12-14');
+  assert.equal(d.friday.checkIn, '2026-12-18');
+  assert.equal(d.saturday.checkIn, '2026-12-19');
+  for (const k of Object.keys(d)) {
+    assert.equal(new Date(d[k].checkOut + 'T00:00:00Z') - new Date(d[k].checkIn + 'T00:00:00Z'), 86400000, k + ' 체크아웃은 1박');
   }
-  // 가격 확인된 곳은 7곳, 전부 미확인인 곳은 3곳(MTM·동성로 스테이·랑데자뷰)
-  const noPrice = REAL_COMPETITORS.filter((c) => c.prices.weekday == null && c.prices.weekend == null && c.prices.sameDay == null);
-  assert.deepEqual(noPrice.map((c) => c.name).sort(), ['대구 동성로 MTM', '동성로 스테이', '랑데자뷰 대구동성로점'].sort());
-  // 확인된 가격은 전부 양의 정수, 지어낸 가격이 아님을 priceNote가 밝힌다
-  for (const c of REAL_COMPETITORS) {
-    for (const v of Object.values(c.prices)) assert.ok(v == null || (Number.isInteger(v) && v > 0), c.name + ' — 가격 값 이상: ' + v);
-  }
+  // 월요일 아침에 조회해도 '다음 월요일'을 쓴다(오늘 날짜를 평일 표본으로 쓰지 않음)
+  const mon = planDateBuckets(new Date('2026-12-14T00:30:00Z')); // 12-14 09:30 KST
+  assert.equal(mon.weekday.checkIn, '2026-12-21');
 });
 
-test('거리: 좌표 확인된 3곳만 haversine 값, 나머지는 null', () => {
-  const withCoords = REAL_COMPETITORS.filter((c) => c.lat != null && c.lon != null);
-  assert.equal(withCoords.length, 3);
-  for (const c of withCoords) {
-    const recomputed = haversineKm(HAEMIL.lat, HAEMIL.lon, c.lat, c.lon);
-    assert.ok(Math.abs(recomputed - c.distanceKm) < 0.05, `${c.name}: 저장 ${c.distanceKm} vs 재계산 ${recomputed.toFixed(2)}`);
+test('검색 URL: 실제 여기어때 API 주소·키워드·날짜가 들어간다', () => {
+  const d = planDateBuckets(new Date('2026-12-12T03:00:00Z'));
+  const url = new URL(buildSearchUrl(d.friday, 2));
+  assert.equal(url.origin + url.pathname, COLLECTOR.apiBase);
+  assert.equal(url.searchParams.get('keyword'), COLLECTOR.keyword);
+  assert.equal(url.searchParams.get('checkIn'), '2026-12-18');
+  assert.equal(url.searchParams.get('checkOut'), '2026-12-19');
+  assert.equal(url.searchParams.get('page'), '2');
+});
+
+test('응답 파싱: 숙박 판매가·좌표·등급을 꺼내고, 형식이 다르면 던진다', () => {
+  const item = fakeItem(OFFSETS[0], '2026-12-14');
+  const rec = mapItemToRecord(item);
+  assert.equal(rec.id, '1');
+  assert.equal(rec.name, '동성로 테스트모텔A');
+  assert.equal(rec.grade, '모텔');
+  assert.equal(rec.lat > HAEMIL.lat, true);
+  assert.equal(rec.salePrice, 41000);       // discountPrice(실판매가)를 쓴다
+  assert.equal(rec.listPrice, 46000);       // totalPrice(정가)도 보관
+  const parsed = parseSearchPayload({ body: { items: [item] }, pagination: { totalCount: 1, totalPageCount: 1 } });
+  assert.equal(parsed.items.length, 1);
+  assert.throws(() => parseSearchPayload({ body: {} }), /형식/);
+  assert.throws(() => parseSearchPayload(null), /형식/);
+});
+
+test('후보 선정: 가까운 순 10곳 · 가격 없는 곳·모텔/호텔 아닌 곳은 제외 · 중복 매물 하나로', () => {
+  const dates = planDateBuckets(new Date('2026-12-12T03:00:00Z'));
+  const recs = OFFSETS.map((o) => {
+    const r = mapItemToRecord(fakeItem(o, dates.weekday.checkIn));
+    return { ...r, prices: { weekday: 40000, friday: 60000, saturday: 60000, sameDay: 48000 } };
+  });
+  // 좌표는 같은데 이름만 다른 중복 매물(모텔/호텔 두 건으로 등록된 경우)
+  recs.push({ ...recs[0], id: '900', name: '테스트모텔A 호텔', grade: '호텔' });
+  const picked = pickCompetitors(recs);
+  assert.equal(picked.length, 10);
+  for (let i = 1; i < picked.length; i++) assert.ok(picked[i - 1].distanceM <= picked[i].distanceM, '가까운 순 정렬');
+  assert.ok(!picked.some((p) => p.name === '테스트 게스트하우스'), '게스트하우스 제외');
+  assert.equal(new Set(picked.map((p) => normalizeName(p.name))).size, 10, '중복 매물 제거');
+  // 네 날짜 중 하나라도 비면 그 숙소는 후보에서 빠진다(빈 칸을 만들지 않음)
+  const holey = recs.map((r, i) => (i === 0 ? { ...r, prices: { ...r.prices, saturday: null } } : r));
+  const pickedHoley = pickCompetitors(holey);
+  assert.equal(pickedHoley.length, 10);
+  assert.ok(!pickedHoley.some((p) => p.id === recs[0].id), '가격이 빈 숙소는 빠진다');
+  assert.equal(pickCompetitors([{ ...recs[0], prices: { weekday: 1, friday: 1, saturday: 1, sameDay: null } }]).length, 0);
+});
+
+test('수집기 전체(가짜 응답): 10곳 모두 거리(m)·평일/금·토/당일 가격이 비지 않는다', async () => {
+  const snap = await collectCompetitors({ now: new Date('2026-12-12T03:00:00Z'), fetchImpl: fakeFetch });
+  assert.equal(snap.count, 10);
+  assert.equal(snap.competitors.length, 10);
+  assert.ok(snap.meta.dates.weekday && snap.meta.dates.friday && snap.meta.dates.saturday);
+  for (const c of snap.competitors) {
+    assert.ok(c.distanceM > 0, c.name + ' 거리(m) 없음');
     assert.equal(c.distanceMethod, 'haversine');
+    for (const m of MODES) assert.ok(c.prices[m] > 0, `${c.name} ${m} 가격 없음`);
+    assert.ok(c.priceNote.includes('여기어때'), c.name + ' 출처 문구 없음');
+    assert.ok(c.sourceUrl.startsWith(COLLECTOR.detailBase + '/'), c.name + ' 출처 링크 없음');
+    assert.equal(c.verified, true);
   }
-  const noCoords = REAL_COMPETITORS.filter((c) => c.lat == null);
-  assert.equal(noCoords.length, 7);
-  for (const c of noCoords) assert.equal(c.distanceKm, null, c.name + ' — 좌표 없는데 거리가 있음');
+  // 우리 매물(같은 좌표의 해밀스테이)은 경쟁 목록에서 빠지고 ours로 들어간다
+  assert.ok(!snap.competitors.some((c) => c.name === '동성로 해밀스테이'));
+  assert.equal(snap.ours.listingName, '동성로 해밀스테이');
+  assert.ok(snap.ours.prices.weekday > 0 && snap.ours.prices.weekend > 0);
+  // 품절(가격 null) 숙소는 후보에서 빠진다
+  assert.ok(!snap.competitors.some((c) => c.name === '동성로 품절모텔'));
+  // 거리는 실제 haversine 값과 맞는다
+  const c0 = snap.competitors[0];
+  const recomputed = haversineKm(HAEMIL.lat, HAEMIL.lon, c0.lat, c0.lon) * 1000;
+  assert.ok(Math.abs(recomputed - c0.distanceM) <= 1, '거리 계산 일치');
 });
 
-test('가격 구분: 스타비앤비만 평일/주말 구분 가격 있음', () => {
-  const star = REAL_COMPETITORS.find((c) => c.name === '스타비앤비 동성로');
-  assert.equal(star.prices.weekday, 57000);
-  assert.equal(star.prices.weekend, 169000);
-  assert.equal(star.prices.sameDay, null);
-  // 나머지는 최저가 1개 또는 전부 null
-  for (const c of REAL_COMPETITORS) {
-    if (c.name === '스타비앤비 동성로') continue;
-    const priced = Object.values(c.prices).filter((v) => v != null);
-    assert.ok(priced.length <= 1, c.name + ' — 구분 가격이 2개 이상이면 출처를 밝혀야 함');
+test('통계: 평일/주말/당일 최저·평균·최고·추천가가 모두 계산된다', async () => {
+  const snap = await collectCompetitors({ now: new Date('2026-12-12T03:00:00Z'), fetchImpl: fakeFetch });
+  for (const m of MODES) {
+    const st = modeStats(snap.competitors, m, 3);
+    assert.equal(st.count, 10, m + ' 대상 10곳');
+    assert.ok(st.min > 0 && st.max >= st.min && st.avg > 0 && st.recommended > 0, m + ' 통계 비어 있음');
+    assert.equal(st.recommended, st.avg);
   }
+  const sum = competitorSummary(snap.competitors, 3, { ours: snap.ours, meta: snap.meta });
+  assert.equal(sum.count, 10);
+  assert.equal(sum.inRadiusCount, 10);
+  assert.equal(sum.unknownDistanceCount, 0);
+  assert.equal(sum.noPriceCount, 0);
+  for (const m of MODES) assert.ok(sum.stats[m].min != null && sum.stats[m].avg != null && sum.stats[m].max != null);
+  assert.ok(sum.ourListing && sum.ourListing.prices.weekday > 0);
+  assert.ok(sum.meta && sum.meta.dates.sameDay);
 });
 
-test('isLegacySample: 구버전 샘플 5곳 판정, 실제 10곳은 아님', () => {
+test('새로고침 교체: 손으로 추가한 숙소는 남고, 지난 수집분·옛 스냅샷은 새 값으로 바뀐다', async () => {
+  const snap = await collectCompetitors({ now: new Date('2026-12-12T03:00:00Z'), fetchImpl: fakeFetch });
+  const before = [
+    { id: 'YG1', name: '동성로 테스트모텔A', prices: { weekday: 1, weekend: 1, sameDay: 1 }, verified: true, live: true },
+    { id: 'YG777', name: '사라진 모텔', prices: { weekday: 30000, weekend: 40000, sameDay: 35000 }, verified: true, live: true },
+    { id: 'C1700000000000', name: '토요코인 대구 동성로', prices: { weekday: 57267 }, verified: true },
+    { id: 'M1', name: '손으로 추가한 모텔', prices: { weekday: 50000, weekend: 60000, sameDay: 55000 }, verified: false },
+  ];
+  const next = refreshCompetitors(before, snap);
+  assert.equal(next.filter((c) => c.verified === false).length, 1, '손입력 유지');
+  assert.ok(next.some((c) => c.name === '손으로 추가한 모텔'));
+  assert.ok(!next.some((c) => c.name === '사라진 모텔'), '이번 수집에 없는 지난 수집분은 뺀다');
+  assert.ok(!next.some((c) => c.name === '토요코인 대구 동성로'), '옛 고정 스냅샷은 뺀다');
+  assert.equal(next.filter((c) => c.live === true).length, 10);
+  assert.equal(next.length, 11);
+});
+
+test('isLegacySample: 구버전 (샘플) 5곳만 참', () => {
   assert.equal(isLegacySample([{ name: '하늘모텔 (샘플)' }, { name: '달빛모텔 (샘플)' }]), true);
-  assert.equal(isLegacySample(REAL_COMPETITORS), false);
+  assert.equal(isLegacySample([{ name: '동성로 MTM' }]), false);
   assert.equal(isLegacySample([]), false);
 });
 
-// ---- API 검증 (라이브 서버) ----
+test('enrichCompetitors: 반경 안/밖, 우리 가격 대비 차액', () => {
+  const ours = { prices: { weekday: 50000, weekend: 70000, sameDay: 60000 } };
+  const list = [
+    { id: 'A', name: 'A', distanceKm: 1.2, distanceM: 1200, prices: { weekday: 45000, weekend: 80000, sameDay: 60000 } },
+    { id: 'B', name: 'B', distanceKm: 4.5, distanceM: 4500, prices: { weekday: 55000, weekend: null, sameDay: 65000 } },
+    { id: 'C', name: 'C', distanceKm: null, distanceM: null, prices: { weekday: null, weekend: null, sameDay: null } },
+  ];
+  const out = enrichCompetitors(list, 3, ours);
+  assert.equal(out[0].inRadius, true);
+  assert.equal(out[1].inRadius, false);
+  assert.equal(out[2].inRadius, null);
+  assert.deepEqual(out[0].diff, { weekday: -5000, weekend: 10000, sameDay: 0 });
+  assert.equal(out[1].diff.weekend, null);
+});
 
-test('GET /api/competitors: 10곳 반환, 차액·반경 보강 포함', async () => {
+// ---- API 테스트 (임시 state에 실제 수집 결과 모양을 심고 서버를 띄운다) --------
+
+before(async () => {
+  const snap = await collectCompetitors({ now: new Date('2026-12-12T03:00:00Z'), fetchImpl: fakeFetch });
+  const state = defaultState();
+  state.competitors = snap.competitors;
+  state.competitorMeta = { ...snap.meta, ours: snap.ours };
+  saveState(STATE_FILE, state);
+  await startServer();
+});
+after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+test('GET /api/competitors: 10곳 · 거리(m)·세 날짜 가격·차액·반경 판정', async () => {
   const { status, body } = await api('/api/competitors');
   assert.equal(status, 200);
   assert.equal(body.length, 10);
   for (const c of body) {
-    assert.ok(c.diff && 'weekday' in c.diff, c.name + ' — diff 없음');
-    assert.ok('inRadius' in c, c.name + ' — inRadius 없음');
+    assert.ok(c.distanceM > 0, c.name + ' distanceM');
+    assert.equal(c.inRadius, true);
+    for (const m of MODES) assert.ok(c.prices[m] > 0, c.name + ' ' + m);
+    assert.ok(c.diff && 'weekday' in c.diff && 'weekend' in c.diff && 'sameDay' in c.diff);
   }
-  // 토요코인: 57,267 - 85,000 = -27,733
-  const toyoko = body.find((c) => c.name === '토요코인 대구 동성로');
-  assert.equal(toyoko.prices.weekday, 57267);
-  assert.equal(toyoko.diff.weekday, -27733);
-  assert.equal(toyoko.inRadius, null, '거리 미확인 → inRadius null');
-  // 좌표 확인된 3곳은 반경 3km 안
-  for (const name of ['대구 동성로 MTM', '동성로 스테이', '랑데자뷰 대구동성로점']) {
-    const c = body.find((x) => x.name === name);
-    assert.equal(c.inRadius, true, name + ' — 반경 안에 있어야 함');
-    assert.equal(c.diff.weekday, null, name + ' — 가격 미확인 → 차액 null');
-  }
-  // 스타비앤비 주말 차액: 169,000 - 85,000 = 84,000
-  const star = body.find((c) => c.name === '스타비앤비 동성로');
-  assert.equal(star.diff.weekend, 84000);
+  const first = body[0];
+  const sum = await api('/api/competitors/summary');
+  assert.equal(first.diff.weekday, first.prices.weekday - sum.body.ourListing.prices.weekday, '우리 매물 평일가 기준 차액');
 });
 
-test('GET /api/competitors?radiusKm=1: 거리 확인된 곳만 판정', async () => {
-  const { body } = await api('/api/competitors?radiusKm=1');
-  assert.equal(body.length, 10);
-  // 반경 1km 안에는 아무도 없음 (가장 가까운 MTM 1.08km)
-  assert.equal(body.filter((c) => c.inRadius === true).length, 0);
-  assert.equal(body.filter((c) => c.inRadius === null).length, 7);
-});
-
-test('GET /api/competitors/summary: 추천가 = 반경 안 평일가 평균', async () => {
+test('GET /api/competitors/summary: 최저·평균·최고·추천가 + 수집 시각·기준 날짜·우리 매물', async () => {
   const { status, body } = await api('/api/competitors/summary');
   assert.equal(status, 200);
   assert.equal(body.count, 10);
-  assert.equal(body.inRadiusCount, 3);
-  assert.equal(body.unknownDistanceCount, 7);
-  assert.equal(body.noPriceCount, 3);
-  // 반경 안 3곳은 모두 가격 미확인 → 추천가 없음 (평균을 지어내지 않음)
-  assert.equal(body.suggestedPrice, null);
-  assert.equal(body.ourBasePrice, 85000);
+  assert.equal(body.inRadiusCount, 10);
+  assert.equal(body.unknownDistanceCount, 0);
+  assert.equal(body.noPriceCount, 0);
+  for (const m of MODES) {
+    const st = body.stats[m];
+    assert.ok(st && st.min > 0 && st.avg > 0 && st.max >= st.min && st.recommended > 0, m + ' 통계 없음');
+  }
+  assert.ok(body.meta && body.meta.collectedAt && body.meta.dates.weekday);
+  assert.ok(body.ourListing && body.ourListing.prices.weekday > 0);
 });
 
-test('POST /api/competitors/refresh: 샘플을 실제 10곳으로 교체하고 영속', async () => {
-  const { status, body } = await api('/api/competitors/refresh', json({}));
-  assert.equal(status, 200);
-  assert.equal(body.refreshed, true);
-  assert.equal(body.count, 10);
-  const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-  assert.equal(saved.competitors.length, 10);
-  assert.ok(!saved.competitors.some((c) => /\(샘플\)/.test(c.name || '')));
+test('GET /api/competitors?radiusKm=1: 반경 밖으로 표시(값은 유지)', async () => {
+  const { body } = await api('/api/competitors?radiusKm=1');
+  assert.equal(body.length, 10);
+  assert.ok(body.some((c) => c.inRadius === false), '1km 밖 숙소가 반경 밖으로');
+  assert.ok(body.every((c) => c.prices.weekday > 0), '반경 밖이어도 가격은 그대로');
 });
 
-test('POST /api/competitors: 가격 모르면 null로 저장 (지어내지 않음)', async () => {
+test('POST /api/competitors/refresh: 성공하면 새 값으로 바뀌고, 실패하면 이전 데이터를 지킨다', async () => {
+  const before = (await api('/api/competitors')).body;
+  const r = await api('/api/competitors/refresh', json({}));
+  // 네트워크가 되는 곳에서는 200(실시간 수집), 막힌 곳에서는 502(이전 데이터 유지)
+  assert.ok([200, 502, 409].includes(r.status), '예상 밖 응답 ' + r.status);
+  const afterBody = (await api('/api/competitors')).body;
+  assert.equal(afterBody.length, 10, '새로고침 뒤에도 10곳');
+  for (const c of afterBody) {
+    assert.ok(c.distanceM > 0);
+    for (const m of MODES) assert.ok(c.prices[m] > 0, `${c.name} ${m} — 가격이 비면 안 된다`);
+  }
+  if (r.status === 502) {
+    assert.equal(r.body.keptPrevious, true);
+    assert.match(r.body.error, /여기어때/);
+    assert.equal(before.length, afterBody.length);
+  }
+});
+
+test('POST /api/competitors: 손으로 추가 — 값이 없으면 null로 저장하고 목록에 남는다', async () => {
   const { status, body } = await api('/api/competitors', json({ name: '테스트모텔2', distanceKm: 2.0 }));
   assert.equal(status, 201);
   assert.equal(body.prices.weekday, null);
   assert.equal(body.prices.weekend, null);
   assert.equal(body.prices.sameDay, null);
+  assert.equal(body.distanceM, 2000);
   assert.equal(body.verified, false);
-});
-
-test('collectCompetitors: 스냅샷 구조', () => {
-  const snap = collectCompetitors();
-  assert.equal(snap.count, 10);
-  assert.ok(snap.collectedAt);
-  assert.equal(snap.competitors.length, 10);
-  // 반환본을 바꿔도 원본 스냅샷이 오염되지 않음
-  snap.competitors[0].prices.weekday = 1;
-  assert.notEqual(REAL_COMPETITORS[0].prices.weekday, 1);
+  const list = (await api('/api/competitors')).body;
+  assert.ok(list.some((c) => c.name === '테스트모텔2'));
 });
