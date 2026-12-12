@@ -244,6 +244,10 @@ const channels = require('./lib/channels');
 const queue = require('./lib/channels/queue');
 // 채널 관리 '한 달 캘린더' — 날짜별·채널별·객실 타입별 판매 설정 저장(lib/channels/calendar.js).
 const channelCalendar = require('./lib/channels/calendar');
+// 실행기(sync job)가 실제 파트너센터에서 읽어 온 현황 — 몇 개 열려 있는지·얼마인지.
+const channelLive = require('./lib/channels/live');
+// 채널별 실행 능력(무엇이 자동 반영되는지) — 화면이 '-'로 표시할 근거.
+const channelSites = require('./lib/channels/executor/sites');
 const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 
 // ---- Helpers ---------------------------------------------------------------
@@ -1273,6 +1277,106 @@ const server = http.createServer(async (req, res) => {
         }),
       });
     }
+    // ---- 5개 예약처 실시간 현황(읽기 연동 결과) -------------------------------
+    // 태경 님 요청(#41623·#41632): "각 예약처별 몇 개 열려있는지 얼마에 열려있는지",
+    // "현황과 우리가 열고 닫을 것도". 실행기(sync 작업)가 파트너센터에서 읽어 저장한
+    // state.channelLive 를 날짜(또는 한 달) 기준으로 돌려준다. 절대 추측으로 채우지 않고,
+    // 읽은 값이 없으면 status:'unknown' 으로 돌려준다(화면은 '-' 표시).
+    if (p === '/api/channels/live-status' && req.method === 'GET') {
+      const date = url.searchParams.get('date') || businessToday();
+      const month = url.searchParams.get('month') || date.slice(0, 7);
+      const only = String(url.searchParams.get('channels') || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const now = Date.now();
+      const list = channels.LIST.filter((c) => only.length === 0 || only.includes(c.id));
+      const channelsOut = list.map((c) => {
+        const view = channelLive.channelView(state, c.id, { date, now });
+        const site = channelSites.byId(c.id);
+        const st = queue.channelStatus(state, c.id, { today: date });
+        return {
+          id: c.id, name: c.name, kind: c.kind, partnerUrl: c.partnerUrl,
+          capabilities: site ? site.capabilities : null,
+          hasSession: Boolean(st.hasSession),
+          lastSyncAt: st.lastSyncAt,
+          pendingJobs: st.pendingJobs,
+          ...view,
+        };
+      });
+      // 한 달 캘린더용 — 읽어 둔 날짜별 값(최근 것만).
+      const monthDays = {};
+      for (const c of list) {
+        const entry = (state.channelLive || {})[c.id];
+        if (!entry || !entry.days) continue;
+        for (const [d, day] of Object.entries(entry.days)) {
+          if (!d.startsWith(month)) continue;
+          monthDays[d] = monthDays[d] || {};
+          const open = (day.products || []).filter((x) => x.open === true).length;
+          const closed = (day.products || []).filter((x) => x.open === false).length;
+          const remaining = (day.products || []).reduce((a, x) => a + (x.remaining || 0), 0);
+          monthDays[d][c.id] = { open, closed, remaining, at: entry.at || null };
+        }
+      }
+      const totals = { remaining: 0, openTypes: 0, closedTypes: 0, live: 0, stale: 0, unknown: 0, sessionExpired: 0 };
+      for (const c of channelsOut) {
+        totals.remaining += c.summary.remaining || 0;
+        totals.openTypes += c.summary.openTypes || 0;
+        totals.closedTypes += c.summary.closedTypes || 0;
+        if (c.status === 'live') totals.live += 1;
+        else if (c.status === 'stale') totals.stale += 1;
+        else totals.unknown += 1;
+        if (c.error && /세션|로그인/.test(c.error)) totals.sessionExpired += 1;
+      }
+      return send(res, 200, {
+        ok: true, date, month, fetchedAt: new Date(now).toISOString(),
+        staleAfterSec: Math.round(channelLive.STALE_MS / 1000),
+        types: channelLive.TYPES.map((id) => ({ id, name: channelLive.TYPE_LABEL[id] })),
+        channels: channelsOut, monthDays, totals,
+        note: '파트너센터에서 실제로 읽어 온 값입니다. 읽은 값이 없으면 unknown("-")이고, 30분이 지나면 stale로 표시합니다.',
+      });
+    }
+    // 현황 새로고침 — 채널별 sync 작업을 큐에 넣는다(실행기가 실제로 읽는다).
+    if (p === '/api/channels/live-status/refresh' && req.method === 'POST') {
+      const body = await readJson(req);
+      const date = body.date || businessToday();
+      const targets = channels.resolve(body.channels);
+      if (targets.length === 0) return send(res, 400, { ok: false, error: '대상 채널이 없습니다.' });
+      const result = queue.createJobs(state, {
+        channels: targets, action: 'sync', date, approved: true,
+        requestedBy: body.requestedBy || 'ui', note: body.note || '실시간 현황 새로고침',
+      });
+      persist();
+      return send(res, 200, {
+        ok: true, date, jobs: result.created, skipped: result.skipped,
+        note: result.created.length
+          ? `${result.created.length}곳 현황 조회를 큐에 넣었습니다. 실행기가 파트너센터를 읽으면 화면 값이 채워집니다.`
+          : '이미 대기 중인 조회 작업이 있어 새로 만들지 않았습니다.',
+      });
+    }
+    // 채널별 로그인 세션 상태(화면 안내용).
+    if (p === '/api/channels/sessions' && req.method === 'GET') {
+      const dateParam = url.searchParams.get('date') || businessToday();
+      return send(res, 200, {
+        ok: true,
+        bridge: { bridgeId: state.bridge.bridgeId, lastSeenAt: state.bridge.lastSeenAt },
+        channels: channels.LIST.map((c) => {
+          const b = (state.bridge.channels || {})[c.id] || {};
+          const live = (state.channelLive || {})[c.id] || {};
+          const readiness = channelReadiness(c.id);
+          return {
+            id: c.id, name: c.name,
+            hasSession: Boolean(b.hasSession),
+            seenAt: b.seenAt || null,
+            lastSyncAt: b.lastSyncAt || null,
+            lastError: b.lastError || live.error || null,
+            configured: readiness.ready,
+            configuredSource: readiness.source,
+            session: live.session || null,
+            capabilities: (channelSites.byId(c.id) || {}).capabilities || null,
+            date: dateParam,
+          };
+        }),
+        note: '세션이 없으면 실행기는 session_expired 로 멈추고, 앱은 재로그인 안내를 띄웁니다.',
+      });
+    }
     // ---- 채널 관리 '한 달 캘린더' (2026-12-12 태경 님 요청) --------------------
     // 날짜별·채널별·객실 타입별로 저장된 판매 설정을 돌려준다. 읽기만 한다
     // (저장도 persist도 하지 않으므로 화면 새로고침만으로 rev가 오르지 않는다).
@@ -1504,6 +1608,14 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       try {
         const r = queue.completeJob(state, id, { leaseToken: body.leaseToken, ok: body.ok === true, applied: body.applied === true, evidence: body.evidence || null, error: body.error || null });
+        // 실행기가 실제로 읽어 온 현황을 state.channelLive 에 반영한다(없으면 아무 것도 하지 않는다).
+        const ev = body.evidence || null;
+        if (ev && ev.live) {
+          const ingested = channelLive.ingestEvidence(state, r.job.channel, ev);
+          if (ingested) channelControlLog.push({ at: new Date().toISOString(), channel: r.job.channel, action: 'live-sync', executor: 'executor', dryRun: false, applied: false, note: `현황 ${Object.keys((ev.live && ev.live.days) || {}).length}일 읽음` });
+        } else if (!body.ok && ev && ev.code === 'session_expired') {
+          channelLive.setError(state, r.job.channel, ev.error || '로그인 세션이 만료되었습니다.', { session: { ok: false, at: new Date().toISOString() } });
+        }
         persist();
         return send(res, 200, { ok: true, job: r.job });
       } catch (err) { return send(res, err.code === 'no_job' ? 404 : 409, { ok: false, error: err.message, code: err.code || 'complete_failed' }); }

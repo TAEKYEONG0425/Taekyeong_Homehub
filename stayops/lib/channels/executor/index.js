@@ -1,0 +1,199 @@
+// StayOps — 채널 실행기(executor).
+//
+// 하는 일: 큐의 작업 1건을 받아 → 그 채널의 파트너센터를 headless Chrome 으로 열고 →
+//          (필요하면 저장된 계정으로 로그인) → 읽기(sync) 또는 열기/닫기·금액·객실 수(bulk-apply 등)를 실행 →
+//          결과를 evidence 로 돌려준다.
+//
+// 원칙
+//  - 세션이 없으면 절대 추측하지 않고 code:'session_expired' 로 멈춘다(화면이 재로그인을 안내).
+//  - 쓰기는 사이트가 실제로 바뀐 것을 재조회로 확인한 경우에만 applied:true.
+//  - 브라우저는 작업마다 새로 띄우고 닫는다(haemil 1GB 메모리 보호).
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const cdp = require('./cdp');
+const pageAgent = require('./page-agent');
+const sites = require('./sites');
+
+const TYPES = ['deluxe', 'mini', 'dayuse'];
+
+function defaultDataDir() {
+  return process.env.STAYOPS_DATA_DIR
+    ? path.resolve(process.env.STAYOPS_DATA_DIR)
+    : path.resolve(__dirname, '..', '..', '..', 'data');
+}
+
+function readSecrets(dataDir) {
+  const file = process.env.CHANNEL_SECRETS_FILE
+    ? path.resolve(process.env.CHANNEL_SECRETS_FILE)
+    : path.join(dataDir, 'channel-secrets.json');
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) { return {}; }
+}
+
+function profileDir(dataDir, channelId) {
+  return path.join(dataDir, 'browser', channelId);
+}
+
+function screenshotDir(dataDir) {
+  return path.join(dataDir, 'evidence');
+}
+
+// 작업 → 타입별 규칙
+function rulesForJob(job, site) {
+  if (job.action === 'bulk-apply') return job.roomRules || {};
+  if (job.action === 'close-today') {
+    const out = {};
+    for (const t of TYPES) out[t] = { open: false };
+    return out;
+  }
+  if (job.action === 'open-today') {
+    const out = {};
+    for (const t of TYPES) out[t] = { open: true, allotment: job.remaining == null ? 1 : job.remaining };
+    return out;
+  }
+  return {};
+}
+
+// 실행 능력이 없는 항목을 골라낸다 — 안 되는 일은 저장 전에 막고 이유를 남긴다.
+function blockedTypes(site, rules) {
+  const caps = (site && site.capabilities) || {};
+  const out = [];
+  for (const [type, rule] of Object.entries(rules || {})) {
+    if (rule.price != null && !caps.price) { out.push({ type, need: 'price' }); continue; }
+    if (rule.allotment != null && !caps.allotment) { out.push({ type, need: 'allotment' }); continue; }
+    if (rule.open === false && !caps.close) { out.push({ type, need: 'close' }); continue; }
+    if (rule.open === true && !caps.open) { out.push({ type, need: 'open' }); continue; }
+  }
+  return out;
+}
+
+async function withPage(channelId, opts, fn) {
+  const dataDir = opts.dataDir || defaultDataDir();
+  const page = await cdp.launch({
+    executablePath: opts.chromePath,
+    userDataDir: profileDir(dataDir, channelId),
+    headless: opts.headless !== false,
+    log: opts.log || (() => {}),
+  });
+  try {
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: pageAgent.SOURCE });
+    await page.eval(pageAgent.SOURCE);
+    return await fn(page);
+  } finally {
+    try { await page.close(); } catch (_) { /* ignore */ }
+  }
+}
+
+// 로그인 보장: 세션이 죽었으면 저장된 계정으로 1회 시도.
+async function ensureSession(page, site, opts) {
+  const first = await site.isLoggedIn(page);
+  if (first.ok) return { ok: true, loggedIn: false, url: first.url };
+  const secrets = (opts.secrets || {})[site.id] || {};
+  if (!secrets.loginId || !secrets.password) {
+    return { ok: false, code: 'session_expired', error: first.reason || '로그인 세션이 없습니다.', hint: 'StayOps 설정 → 채널 파트너 계정에 아이디/비밀번호를 넣어 주세요.' };
+  }
+  const login = await site.login(page, { loginId: secrets.loginId, password: secrets.password });
+  if (!login || !login.ok) {
+    return { ok: false, code: 'session_expired', error: (login && login.reason) || first.reason || '로그인에 실패했습니다.', hint: '파트너센터에서 비밀번호/추가 인증을 확인해 주세요.' };
+  }
+  return { ok: true, loggedIn: true, url: login.url };
+}
+
+// 한 채널의 세션 상태만 확인(로그인 시도 없음)
+async function checkSession(channelId, opts = {}) {
+  const site = sites.byId(channelId);
+  if (!site) return { channel: channelId, ok: false, error: '알 수 없는 채널' };
+  try {
+    return await withPage(channelId, opts, async (page) => {
+      await page.goto(site.partnerUrl, { settleMs: 2500 });
+      const r = await site.isLoggedIn(page);
+      return { channel: channelId, name: site.name, ok: Boolean(r.ok), error: r.ok ? null : r.reason, url: r.url || (await page.url()) };
+    });
+  } catch (err) {
+    return { channel: channelId, name: site.name, ok: false, error: `브라우저 실행 실패: ${err.message}` };
+  }
+}
+
+async function runJob(job, opts = {}) {
+  const site = sites.byId(job.channel);
+  if (!site) return { ok: false, applied: false, error: `알 수 없는 채널입니다: ${job.channel}`, code: 'unknown_channel' };
+  const dataDir = opts.dataDir || defaultDataDir();
+  const secrets = opts.secrets || readSecrets(dataDir);
+  const month = String((job.dates && job.dates[0]) || job.date || '').slice(0, 7);
+  const startedAt = new Date().toISOString();
+  if (!/^\d{4}-\d{2}$/.test(month)) return { ok: false, applied: false, error: '날짜가 없습니다.', code: 'bad_date' };
+
+  let shot = null;
+  try {
+    return await withPage(job.channel, { ...opts, dataDir }, async (page) => {
+      const session = await ensureSession(page, site, { ...opts, secrets });
+      const baseEvidence = {
+        executor: `executor@${require('os').hostname()}`,
+        channel: site.id,
+        action: job.action,
+        startedAt,
+        checkedAt: new Date().toISOString(),
+        session: { ok: Boolean(session.ok), loggedIn: Boolean(session.loggedIn) },
+      };
+
+      if (!session.ok) {
+        shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-session.png`)).catch(() => null);
+        return {
+          ok: false, applied: false, code: 'session_expired',
+          error: `${site.name}: ${session.error}`,
+          evidence: { ...baseEvidence, code: 'session_expired', hint: session.hint || null, screenshot: shot },
+        };
+      }
+
+      // ---- 읽기 전용 동기화 ------------------------------------------------
+      if (job.action === 'sync') {
+        const read = await site.readMonth(page, { month, date: job.date });
+        shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-read.png`)).catch(() => null);
+        if (!read.ok) {
+          return { ok: false, applied: false, code: read.code || 'read_failed', error: read.error || '읽기 실패', evidence: { ...baseEvidence, code: read.code || 'read_failed', url: read.url || null, screenshot: shot } };
+        }
+        return {
+          ok: true, applied: false,
+          evidence: {
+            ...baseEvidence, url: read.url, source: read.source || 'executor', readOnly: true, screenshot: shot,
+            live: { month: read.month, days: read.days, url: read.url, source: read.source || 'executor', session: { ok: true, at: baseEvidence.checkedAt } },
+            summary: `${site.name} ${month} ${Object.keys(read.days).length}일 상태를 읽었습니다.`,
+          },
+        };
+      }
+
+      // ---- 쓰기(마감/열기/금액/객실 수) ------------------------------------
+      if (!opts.allowWrite) {
+        return { ok: false, applied: false, code: 'not_allowed', error: '쓰기 허용이 없는 실행기입니다.', evidence: baseEvidence };
+      }
+      const rules = rulesForJob(job, site);
+      const blocked = blockedTypes(site, rules);
+      if (blocked.length) {
+        const label = { deluxe: '디럭스', mini: '미니룸', dayuse: '대실' };
+        const need = { open: '열기', close: '닫기', price: '금액', allotment: '객실 수' };
+        return {
+          ok: false, applied: false, code: 'not_supported',
+          error: `${site.name}에서는 ${blocked.map((b) => `${label[b.type] || b.type} ${need[b.need] || b.need}`).join('·')} 자동 반영이 아직 지원되지 않습니다.`,
+          evidence: { ...baseEvidence, code: 'not_supported', capabilities: site.capabilities, blocked },
+        };
+      }
+      const result = await site.apply(page, { dates: job.dates || [job.date], rules, allowWrite: true, month });
+      shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-write.png`)).catch(() => null);
+      if (!result.ok) {
+        return { ok: false, applied: false, code: result.code || 'apply_failed', error: result.error || '적용 실패', evidence: { ...baseEvidence, code: result.code || 'apply_failed', screenshot: shot, partial: result.partial || null } };
+      }
+      return {
+        ok: true, applied: Boolean(result.applied),
+        evidence: { ...baseEvidence, ...result.evidence, screenshot: shot, url: (result.evidence && result.evidence.live && result.evidence.live.url) || site.partnerUrl },
+      };
+    });
+  } catch (err) {
+    return {
+      ok: false, applied: false, code: err.timeout ? 'timeout' : 'executor_error',
+      error: `${site.name}: ${err.message}`,
+      evidence: { executor: `executor@${require('os').hostname()}`, channel: site.id, action: job.action, startedAt, checkedAt: new Date().toISOString(), code: err.timeout ? 'timeout' : 'executor_error', detail: String(err.stack || err.message).slice(0, 800) },
+    };
+  }
+}
+
+module.exports = { runJob, checkSession, rulesForJob, blockedTypes, defaultDataDir, profileDir, readSecrets, TYPES };
