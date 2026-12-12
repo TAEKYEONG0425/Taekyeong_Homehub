@@ -122,7 +122,7 @@ class Page {
     return r && r.result ? r.result.value : undefined;
   }
 
-  async goto(url, { timeoutMs = 45000, settleMs = 800 } = {}) {
+  async goto(url, { timeoutMs = 45000, settleMs = 800, textWaitMs = 8000 } = {}) {
     this.log(`  goto ${url}`);
     await this.send('Page.navigate', { url }, { timeoutMs });
     const start = Date.now();
@@ -132,6 +132,16 @@ class Page {
         if (state === 'complete') break;
       } catch (_) { /* 새 문서 로딩 중 */ }
       await sleep(250);
+    }
+    // SPA(Vue·React)는 readyState=complete 뒤에 화면을 그린다 —
+    // 빈 화면을 증거로 남기지 않도록 본문 글자가 생길 때까지 조금 기다린다.
+    const textStart = Date.now();
+    while (Date.now() - textStart < textWaitMs) {
+      try {
+        const len = await this.eval('(document.body && document.body.innerText ? document.body.innerText.trim().length : 0)');
+        if (Number(len) > 30) break;
+      } catch (_) { /* 무시 */ }
+      await sleep(300);
     }
     if (settleMs) await sleep(settleMs);
     return this.url();
