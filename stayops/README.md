@@ -545,6 +545,12 @@ claim·complete·heartbeat·queue 는 모두 **401**로 거절한다(실수로 �
 - **로그인 진단**(`lib/channels/executor/guards.js`) — 캐파·2단계 인증(OTP)·계정 잠김 문구를 읽어
   `captcha_required` / `otp_required` / `account_locked` / `bad_credentials` / `login_failed`로 나눠 안내한다.
   캐파·OTP는 자동으로 풀지 않고 실행기 PC에서 직접 로그인하도록 멈춘다(비밀번호를 반복해 넣다 잠그는 일 방지).
+- **로그인 폼 실제 제출**(2026-12-12) — 네이버(`nid.naver.com/nidlogin.login`)는 로그인 버튼이
+  `<button type="button">` + JS 핸들러(`#loginBtn_row`, 숨은 `#loginBtn_column`)라서, 페이지 스크립트의
+  합성 클릭(`dispatchEvent(new MouseEvent('click'))`)으로는 **폼이 제출되지 않았다**(아이디·비밀번호가 채워진 채
+  `login_failed`). `helpers.submitLoginForm`이 **CDP 실제 마우스 클릭(`Input.dispatchMouseEvent`) →
+  `#pw` 포커스 + Enter(`Input.dispatchKeyEvent`) → `btn.click()` / `form.requestSubmit()` 폴백** 순서로 제출하고,
+  실패 증거는 페이지 본문 없이 `clicked`(누른 버튼)·`afterUrl`(클릭 후 주소)·`errorText`(오류 요소 글자) 세 가지만 남긴다.
 
 ### 브리지 실행 순서(금콩)
 

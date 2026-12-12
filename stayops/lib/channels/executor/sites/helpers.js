@@ -283,6 +283,280 @@ async function loginErrorText(page) {
   }
 }
 
+// ---- 로그인 폼 제출(실제 마우스 클릭 → Enter → JS 폴백) ------------------------
+// 2026-12-12 haemil 실서버: 네이버 nidlogin.login 은 아이디·비밀번호가 채워진 채
+// 로그인 화면에 그대로 남고 login_failed 가 났다. 원인은 **폼 제출이 일어나지 않은 것** —
+// 페이지 스크립트로 만든 합성 클릭(dispatchEvent(new MouseEvent('click')))은 브라우저가
+// 진짜 사용자 입력으로 보지 않아서, `<button type="button">` + JS 핸들러 구조의
+// 로그인 버튼에서는 아무 일도 일어나지 않는다.
+// 실제 네이버 화면(2026-12-12 브라우저로 확인): form[name=frmNIDLogin] 안에 #id·#pw 가 있고,
+//   로그인 버튼은 button#loginBtn_row(type=button, 보임) / button#loginBtn_column(숨김).
+//   → ① 버튼 중심 좌표를 구해 CDP 실제 마우스 클릭(Input.dispatchMouseEvent)
+//     ② 화면이 그대로면 #pw 포커스 + Enter 키(Input.dispatchKeyEvent)
+//     ③ 그래도 그대로면 btn.click() / form.requestSubmit() 폴백
+// 남기는 증거는 **어느 경로로 눌렀는지(clicked) · 클릭 후 URL(afterUrl) · 화면 오류 요소 글자(errorText)**
+// 세 가지뿐이다(페이지 본문 전체를 덤프하지 않는다).
+const LOGIN_SUBMIT_SELECTORS = ['#loginBtn_row', '#loginBtn_column', '#log\\.login', 'button[type="submit"]', 'input[type="submit"]'];
+const LOGIN_SUBMIT_LABELS = ['로그인', '로그인하기', 'Sign in', 'Log in'];
+// 화면의 '오류 안내' 요소만 고른다 — 보이는 것이고 글자가 짧은 것만(본문 덤프 방지).
+const LOGIN_ERROR_SELECTORS = ['#err_common', '.form_message.error', '.form_message', '[role="alert"]', '[class*="error_message"]', '[class*="error"]'];
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function submitLabel(sel, id, text) {
+  if (id) return `button#${id}`;
+  const t = String(text || '').slice(0, 20);
+  if (t) return `button:${t}`;
+  return `selector:${sel}`;
+}
+
+// 제출 버튼을 찾아 화면 좌표까지 돌려준다.
+// CSS 후보(네이버 #loginBtn_row 등)를 먼저 보고, 없으면 보이는 버튼 글자로 찾는다.
+// 반환: { ok:true, label, tag, id, text, x, y, w, h, disabled } 또는 { ok:false, seen:[보이는 버튼 글자…] }
+async function loginSubmitControl(page, { selectors = LOGIN_SUBMIT_SELECTORS, labels = LOGIN_SUBMIT_LABELS } = {}) {
+  const r = await page.eval(`(() => {
+    const selectors = ${JSON.stringify(selectors)};
+    const labels = ${JSON.stringify(labels)};
+    const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
+    const boxOf = (el) => {
+      if (!el || !el.getBoundingClientRect) return null;
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) { /* 무시 */ }
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) return null;
+      const st = getComputedStyle(el);
+      if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity || 1) <= 0.05) return null;
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+    };
+    const describe = (el, sel) => {
+      const box = boxOf(el);
+      if (!box) return null;
+      return {
+        ok: true, selector: sel, tag: el.tagName, id: el.id || '',
+        text: norm(el.innerText || el.value || '').slice(0, 30),
+        disabled: Boolean(el.disabled), ...box,
+      };
+    };
+    for (const sel of selectors) {
+      let el = null;
+      try { el = document.querySelector(sel); } catch (_) { el = null; }
+      if (!el) continue;
+      const d = describe(el, sel);
+      if (d) return d;
+    }
+    const nodes = [...document.querySelectorAll('button,a,[role="button"],input[type="submit"],input[type="button"]')].filter(__s.isVisible);
+    for (const label of labels) {
+      const want = norm(label);
+      const hit = nodes.find((n) => norm(n.innerText || n.value || '') === want)
+        || nodes.find((n) => norm(n.innerText || n.value || '').includes(want));
+      if (!hit) continue;
+      const d = describe(hit, 'text:' + want);
+      if (d) return d;
+    }
+    return { ok: false, seen: nodes.map((n) => norm(n.innerText || n.value || '')).filter(Boolean).slice(0, 12) };
+  })()`);
+  if (r && r.ok) {
+    return { ...r, label: submitLabel(r.selector, r.id, r.text) };
+  }
+  return { ok: false, seen: (r && r.seen) || [] };
+}
+
+// 입력칸에 포커스를 준다(Enter 제출용). 반환: { ok, label }
+async function focusField(page, { selectors = ['#pw', 'input[type="password"]'] } = {}) {
+  const r = await page.eval(`(() => {
+    const selectors = ${JSON.stringify(selectors)};
+    for (const sel of selectors) {
+      let el = null;
+      try { el = document.querySelector(sel); } catch (_) { el = null; }
+      if (!el || !__s.isVisible(el)) continue;
+      try { el.focus(); } catch (_) { /* 무시 */ }
+      return { ok: document.activeElement === el, label: el.id ? '#' + el.id : sel, tag: el.tagName };
+    }
+    return { ok: false };
+  })()`);
+  return r && typeof r === 'object' ? r : { ok: false };
+}
+
+// 마지막 수단 — 페이지 안에서 버튼.click() → form.requestSubmit()/form.submit().
+async function jsSubmitLogin(page, { selectors = LOGIN_SUBMIT_SELECTORS, labels = LOGIN_SUBMIT_LABELS } = {}) {
+  const r = await page.eval(`(() => {
+    const selectors = ${JSON.stringify(selectors)};
+    const labels = ${JSON.stringify(labels)};
+    const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
+    const findBtn = () => {
+      for (const sel of selectors) {
+        let el = null;
+        try { el = document.querySelector(sel); } catch (_) { el = null; }
+        if (el && __s.isVisible(el)) return el;
+      }
+      const nodes = [...document.querySelectorAll('button,a,[role="button"],input[type="submit"],input[type="button"]')].filter(__s.isVisible);
+      for (const label of labels) {
+        const want = norm(label);
+        const hit = nodes.find((n) => norm(n.innerText || n.value || '') === want)
+          || nodes.find((n) => norm(n.innerText || n.value || '').includes(want));
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const btn = findBtn();
+    if (btn) {
+      __s.clickEl(btn);
+      return { clicked: 'js-click', target: btn.id ? 'button#' + btn.id : norm(btn.innerText || btn.value || '').slice(0, 20) };
+    }
+    const form = document.querySelector('form');
+    if (form && typeof form.requestSubmit === 'function') {
+      try { form.requestSubmit(); return { clicked: 'requestSubmit', target: form.getAttribute('name') || form.getAttribute('id') || 'form' }; } catch (_) { /* 아래로 */ }
+    }
+    if (form && typeof form.submit === 'function') {
+      try { form.submit(); return { clicked: 'form-submit', target: form.getAttribute('name') || form.getAttribute('id') || 'form' }; } catch (_) { /* 없음 */ }
+    }
+    return { clicked: null };
+  })()`);
+  return r && typeof r === 'object' ? r : { clicked: null };
+}
+
+// 제출 직후 화면 상태 — 주소·비밀번호칸 유무·**오류 요소 글자만**.
+// 본문 전체(innerText)는 읽지 않는다: evidence 가 길어지고 민감한 글자가 섞인다.
+async function loginSubmitState(page, { errorSelectors = LOGIN_ERROR_SELECTORS } = {}) {
+  let r = null;
+  try {
+    r = await page.eval(`(() => {
+      const errorSelectors = ${JSON.stringify(errorSelectors)};
+      const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
+      const seen = new Set();
+      const texts = [];
+      for (const sel of errorSelectors) {
+        let list = [];
+        try { list = [...document.querySelectorAll(sel)]; } catch (_) { list = []; }
+        for (const el of list) {
+          if (!__s.isVisible(el)) continue;
+          const t = norm(el.innerText || el.textContent || '');
+          if (!t || t.length > 120 || seen.has(t)) continue;
+          seen.add(t);
+          texts.push(t);
+        }
+      }
+      return {
+        url: location.href,
+        hasPassword: !!document.querySelector('input[type="password"]'),
+        errorText: texts.slice(0, 3).join(' / ').slice(0, 200) || null,
+      };
+    })()`);
+  } catch (_) {
+    // 제출 직후 페이지가 이동 중이면 eval 이 실패한다 — 던지지 않고 '모름'으로 돌려준다.
+    return { url: null, hasPassword: null, errorText: null, moving: true };
+  }
+  if (r && typeof r === 'object') return r;
+  return { url: null, hasPassword: null, errorText: null };
+}
+
+// 로그인 폼 제출 — 실제 마우스 클릭 → Enter → JS 폴백 순서로 시도하고,
+// 어느 경로로 눌렀는지·클릭 후 URL·오류 요소 글자를 돌려준다.
+// 반환: { clicked, method, attempts, afterUrl, errorText, changed }
+//   clicked  예) 'mouse:button#loginBtn_row' / 'enter:#pw' / 'js-click' / 두 개를 이어 붙인 값 / null
+async function submitLoginForm(page, {
+  selectors = LOGIN_SUBMIT_SELECTORS,
+  labels = LOGIN_SUBMIT_LABELS,
+  passwordSelector = '#pw',
+  waitMs = 8000,
+  pollMs = 400,
+} = {}) {
+  const attempts = [];
+  const before = await loginSubmitState(page);
+  const startUrl = before.url;
+  // 가짜 페이지(단위 테스트)는 page.send 가 없다 — 실제 입력을 보낼 수 없으니 기다리지 않고 JS 폴백으로 간다.
+  const canReal = typeof page.send === 'function';
+  let target = { ok: false, seen: [] };
+  try { target = await loginSubmitControl(page, { selectors, labels }); } catch (_) { target = { ok: false, seen: [] }; }
+  let clicked = null;
+  let method = null;
+
+  const waitChanged = async (ms) => {
+    const deadline = Date.now() + ms;
+    let last = before;
+    while (Date.now() < deadline) {
+      await sleepMs(pollMs);
+      last = await loginSubmitState(page);
+      // 페이지가 이동 중(eval 실패)이면 제출이 일어난 것으로 본다.
+      if (last.moving) return { changed: true, state: last };
+      if (last.url !== startUrl || last.errorText || last.hasPassword === false) return { changed: true, state: last };
+    }
+    return { changed: false, state: last };
+  };
+
+  // ① 실제 마우스 클릭(사람이 누르는 것과 같은 신뢰된 입력)
+  if (canReal && target.ok) {
+    const x = Math.round(target.x);
+    const y = Math.round(target.y);
+    try {
+      if (typeof page.mouseClick === 'function') await page.mouseClick(x, y);
+      else {
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+        await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+      }
+      clicked = `mouse:${target.label}`;
+      method = 'mouse';
+      attempts.push({ how: 'mouse', target: target.label, x, y });
+      const w = await waitChanged(waitMs);
+      if (w.changed) return { clicked, method: 'mouse', attempts, afterUrl: w.state.url, errorText: w.state.errorText, changed: true };
+    } catch (err) {
+      attempts.push({ how: 'mouse', error: String((err && err.message) || err).slice(0, 120) });
+    }
+  } else if (!target.ok) {
+    attempts.push({ how: 'mouse', skipped: 'submit_button_not_found', seen: target.seen || [] });
+  } else {
+    attempts.push({ how: 'mouse', skipped: 'page.send 없음(실제 입력 불가)' });
+  }
+
+  // ② 비밀번호 칸 포커스 + Enter
+  if (canReal) {
+    let focused = { ok: false };
+    try { focused = await focusField(page, { selectors: [passwordSelector, 'input[type="password"]'] }); } catch (_) { focused = { ok: false }; }
+    if (focused.ok) {
+      try {
+        if (typeof page.pressKey === 'function') await page.pressKey('Enter');
+        else {
+          const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' };
+          await page.send('Input.dispatchKeyEvent', { type: 'keyDown', ...enter });
+          await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter, text: undefined, unmodifiedText: undefined });
+        }
+        clicked = clicked ? `${clicked}|enter` : `enter:${focused.label}`;
+        method = 'enter';
+        attempts.push({ how: 'enter', field: focused.label });
+        const w = await waitChanged(Math.max(2000, Math.round(waitMs / 2)));
+        if (w.changed) return { clicked, method: 'enter', attempts, afterUrl: w.state.url, errorText: w.state.errorText, changed: true };
+      } catch (err) {
+        attempts.push({ how: 'enter', error: String((err && err.message) || err).slice(0, 120) });
+      }
+    } else {
+      attempts.push({ how: 'enter', skipped: 'password_field_not_found' });
+    }
+  }
+
+  // ③ 페이지 안 폴백 — btn.click() / form.requestSubmit()
+  let fb = { clicked: null };
+  try { fb = await jsSubmitLogin(page, { selectors, labels }); } catch (_) { fb = { clicked: null }; }
+  if (fb && fb.clicked) {
+    clicked = clicked ? `${clicked}|${fb.clicked}` : fb.clicked;
+    method = fb.clicked;
+    attempts.push({ how: fb.clicked, target: fb.target || null });
+    if (canReal) {
+      const w = await waitChanged(Math.max(2000, Math.round(waitMs / 2)));
+      return { clicked, method: fb.clicked, attempts, afterUrl: w.state.url, errorText: w.state.errorText, changed: w.changed };
+    }
+  }
+
+  const after = await loginSubmitState(page);
+  return {
+    clicked: clicked || null,
+    method,
+    attempts,
+    afterUrl: after.url || startUrl || null,
+    errorText: after.errorText || null,
+    changed: Boolean(after.url && startUrl && after.url !== startUrl) || Boolean(after.errorText) || after.hasPassword === false,
+  };
+}
+
 // 지금 화면의 증거(버튼 글자·본문 앞부분·주소) — 실패했을 때 그대로 남긴다.
 async function evidence(page) {
   try {
@@ -442,4 +716,10 @@ async function confirmDialog(page, labels = ['확인', '적용', '저장', '예'
   return Boolean(clicked);
 }
 
-module.exports = { clickByText, chooseToggle, fillNear, fillRow, fillLogin, loginErrorText, evidence, evidenceLine, selectDays, clickInDay, confirmDialog, PANEL_SCOPE };
+module.exports = {
+  clickByText, chooseToggle, fillNear, fillRow, fillLogin, loginErrorText, evidence, evidenceLine,
+  selectDays, clickInDay, confirmDialog, PANEL_SCOPE,
+  // 로그인 폼 실제 제출(네이버 nidlogin.login 처럼 합성 클릭으로 제출되지 않는 화면)
+  loginSubmitControl, submitLoginForm, loginSubmitState, focusField, jsSubmitLogin,
+  LOGIN_SUBMIT_SELECTORS, LOGIN_SUBMIT_LABELS, LOGIN_ERROR_SELECTORS,
+};
