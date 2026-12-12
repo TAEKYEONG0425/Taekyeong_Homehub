@@ -172,6 +172,7 @@ button.kpi{cursor:pointer}
 .maintab.active{background:linear-gradient(145deg,var(--gold-2),var(--gold));color:#3A2B08;box-shadow:0 3px 10px -4px rgba(201,162,74,.8)}
 .subtabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:9px 0 2px}
 .subtabs::-webkit-scrollbar{display:none}
+.tab-short{display:none}
 .tab{background:#FFFDF8;border:1px solid #E4D6BC;color:#6B5D45;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
 .tab.active{background:#FFFDF8;border-color:var(--gold);color:#5A420F;font-weight:800;box-shadow:0 2px 8px -5px rgba(150,110,30,.55)}
 
@@ -981,8 +982,13 @@ h4{font-size:12px;font-weight:800}
   /* 이름을 숨기지 않는다 — '303 김…' 처럼 호실+이름을 같은 분량으로 말줄임(밤 수·태그만 숨김) */
   .wc-nights,.wc-tag{display:none}
   .legend{display:none}
-  .subtabs{display:none}
-  .view-pill{display:inline-flex}
+  /* 보기 드롭다운 대신 4개 탭을 한 줄 4칸으로 펼친다(태경 님 2026-12-12) */
+  .subtabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;overflow:visible;padding:8px 0 0}
+  .subtabs .tab{padding:6px 2px;font-size:11px;border-radius:10px;text-align:center;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .subtabs .tab-full{display:none}
+  .subtabs .tab-short{display:inline}
+  .toolbar{display:none}
+  .view-pill{display:none}
   #addOpenBtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;margin-left:auto;border-radius:50%;font-size:17px;font-weight:900;flex:none;line-height:1}
   #addOpenBtn .btn-label{display:none}
   .fab{display:none}

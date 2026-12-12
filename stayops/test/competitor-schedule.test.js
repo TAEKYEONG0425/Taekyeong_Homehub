@@ -90,6 +90,17 @@ test('사람이 읽는 표기 — 남은 시간·KST 시각', () => {
   assert.equal(S.formatKst(kst('2026-12-13 17:00')), '2026-12-13 17:00');
 });
 
+test('자동 수집 켜기/끄기 — 운영 STATE_FILE 은 켜지고, 테스트용 임시 STATE_FILE 은 꺼진다', () => {
+  // 2026-12-12 전에는 STATE_FILE 이 있으면 무조건 꺼져서, /etc/stayops.env 가 STATE_FILE 을
+  // 넘기는 운영(haemil)에서 3시간 수집도 한 번도 안 돌았다. 매일 17:00 도 그대로 죽었을 것.
+  const tmp = '/tmp';
+  assert.equal(S.autoCollectEnabled({}, { tmpdir: tmp }), true);
+  assert.equal(S.autoCollectEnabled({ STATE_FILE: '/home/ubuntu/stayops/data/state.json' }, { tmpdir: tmp }), true);
+  assert.equal(S.autoCollectEnabled({ STATE_FILE: '/tmp/stayops-test-abcd/state.json' }, { tmpdir: tmp }), false);
+  assert.equal(S.autoCollectEnabled({ STAYOPS_COMPETITOR_AUTOCOLLECT: '0', STATE_FILE: '/home/ubuntu/stayops/data/state.json' }, { tmpdir: tmp }), false);
+  assert.equal(S.autoCollectEnabled({ STAYOPS_COMPETITOR_AUTOCOLLECT: '1', STATE_FILE: '/tmp/x/state.json' }, { tmpdir: tmp }), true);
+});
+
 // ---- ② 서버 타이머 (가짜 여기어때) -------------------------------------------
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stayops-daily17-test-'));
