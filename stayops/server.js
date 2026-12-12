@@ -17,6 +17,7 @@ const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boa
 const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
+const calevents = require('./lib/calevents');
 const { enrichCompetitors, competitorSummary, refreshCompetitors, collectCompetitors } = require('./lib/competitors');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
@@ -195,6 +196,42 @@ function persist() {
   saveState(STATE_FILE, state);
   // 저장이 끝났으니 다른 화면에 알린다 — SSE가 없거나 실패해도 저장은 그대로 성공이다.
   try { broadcastStateChanged(); } catch (_) { /* 알림 실패는 무시 */ }
+}
+// ---- 구글 캘린더 일반 일정(예약이 아닌 일정) ---------------------------------
+// lib/calevents.js 가 골라 담은 일정을 state.generalEvents 에 저장하고,
+// 선택한 날짜에 걸리는 것만 API·화면에 돌려준다.
+//  - 예약·연장 표시 일정은 여기에 들어오지 않는다(예약 쪽이 맡는다).
+//  - 캘린더 동기화(/api/calendar/sync·/api/calendar/webhook-sync)가 올 때마다 갱신되고,
+//    state.json 에 저장되므로 서버를 다시 켜도 마지막으로 읽은 일정이 남는다.
+function generalEventStore() {
+  const st = state.generalEvents;
+  if (!st || typeof st !== 'object' || !Array.isArray(st.events)) return { at: null, window: null, events: [] };
+  return st;
+}
+function generalEventsFor(date) {
+  return calevents.eventsOn(generalEventStore().events, date);
+}
+function saveGeneralEvents(events, win) {
+  const store = calevents.mergeStore(generalEventStore(), { events, window: win || null, now: new Date() });
+  state.generalEvents = store;
+  return store;
+}
+// 동기화 응답에 넣는 요약 — 저장을 했는지(dryRun)와 관계없이 같은 모양으로 돌려준다.
+function generalEventsSummary(events, { dryRun = false, win = null, store = null } = {}) {
+  if (dryRun) {
+    const preview = calevents.collect(events);
+    const kept = generalEventStore();
+    return {
+      dryRun: true, saved: 0, preview: preview.events.length,
+      skipped: preview.skipped, total: kept.events.length, at: kept.at || null,
+    };
+  }
+  const saved = store || saveGeneralEvents(events, win);
+  const last = saved.lastSync || {};
+  return {
+    dryRun: false, saved: last.saved == null ? 0 : last.saved,
+    skipped: last.skipped || {}, total: saved.events.length, at: saved.at || null,
+  };
 }
 // 파트너 계정은 응답·로그에 절대 평문으로 나가지 않는다.
 // settings를 외부에 줄 때는 비밀번호를 빼고 마스킹된 형태만 준다.
@@ -1310,10 +1347,28 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/status') {
       const today = businessToday();
+      // ?date=YYYY-MM-DD — 화면이 보고 있는 날짜(주간 달력 선택일)의 일반 일정을 함께 준다.
+      const statusDate = calevents.isoDate(url.searchParams.get('date')) || today;
+      const genStore = generalEventStore();
+      const genEvents = generalEventsFor(statusDate);
       const over = overbookedIds();
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
+      // ?date= 로 받은 날짜의 일반 일정(예약이 아닌 구글 캘린더 일정 — 점검·청소·비품·메모성)도 함께 준다.
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
+    }
+    // ---- 일반 일정(예약이 아닌 캘린더 일정) 한 날짜치 ---------------------------
+    // GET /api/calendar-events?date=YYYY-MM-DD
+    //   → { ok, date, count, events:[{id,title,date,endDate,startTime,endTime,allDay,location,description}], syncedAt }
+    // 날짜를 비우면 오늘(영업일 기준). 종일 일정이 먼저, 그 다음 시작 시각 순.
+    if (p === '/api/calendar-events' && req.method === 'GET') {
+      const day = calevents.isoDate(url.searchParams.get('date')) || businessToday();
+      const store = generalEventStore();
+      const events = calevents.eventsOn(store.events, day);
+      return send(res, 200, {
+        ok: true, date: day, count: events.length, events,
+        syncedAt: store.at || null, total: store.events.length, window: store.window || null,
+      });
     }
     if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
@@ -2541,10 +2596,15 @@ const server = http.createServer(async (req, res) => {
       const blockDates = [...new Set(created.flatMap(b => b.kind === 'dayuse' ? [b.checkIn] : datesInRange(b.checkIn, b.checkOut)))];
       const blockChanges = refreshAutoBlocks(blockDates);
       if (blockChanges.length) persist();
+      // 예약이 아닌 일정(일반 일정)도 함께 담아 둔다 — 화면 '캘린더 일정' 카드가 보여 준다.
+      // 1회성 가져오기는 구간(window)이 없으므로 기존에 담아 둔 일정은 지우지 않는다.
+      const genSaved = saveGeneralEvents(events, null);
+      if (events.length) persist();
       return send(res, 200, {
         imported: created.length, excluded: excluded.length, duplicateCount: duplicates.length,
         bookings: withOverbooked(created), excluded, duplicates,
         overbooked: [...over], overbookedCount: over.size, autoBlockChanges: blockChanges,
+        generalEvents: generalEventsSummary(events, { store: genSaved }),
       });
     }
     // --- 주기 캘린더 동기화: POST /api/calendar/sync ---
@@ -2573,6 +2633,8 @@ const server = http.createServer(async (req, res) => {
         roomTypes: CONFIG.roomTypes,
         rooms: CONFIG.rooms,
       });
+      // 예약이 아닌 일정(점검·청소·비품·메모성)도 같이 담아 둔다. 저장은 아래 persist()가 한다.
+      const genSummary = generalEventsSummary(events, { dryRun, win: body.window || null });
       let autoBlockChanges = [];
       if (!dryRun) {
         persist();
@@ -2593,6 +2655,7 @@ const server = http.createServer(async (req, res) => {
         overbookedCount: over.size, overbookedIds: [...over],
         unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length,
         autoBlockChanges,
+        generalEvents: genSummary,
         note: dryRun ? '미리보기입니다. 저장하지 않았습니다.' : '캘린더 기준으로 예약을 맞췄습니다.',
       });
     }
@@ -2636,6 +2699,11 @@ const server = http.createServer(async (req, res) => {
         cancelMissing: mode !== 'changes',
       });
       const at = new Date().toISOString();
+      // 일반 일정 저장 — 예약과 같은 기준(구간 안은 이번 목록이 진실)으로 맞춘다.
+      // mode:'changes' 는 '바뀐 것만' 보내는 모드라 목록에 없다고 지우면 안 된다(예약 취소 판정과 같은 이유).
+      const genSummary = generalEventsSummary(events, {
+        dryRun, win: mode === 'changes' ? null : calinbound.normalizeWindow(body),
+      });
       let autoBlockChanges = [];
       if (!dryRun) {
         const touched = [...report.created, ...report.updated.map(u => ({ id: u.id })), ...report.cancelled.map(c => ({ id: c.id }))];
@@ -2670,6 +2738,7 @@ const server = http.createServer(async (req, res) => {
         overbookedCount: over.size, overbookedIds: [...over],
         unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length,
         autoBlockChanges,
+        generalEvents: genSummary,
         note: dryRun ? '미리보기입니다. 저장하지 않았습니다.' : '캘린더 변경을 예약에 반영했습니다.',
       });
     }

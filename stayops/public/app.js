@@ -9,6 +9,11 @@ let baseDate = null; // 주간 달력 기준일 (첫 로드에서 오늘로 초�
 let todayStr = null;
 let selectedUnassignedId = null; // 터치 배정: 선택된 미배정 예약
 let dailyOpen = false; // [오늘 일정] 일간 일정 패널 펼침 여부
+// 구글 캘린더 일반 일정(점검·청소·비품·메모성) — 지금 보고 있는 날짜치만 들고 있는다.
+let generalEvents = [];
+let generalEventsDate = null;
+let generalEventsSyncedAt = null;
+let generalEventsReq = 0; // 날짜를 빠르게 넘길 때 늦게 온 응답이 새 날짜를 덮어쓰지 않게
 let dragPayload = null; // 지금 끌고 있는 카드 {kind:'u'|'b', id} — 드롭 가능/불가 판정에 쓴다
 // 미배정 날짜 판정은 unassigned-filter.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassigned) || null;
@@ -18,6 +23,8 @@ const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || 
 const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
 // 일간 일정(오늘 일정) 계산은 daily-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const DailyView = (typeof window !== 'undefined' && window.StayOpsDailyView) || null;
+// 캘린더 일반 일정(메모 위 카드) 그리기는 calendar-events-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const CalEventsView = (typeof window !== 'undefined' && window.StayOpsCalEventsView) || null;
 // 영업일(11:00 KST 기준) 계산은 business-day.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const BusinessDay = (typeof window !== 'undefined' && window.StayOpsBusinessDay) || null;
 // 호실 카드 위·아래 2단 구성·방 이동 판정은 room-card.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
@@ -538,6 +545,9 @@ async function loadAll() {
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderBookings(); renderRules(); renderComps();
   // 일간 일정을 펼쳐 두었으면 새 데이터로 다시 그린다(배정·연장·캘린더 반영 직후에도 최신)
   renderDailyView(); // 접힌 상태여도 아래 바의 건수는 지금 날짜로 갱신
+  // 메모 위 '캘린더 일정' 카드도 지금 보고 있는 날짜치로 다시 읽는다(캘린더 동기화·다른 폰 변경 뒤에도 최신)
+  await loadCalendarEvents(baseDate || todayStr);
+  renderCalendarEvents();
   $('#bookingCount').textContent = '확정 ' + bookings.length + '건';
   renderBoardActions({ undoCount: st.undoCount, calendarWritesDelayed: st.calendarWritesDelayed });
 }
@@ -572,6 +582,61 @@ function renderDateNav() {
     + (baseDate === todayStr ? ' <span class="today-dot">오늘</span>' : '');
 }
 
+// ---- 구글 캘린더 일반 일정 (메모 바로 위 '캘린더 일정' 카드) -----------------
+// 예약이 아닌 일정(점검·청소·비품·메모성)만 서버가 골라 준다. 날짜를 고를 때마다
+// 그 날짜치를 다시 읽어 카드에 그린다 — 호실 카드판·미배정과 같은 기준일(baseDate)이다.
+function renderCalendarEvents() {
+  const wrap = $('#calEventsList'), badge = $('#calEventsBadge'), sub = $('#calEventsSub');
+  if (!wrap) return;
+  const day = baseDate || todayStr;
+  const list = generalEventsDate === day ? generalEvents : [];
+  if (badge) {
+    badge.textContent = CalEventsView ? CalEventsView.headBadge(day, list.length) : (list.length ? list.length + '건' : '—');
+    badge.title = generalEventsSyncedAt
+      ? '구글 캘린더에서 ' + memoWhen(generalEventsSyncedAt) + ' 에 읽은 일정'
+      : '아직 캘린더 동기화로 읽은 일정이 없습니다';
+  }
+  if (sub) sub.textContent = CalEventsView ? CalEventsView.headSub(day, todayStr) : '구글 캘린더 · 예약이 아닌 일정';
+  if (CalEventsView) { wrap.innerHTML = CalEventsView.listHtml(list); return; }
+  // 화면 모듈을 못 읽었을 때(예전 캐시)에도 제목만이라도 보이게
+  wrap.innerHTML = list.length
+    ? list.map(e => `<li class="ce-empty">${escapeHtml(e.title)}</li>`).join('')
+    : '<li class="ce-empty">등록된 일반 일정이 없습니다</li>';
+}
+async function loadCalendarEvents(day) {
+  const d = day || baseDate || todayStr;
+  if (!d) return;
+  const seq = ++generalEventsReq;
+  let events = [];
+  let syncedAt = null;
+  try {
+    const r = await api('/api/calendar-events?date=' + encodeURIComponent(d));
+    events = Array.isArray(r.events) ? r.events : [];
+    syncedAt = r.syncedAt || null;
+  } catch (_) {
+    events = [];
+  }
+  if (seq !== generalEventsReq) return;         // 더 새 요청이 있으면 이 응답은 버린다
+  generalEvents = events;
+  generalEventsDate = d;
+  generalEventsSyncedAt = syncedAt;
+  if ((baseDate || todayStr) !== d) return;     // 그 사이 날짜를 옮겼으면 그리지 않는다
+  renderCalendarEvents();
+}
+
+// 날짜를 누르면 아래 호실 카드판(3층·5층)도 그 날짜로 바뀐다.
+// 화면에서도 바로 보이게 카드판으로 이동 + 잠깐 테두리를 밝혀 '그 날짜로 넘어갔다'를 보여 준다.
+function focusRoomBoard() {
+  const board = $('#roomBoard');
+  const card = board && board.closest ? board.closest('.card') : null;
+  if (!card) return;
+  card.classList.remove('date-jump');
+  void card.offsetWidth; // 애니메이션 다시 시작
+  card.classList.add('date-jump');
+  setTimeout(() => card.classList.remove('date-jump'), 1000);
+  try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { try { card.scrollIntoView(); } catch (_) { /* 무시 */ } }
+}
+
 // 기준일 변경 — 주간 달력에서 날짜 칸을 누르면 그 날의 일간 객실판으로 바뀐다.
 function setBaseDate(d) {
   if (!d) return;
@@ -579,6 +644,9 @@ function setBaseDate(d) {
   renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis();
   // 일간 일정을 펼쳐 둔 채 다른 날짜를 누르면 그 날 일정으로 바로 바뀐다(#39203)
   renderDailyView(); // 접힌 상태여도 아래 바의 건수는 지금 날짜로 갱신
+  // 메모 위 일반 일정 카드도 같은 날짜로 — 배지·머리는 즉시, 목록은 서버에서 그 날치를 다시 읽는다
+  renderCalendarEvents();
+  loadCalendarEvents(baseDate);
 }
 // 선택한 날짜 칸이 가로 스크롤 안 가운데(고정 프레임)에 오게 한다.
 // 페이지 세로 스크롤은 건드리지 않고, smooth=true면 부드럽게 굴러간다.
@@ -1655,14 +1723,21 @@ function renderWeekly(opts) {
   syncWeekCellWidth(); // 7일이 한 화면에 꽉 차도록 칸 폭을 지금 폭의 1/7로
   weekDates = dates;
   // 날짜 칸을 누르면 그 날이 선택되고 가운데 고정 프레임으로 부드럽게 굴러간다.
-  const pickDay = (day) => {
+  // 아래 호실 카드판·미배정·일반 일정도 같은 날짜로 갱신되고, 카드판으로 화면이 따라간다.
+  const pickDay = (day, opts) => {
+    const o = opts || {};
     if (!weekExpanded) setWeekExpanded(true);
     if (day !== baseDate) {
       scrollSelecting = true;
       try { setBaseDate(day); } finally { scrollSelecting = false; }
+    } else {
+      renderCalendarEvents();
+      loadCalendarEvents(day);
     }
     centerSelectedDay(true);
     updateMonthBar();
+    // '··· (+N)'처럼 아래 일간 일정으로 바로 내려가는 경우엔 카드판 이동을 생략한다.
+    if (o.focusBoard !== false) focusRoomBoard();
   };
   $('#calendar').querySelectorAll('.wday').forEach(w => {
     w.onclick = () => pickDay(w.dataset.day);
@@ -1672,7 +1747,7 @@ function renderWeekly(opts) {
   $('#calendar').querySelectorAll('.wmore').forEach(btn => {
     btn.onclick = (ev) => {
       ev.stopPropagation();
-      pickDay(btn.dataset.day);
+      pickDay(btn.dataset.day, { focusBoard: false });
       setDailyOpen(true);
       setTimeout(() => $('#dailyBody')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60);
     };
@@ -2716,8 +2791,8 @@ if ($('#compRefreshBtn')) $('#compRefreshBtn').onclick = async () => {
 
 $('#typeFilter') && ($('#typeFilter').onchange = () => { renderWeekly(); renderBoard(); renderDailyView(); });
 $('#channelFilter') && ($('#channelFilter').onchange = () => { renderWeekly(); renderBoard(); renderDailyView(); });
-$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); };
-$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); };
+$('#prevBtn').onclick = () => { baseDate = addDays(baseDate, -7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); renderCalendarEvents(); loadCalendarEvents(baseDate); };
+$('#nextBtn').onclick = () => { baseDate = addDays(baseDate, 7); renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned(); renderKpis(); renderDailyView(); renderCalendarEvents(); loadCalendarEvents(baseDate); };
 
 // 예약 추가 모달: 호실이 아니라 상품 타입(디럭스/미니룸/대실)으로 받는다. 호실은 미배정으로 들어간다.
 // 1박 요금은 체크인 요일로 자동 계산(일~목 50,000 · 금 65,000 · 토 90,000)하고,

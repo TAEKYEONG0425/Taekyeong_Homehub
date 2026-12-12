@@ -274,6 +274,35 @@ GET  /api/calendar/webhook-sync/status   (브리지 토큰) — 마지막 수신
 - `status: 'cancelled'` 이벤트는 목록에서 빠진 것으로 보고 예약을 취소한다.
 - Caddy 앞단 Basic Auth가 있으면 이 경로(`/api/calendar/webhook-sync`)만 예외로 두고, 인증은 위 secret 헤더가 맡는다.
 
+### 예약이 아닌 캘린더 일정(점검·청소·비품) — '캘린더 일정' 카드 (태경님 2026-12-12)
+
+구글 캘린더에는 예약 일정만 있는 게 아니다. 점검·청소·비품·메모성 일정도 있다.
+지금까지 `lib/calsync.js` `reconcile` 은 그런 일정을 `excluded` 로 세기만 하고 버렸다.
+이제 **예약관리 화면 메모 카드 바로 위 '캘린더 일정' 카드**에 그 날짜 것만 보인다.
+
+- 분류는 `lib/calevents.js` 한 곳에서만 한다(브라우저·서버·테스트가 같은 기준):
+  - **일반 일정으로 담는다**: 제목이 예약 형식이 아닌 것(`보일러 점검`, `전체 청소(외주)`, `비품 주문` 등).
+  - **뺀다**: ① 예약 일정(`parseCalendarTitle` 이 읽는 제목 — `306디럭스-황선민(때)도`),
+    ② 호실 연장 표시 일정(`301호 연장 1시간 30분 결제필요` — `isExtensionTitle`),
+    ③ StayOps가 만든 일정(설명의 `[STAYOPS_BOOKING:` · `[STAYOPS_EXT:` 표식).
+- 담는 값: `{ id, title, date, endDate, startTime, endTime, allDay, location, description }`.
+  시각은 KST 기준이다(`+09:00` 은 그대로, `Z`·다른 오프셋은 Asia/Seoul 로 바꾼다).
+- 날짜 맞춤: 종일 일정은 구글 규칙대로 **`date <= 선택일 < endDate`**(끝나는 날은 제외).
+  시간 일정은 시작한 날에만 세운다. 정렬은 **종일 먼저 → 시작 시각 순**.
+- 저장: `state.json` 의 `generalEvents`(`{ at, window, events }`). 캘린더 동기화가 올 때마다 갱신되고,
+  서버를 다시 켜도 마지막으로 읽은 일정이 남는다. 구간(window) 안의 날짜는 이번 목록이 진실이라
+  사라진 일정은 지우고, 구간 밖·오래된(기본 120일) 일정은 정리한다.
+- API
+  - `GET /api/status?date=YYYY-MM-DD` → `generalEvents` · `generalEventsDate` · `generalEventsCount` · `generalEventsTotal` · `generalEventsSyncedAt`
+  - `GET /api/calendar-events?date=YYYY-MM-DD` → `{ ok, date, count, events:[…], syncedAt, total, window }`
+  - `POST /api/calendar/sync` · `POST /api/calendar/webhook-sync` 응답에 `generalEvents: { saved, skipped, total, at }`
+    (`dryRun` 이면 `preview` 만 — 저장하지 않는다). 인버운드 이벤트에 `location`·`description` 이 있으면 그대로 보여 준다.
+- 화면: 카드 머리에 날짜·건수 배지(`12/12 · 2건`), 행마다 `종일` 또는 `14:00~15:00` 배지 + 제목(+ 장소).
+  그 날 일정이 없으면 `등록된 일반 일정이 없습니다` 한 줄. **주간 달력에서 날짜를 누르면
+  호실 카드판·미배정·이 카드가 모두 그 날짜로 즉시 바뀌고, 화면도 카드판으로 따라간다.**
+- 확인: `node --test test/general-events.test.js`,
+  화면 E2E는 `PLAYWRIGHT_MODULE=<playwright 경로> node scripts/e2e-general-events.mjs --out <PNG 폴더>`.
+
 ## 영업일 기준 = 오전 11:00 · 호실 카드 2단 (태경님 요구, 2026-12-12)
 
 ### 영업일은 자정이 아니라 매일 11:00 KST에 넘어간다
