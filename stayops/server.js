@@ -540,6 +540,8 @@ const frontViewerHub = frontViewer.createHub({
   token: process.env.STAYOPS_FRONT_VIEWER_TOKEN || '',
   // 유휴 연결 감시 주기(기본 20초) — 프런트 PC 가 절전·네트워크 끊김으로 죽은 연결을 빨리 치운다.
   heartbeatMs: Number(process.env.STAYOPS_FRONT_VIEWER_HEARTBEAT_MS) > 0 ? Number(process.env.STAYOPS_FRONT_VIEWER_HEARTBEAT_MS) : 20000,
+  // 2번 창(밝히는 CCTV) 온디맨드 — 시청자가 0명이 된 뒤 이만큼 기다렸다가도 0명이면 송출을 멈춘다(기본 7초).
+  watchGraceMs: Number(process.env.STAYOPS_CCTV_WATCH_GRACE_MS) > 0 ? Number(process.env.STAYOPS_CCTV_WATCH_GRACE_MS) : 7000,
   log: (m) => console.log(`[stayops][front-viewer]${m}`),
 });
 function frontViewerView() {
@@ -551,11 +553,13 @@ function frontViewerView() {
     lastSeenAt: st.lastSeenAt,
     agent: st.agent,
     slots: st.slots,
+    // 2번 창 온디맨드 시청 상태 — { slot:'cctv', active, watchers, graceMs }
+    watch: st.watch,
     connections: st.connections,
     rejectedFrames: st.rejectedFrames,
     label: st.label,
     paths: { smp: '/front-viewer/', cctv: '/cctv/bright/' },
-    note: '1번 창은 보기+터치, 2번 창(밝히는 CCTV)은 보기 전용입니다.',
+    note: '1번 창은 보기+터치, 2번 창(밝히는 CCTV)은 보기 전용이며 볼 때만 송출됩니다.',
   };
 }
 function broadcastFrontViewer() {
@@ -576,6 +580,9 @@ function streamFrontViewer(req, res, slotId) {
     Connection: 'close',
     'X-Accel-Buffering': 'no',
   });
+  // 헤더를 바로 내보낸다 — 첫 프레임(최대 유예 7초 뒤)을 기다리는 동안 브라우저가 빈 화면을
+  //  '연결 실패'로 보지 않고, 시청 시작 즉시 스트림이 열린 것을 안다.
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
   const writeFrame = (jpeg) => {
     if (!jpeg || res.writableEnded || res.destroyed) return;
     try {
@@ -588,11 +595,17 @@ function streamFrontViewer(req, res, slotId) {
   frontViewerHub.on('frame', onFrame);
   const entry = { res, onFrame, slot: slotId };
   frontViewerStreams.add(entry);
+  // 2번 창은 이 스트림이 열려 있는 동안만 송출된다(시청자 수 = 열린 스트림 수).
+  frontViewerHub.watchStreamOpen(slotId);
   const current = frontViewerHub.snapshot(slotId);
   if (current) writeFrame(current.jpeg);
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     frontViewerHub.removeListener('frame', onFrame);
     frontViewerStreams.delete(entry);
+    frontViewerHub.watchStreamClose(slotId);
   };
   req.on('close', cleanup);
   res.on('close', cleanup);
@@ -2148,6 +2161,23 @@ const server = http.createServer(async (req, res) => {
       }
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': snap.jpeg.length, 'Cache-Control': 'no-store' });
       return res.end(snap.jpeg);
+    }
+    // 2번 창(밝히는 CCTV) 온디맨드 송출 — 화면의 [▶ CCTV 보기]/[■ 그만 보기] 가 부른다.
+    //  시청자가 없으면 프런트 PC 는 이 창을 찍지 않는다(평소 0fps). 끊긴 화면은 유예 뒤 자동 중단.
+    if (p === '/api/front-viewer/watch' && req.method === 'POST') {
+      let body = {};
+      try { body = await readJson(req); } catch (_) {
+        return send(res, 400, { ok: false, code: 'bad_json', error: '요청 형식이 올바르지 않습니다.' });
+      }
+      const slotId = String((body && body.slot) || 'cctv');
+      const action = String((body && body.action) || 'start');
+      if (!frontViewer.SLOTS[slotId]) {
+        return send(res, 400, { ok: false, code: 'bad_slot', error: 'slot 은 cctv(2번 창) 입니다.' });
+      }
+      const out = action === 'start' ? frontViewerHub.watchStart(slotId)
+        : action === 'stop' ? frontViewerHub.watchStop(slotId)
+          : { ok: false, status: 400, code: 'bad_action', error: 'action 은 start 또는 stop 입니다.' };
+      return send(res, out.status || 400, out);
     }
     // 1번 창 제어 — 터치·클릭·더블클릭·스크롤. 2번 창(cctv)은 403 으로 거부한다.
     if (p === '/api/front-viewer/control' && req.method === 'POST') {

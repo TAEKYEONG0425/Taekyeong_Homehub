@@ -47,7 +47,10 @@ class FakeAgent {
       let data = null;
       try { data = JSON.parse(String(ev.data)); } catch (_) { data = null; }
       this.messages.push(data);
-      for (const w of [...this.waiters]) if (w.pred(data)) { this.waiters.splice(this.waiters.indexOf(w), 1); w.resolve(data); }
+      for (const w of [...this.waiters]) {
+        if (w.from > 0 ? this.messages.length - 1 < w.from : false) continue;
+        if (w.pred(data)) { this.waiters.splice(this.waiters.indexOf(w), 1); w.resolve(data); }
+      }
     });
     this.ws.addEventListener('close', () => { this.closed = true; });
   }
@@ -59,16 +62,16 @@ class FakeAgent {
     });
   }
   send(obj) { this.ws.send(JSON.stringify(obj)); }
-  waitFor(pred, { timeoutMs = 6000, label = '메시지' } = {}) {
-    const hit = this.messages.find((m) => m && pred(m));
+  waitFor(pred, { timeoutMs = 6000, label = '메시지', from = 0 } = {}) {
+    const hit = this.messages.slice(from).find((m) => m && pred(m));
     if (hit) return Promise.resolve(hit);
     return new Promise((resolve, reject) => {
-      const w = { pred, resolve };
+      const w = { pred, resolve, from };
       this.waiters.push(w);
       setTimeout(() => {
         const i = this.waiters.indexOf(w);
         if (i >= 0) this.waiters.splice(i, 1);
-        reject(new Error(`${label} 대기 시간 초과 — 받은 메시지: ${JSON.stringify(this.messages).slice(0, 400)}`));
+        reject(new Error(`${label} 대기 시간 초과 — 받은 메시지: ${JSON.stringify(this.messages.slice(from)).slice(0, 400)}`));
       }, timeoutMs);
     });
   }
@@ -91,6 +94,8 @@ async function startServer(port) {
       STATE_FILE,
       STAYOPS_DATA_DIR: path.join(tmpDir, 'data'),
       STAYOPS_FRONT_VIEWER_TOKEN: TOKEN,
+      // 테스트에서는 유예를 짧게(기본 7초) — 시청 종료 뒤 자동 중단을 빨리 확인한다.
+      STAYOPS_CCTV_WATCH_GRACE_MS: '900',
       STAYOPS_MANUAL_LOGIN_FAKE: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -133,10 +138,12 @@ async function waitFor(fn, { timeoutMs = 10000, intervalMs = 120, label = '조�
 }
 
 let agent = null;
+let cctvStreamCtrl = null;
 before(async () => {
   await startServer(await freePort());
 });
 after(async () => {
+  if (cctvStreamCtrl) { try { cctvStreamCtrl.abort(); } catch (_) { /* 무시 */ } cctvStreamCtrl = null; }
   if (agent) agent.close();
   await stopServer();
   fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -220,6 +227,48 @@ test('프런트 화면: PC 시계가 5분 느려 at 이 300초 과거여도 서�
   } finally { hub.close(); }
 });
 
+test('프런트 화면: 온디맨드 시청 상태 — 기본 유예 7초, 1번 창(smp)은 대상이 아니다', () => {
+  const hub = hubMod.createHub({ token: 't' });
+  try {
+    assert.equal(hub.watchGraceMs, 7000);
+    assert.deepEqual(hub.watchInfo('cctv'), { slot: 'cctv', active: false, watchers: 0, graceMs: 7000, stopping: false, since: null });
+    assert.equal(hub.watchInfo('smp'), null);
+    assert.equal(hub.watchStart('smp').status, 400);
+    assert.equal(hub.watchStart('smp').code, 'not_on_demand');
+    assert.equal(hub.watchStop('smp').status, 400);
+    assert.equal(hub.status().watch.active, false);
+  } finally { hub.close(); }
+});
+
+test('프런트 화면: 시청 중에 프런트 PC 가 새로 붙으면 watch active:true 를 바로 받는다', () => {
+  const hub = hubMod.createHub({
+    token: 't',
+    setTimeoutFn: (fn) => ({ fn, unref() {} }), clearTimeoutFn: () => {},
+  });
+  try {
+    const first = [];
+    hub.agent = { conn: { send: (s) => { first.push(JSON.parse(s)); return true; }, close: () => {}, ping: () => {} } };
+    hub.watchStreamOpen('cctv');
+    assert.equal(hub.watchInfo('cctv').active, true);
+    assert.equal(first.length, 1);
+    assert.deepEqual({ type: first[0].type, slot: first[0].slot, active: first[0].active }, { type: 'watch', slot: 'cctv', active: true });
+    // 새 PC 가 붙은 상황 — 새 연결에 현재 시청 상태를 내려 준다.
+    const second = [];
+    hub.agent = { conn: { send: (s) => { second.push(JSON.parse(s)); return true; }, close: () => {}, ping: () => {} } };
+    hub._syncWatch(hub.agent);
+    assert.equal(second.length, 1);
+    assert.deepEqual({ type: second[0].type, slot: second[0].slot, active: second[0].active }, { type: 'watch', slot: 'cctv', active: true });
+    // 시청자가 없으면 새 PC 에는 active:false 로 알린다(대기).
+    const nobody = hubMod.createHub({ token: 't', setTimeoutFn: (fn) => ({ fn, unref() {} }), clearTimeoutFn: () => {} });
+    const third = [];
+    nobody.agent = { conn: { send: (s) => { third.push(JSON.parse(s)); return true; }, close: () => {}, ping: () => {} } };
+    nobody._syncWatch(nobody.agent);
+    assert.equal(third.length, 1);
+    assert.equal(third[0].active, false);
+    nobody.close();
+  } finally { hub.close(); }
+});
+
 // ==== 2) 토큰 거부 ==========================================================
 test('프런트 화면: 잘못된 토큰으로는 붙지 못한다(401)', async () => {
   const before = (await api('/api/front-viewer/status')).body.connections;
@@ -258,9 +307,114 @@ test('프런트 화면: 붙으면 connected 가 되고, 아직 창을 안 골랐
   assert.equal(st.slots.cctv.readOnly, true);
   assert.equal(st.slots.smp.waiting, true);
   assert.equal(st.slots.cctv.selected, false);
+  // 새로 붙은 PC 에는 두 창을 대기로 알린다 — 2번 창은 시청 전이므로 active:false.
+  const w = await agent.waitFor((m) => m.type === 'watch' && m.slot === 'cctv', { label: 'watch 동기화' });
+  assert.equal(w.active, false);
+  assert.equal(st.watch.slot, 'cctv');
+  assert.equal(st.watch.active, false);
+  assert.equal(st.slots.cctv.watching, false);
+});
+
+// 온디맨드 — 평소에는 프런트 PC 가 2번 창을 찍지 않고, [▶ CCTV 보기] 동안에만 송출한다.
+test('프런트 화면: 시청 전에는 2번 창 송출이 꺼져 있고(active:false), 그동안 온 프레임은 버린다', async () => {
+  let st = (await api('/api/front-viewer/status')).body;
+  assert.deepEqual({ slot: st.watch.slot, active: st.watch.active, watchers: st.watch.watchers }, { slot: 'cctv', active: false, watchers: 0 });
+  assert.equal(st.watch.graceMs, 900, '테스트는 유예를 900ms 로 줄여 돌린다(STAYOPS_CCTV_WATCH_GRACE_MS)');
+  assert.equal(st.slots.cctv.onDemand, true);
+  // 프런트 PC 가 시청 전에 (실수로) 보낸 cctv 프레임은 화면에 올리지 않는다.
+  const beforeSeq = st.slots.cctv.seq;
+  agent.send({
+    type: 'frame', slot: 'cctv', seq: 1, at: new Date().toISOString(),
+    width: 640, height: 360, format: 'jpeg', data: fakeJpeg(0x55, 700).toString('base64'),
+  });
+  await sleep(400);
+  st = (await api('/api/front-viewer/status')).body;
+  assert.equal(st.slots.cctv.seq, beforeSeq, '시청 전 프레임은 seq 를 올리지 않는다');
+  assert.equal(st.slots.cctv.live, false);
+});
+
+test('프런트 화면: [▶ CCTV 보기] 로 시청을 시작하면 프런트 PC 가 watch active:true 를 받고 화면이 흐른다', async () => {
+  const from = agent.messages.length;
+  const r = await postJson('/api/front-viewer/watch', { slot: 'cctv', action: 'start' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.ok, true);
+  assert.equal(r.body.watch.active, true);
+  const on = await agent.waitFor((m) => m.type === 'watch' && m.slot === 'cctv' && m.active === true, { from, label: '송출 시작' });
+  assert.equal(on.active, true);
+  const st = (await api('/api/front-viewer/status')).body;
+  assert.equal(st.watch.active, true);
+  assert.equal(st.slots.cctv.watching, true);
+  // 화면이 여는 MJPEG 스트림 — 이 스트림이 열려 있는 동안이 '시청자 1명' 이다.
+  cctvStreamCtrl = new AbortController();
+  const res = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/front-viewer/stream/cctv`, { signal: cctvStreamCtrl.signal });
+  assert.equal(res.status, 200);
+  const watching = await waitFor(async () => {
+    const x = (await api('/api/front-viewer/status')).body;
+    return x.watch.active && x.watch.watchers === 1 ? x : null;
+  }, { label: '시청자 1명' });
+  assert.equal(watching.slots.cctv.watching, true);
+  // 시청 중에는 온 프레임이 정상으로 올라온다.
+  agent.send({
+    type: 'frame', slot: 'cctv', seq: 2, at: new Date().toISOString(),
+    width: 640, height: 360, format: 'jpeg', data: fakeJpeg(0x66, 700).toString('base64'),
+  });
+  const live = await waitFor(async () => {
+    const x = (await api('/api/front-viewer/status')).body;
+    return x.slots.cctv.live ? x : null;
+  }, { label: '시청 중 프레임' });
+  assert.equal(live.slots.cctv.watching, true);
+});
+
+test('프런트 화면: 시청을 멈추고 화면을 닫으면 유예(900ms) 뒤 watch active:false 로 송출을 끊는다', async () => {
+  const stop = await postJson('/api/front-viewer/watch', { slot: 'cctv', action: 'stop' });
+  assert.equal(stop.status, 200, JSON.stringify(stop.body));
+  assert.equal(stop.body.ok, true);
+  // 화면을 닫은 것과 같다 — MJPEG 스트림이 끊긴다.
+  const from = agent.messages.length;
+  cctvStreamCtrl.abort();
+  cctvStreamCtrl = null;
+  const off = await agent.waitFor((m) => m.type === 'watch' && m.slot === 'cctv' && m.active === false, { from, timeoutMs: 5000, label: '송출 중단' });
+  assert.equal(off.active, false);
+  const st = (await api('/api/front-viewer/status')).body;
+  assert.equal(st.watch.active, false);
+  assert.equal(st.slots.cctv.watching, false);
+  assert.equal(st.slots.cctv.live, false, '중단 뒤에는 마지막 화면도 지운다(대기)');
+  assert.equal(st.watch.watchers, 0);
+});
+
+test('프런트 화면: 스트림만 열려도(시작 알림 없이) 시청으로 보고, 끊기면 유예 뒤 멈춘다', async () => {
+  const from = agent.messages.length;
+  const ctrl = new AbortController();
+  const res = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/front-viewer/stream/cctv`, { signal: ctrl.signal });
+  assert.equal(res.status, 200);
+  const on = await agent.waitFor((m) => m.type === 'watch' && m.active === true, { from, label: '스트림으로 시청 시작' });
+  assert.equal(on.slot, 'cctv');
+  assert.equal((await api('/api/front-viewer/status')).body.watch.watchers, 1, '열린 스트림 수가 시청자 수다');
+  const from2 = agent.messages.length;
+  ctrl.abort();
+  try { await res.body.cancel(); } catch (_) { /* 이미 끊김 */ }
+  const off = await agent.waitFor((m) => m.type === 'watch' && m.active === false, { from: from2, timeoutMs: 5000, label: '스트림 끊김 뒤 송출 중단' });
+  assert.equal(off.active, false);
+  const after = (await api('/api/front-viewer/status')).body;
+  assert.equal(after.watch.active, false);
+  assert.equal(after.watch.watchers, 0);
+});
+
+test('프런트 화면: 시작 알림 뒤 스트림이 따라오지 않아도 유예 뒤 스스로 끈다', async () => {
+  const from = agent.messages.length;
+  await postJson('/api/front-viewer/watch', { slot: 'cctv', action: 'start' });
+  await agent.waitFor((m) => m.type === 'watch' && m.active === true, { from, label: '송출 시작' });
+  const off = await agent.waitFor((m) => m.type === 'watch' && m.active === false, { from, timeoutMs: 5000, label: '스트림 없음 — 자동 중단' });
+  assert.equal(off.active, false);
 });
 
 test('프런트 화면: 두 창의 프레임이 각각 도착하고 제목·해상도·프레임 시각이 보인다', async () => {
+  // 2번 창은 시청 중일 때만 프레임을 받는다 — 먼저 [▶ CCTV 보기] 를 누른 것과 같게 한다.
+  const start = await postJson('/api/front-viewer/watch', { slot: 'cctv', action: 'start' });
+  assert.equal(start.status, 200, JSON.stringify(start.body));
+  cctvStreamCtrl = new AbortController();
+  const stream = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/front-viewer/stream/cctv`, { signal: cctvStreamCtrl.signal });
+  assert.equal(stream.status, 200);
   const smpJpeg = fakeJpeg(0x40, 900);
   const cctvJpeg = fakeJpeg(0x70, 700);
   agent.send({ type: 'slot', slot: 'smp', selected: true, title: 'SMP 객실 현황판', width: 1280, height: 800 });
@@ -291,6 +445,9 @@ test('프런트 화면: 두 창의 프레임이 각각 도착하고 제목·해�
   assert.equal(st.slots.smp.waiting, false);
   // 2번 창은 16:9 (모바일 390px 기준 비율)
   assert.equal(Math.round((st.slots.cctv.width / st.slots.cctv.height) * 100), 178);
+  // 이 테스트에서 연 시청 스트림은 닫는다(유예 뒤 서버가 스스로 송출을 끈다).
+  cctvStreamCtrl.abort();
+  cctvStreamCtrl = null;
 });
 
 test('프런트 화면: 깨진 프레임(JPEG 아님)은 버리고 상태를 바꾸지 않는다', async () => {
@@ -318,6 +475,12 @@ test('프런트 화면: /front-viewer/ 는 1번 창(보기+터치) 화면을 연
   assert.equal(slim.includes('btnTouch'), false, '터치 켜기/끄기 버튼은 없앤다');
   assert.equal(slim.includes('btnPick'), false, '1번 창 다시 고르기 버튼은 없앤다');
   assert.equal(/href="\/cctv\/bright\//.test(slim), false, '2번 창 링크는 1번 창 화면에서 없앤다');
+  // 하단 정보줄(창·해상도·프레임)과 머리말을 없애고 화면을 꽉 채운다 — 레터박스 없음.
+  assert.equal(slim.includes('id="metaLine"'), false, '하단 메타 줄은 없앤다');
+  assert.equal(slim.includes('id="metaTitle"'), false, '해상도·프레임 메타는 없앤다');
+  assert.equal(/<footer/.test(slim), false, '하단 푸터는 없앤다');
+  assert.match(slim, /object-fit:\s*fill/, '검은 레터박스 없이 화면을 채운다(object-fit: fill)');
+  assert.match(slim, /getBoundingClientRect/, '터치 좌표는 화면 사각형 기준 0~1 비율');
 });
 
 test('프런트 화면: /cctv/bright/ 는 2번 창 16:9 읽기 전용 화면을 연다', async () => {
@@ -331,6 +494,25 @@ test('프런트 화면: /cctv/bright/ 는 2번 창 16:9 읽기 전용 화면을 
   assert.match(html, /\/api\/front-viewer\/stream\/cctv/);
   // 읽기 전용 — 이 화면은 제어 API 를 부르지 않는다.
   assert.equal(html.includes('/api/front-viewer/control'), false, '2번 창 화면은 제어를 보내면 안 된다');
+  // 온디맨드 — 처음부터 스트림을 당기지 않고, 16:9 무대 가운데 [▶ CCTV 보기] 버튼만 보여 준다.
+  assert.match(html, /▶ CCTV 보기/);
+  assert.match(html, /id="btnWatch"/);
+  assert.match(html, /id="btnStop"/);
+  assert.match(html, /\/api\/front-viewer\/watch/);
+  assert.match(html, /sendBeacon|keepalive/);
+  assert.match(html, /pagehide|beforeunload/);
+  assert.equal(/<img id="screen"[^>]*\bsrc=/.test(html), false, '처음에는 img 에 스트림 주소를 넣지 않는다');
+  // 상단 제목줄·하단 정보줄은 없앤다 — JWC CMS 창의 가운데 영상만 잘라 16:9 로 꽉 채운다.
+  assert.equal(html.includes('id="chip"'), false, '상단 제목·상태 칩은 없앤다');
+  assert.equal(html.includes('id="metaTitle"'), false, '하단 메타 줄은 없앤다');
+  assert.equal(/<header/.test(html), false, '상단 머리말은 없앤다');
+  assert.equal(/<footer/.test(html), false, '하단 푸터는 없앤다');
+  assert.match(html, /overflow: hidden/, '크롭 상자가 영상 밖을 잘라 낸다');
+  // 크롭: left 12.5% / top 10% / width 69% / height 67.5% → 확대·이동한 값
+  assert.match(html, /left: -18\.1159%/, '왼쪽 메뉴 12.5% 를 밖으로 밀어 낸다');
+  assert.match(html, /top: -14\.8148%/, '위 제목줄 10% 를 밖으로 밀어 낸다');
+  assert.match(html, /width: 144\.9275%/, '가로 69% 를 16:9 무대에 꽉 차게 키운다');
+  assert.match(html, /height: 148\.1481%/, '세로 67.5% 를 16:9 무대에 꽉 차게 키운다');
 });
 
 test('프런트 화면: MJPEG 스트림이 경계선과 JPEG 프레임을 내보낸다', async () => {
@@ -458,6 +640,11 @@ test('프런트 화면: 문서에 Caddy Basic Auth 예외와 토큰·두 주소 
   assert.match(doc, /\/cctv\/bright\//);
   assert.match(doc, /HaemilViewer\.exe/);
   assert.match(doc, /16:9|16 \/ 9/);
+  // 온디맨드(2번 창) — 볼 때만 송출, 시청 API, 유예 설정, 평소 0fps
+  assert.match(doc, /\/api\/front-viewer\/watch/);
+  assert.match(doc, /STAYOPS_CCTV_WATCH_GRACE_MS/);
+  assert.match(doc, /\[▶ CCTV 보기\]/);
+  assert.match(doc, /0fps|온디맨드/);
 });
 
 test('프런트 화면: Windows 실행 파일 소스·매니페스트·빌드 스크립트가 갖춰져 있다', () => {
@@ -474,6 +661,11 @@ test('프런트 화면: Windows 실행 파일 소스·매니페스트·빌드 �
   // 1번 창만 제어 — 2번 창은 보기 전용
   assert.match(cs, /"cctv"/);
   assert.match(cs, /ReadOnly|읽기 전용/);
+  // 2번 창 온디맨드 — 서버의 watch 명령이 올 때만 찍는다(평소 0fps).
+  assert.match(cs, /"watch"/);
+  assert.match(cs, /HandleWatch/);
+  assert.match(cs, /OnDemand/);
+  assert.match(cs, /Watching/);
   // cloudflared·SOLAPI 같은 옛 경로로 실제 호출하는 코드는 넣지 않는다(설명 주석은 무관).
   assert.equal(/cloudflared\.exe|api\.solapi\.com|solapi\.com/i.test(cs), false, 'cloudflared·SOLAPI 발송 로직은 넣지 않는다');
   // SMP 관리자 창 UIPI 대응 — 관리자 권한 매니페스트

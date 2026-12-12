@@ -6,15 +6,17 @@
 //                     │  아웃바운드 WSS 한 줄 (프런트 PC → 서버, 공유기·방화벽 통과)
 //                     ▼
 //   [StayOps 서버]  /api/front-viewer/ws  →  이 허브  →  /front-viewer/ · /cctv/bright/ 화면
-//                     ├─ GET  /api/front-viewer/status          (연결 여부·창 제목·해상도·프레임 시각)
+//                     ├─ GET  /api/front-viewer/status          (연결 여부·창 제목·해상도·프레임 시각·시청 상태)
 //                     ├─ GET  /api/front-viewer/stream/<slot>   (MJPEG 실시간 화면)
 //                     ├─ GET  /api/front-viewer/frame/<slot>.jpg (한 장 스냅숏)
+//                     ├─ POST /api/front-viewer/watch            (2번 창 온디맨드 송출 start/stop)
 //                     └─ POST /api/front-viewer/control         (1번 창에만 터치·클릭 — 2번 창은 403)
 //
 // 원칙
 //  · 토큰(STAYOPS_FRONT_VIEWER_TOKEN)이 없으면 터널을 **열지 않는다**(공개 중계가 되면 안 된다).
 //  · 프런트 PC 는 아웃바운드만 연다 — 프런트 PC 에 들어오는 포트를 새로 열지 않는다.
 //  · 2번 창(밝히는 CCTV)은 **읽기 전용**이다. 허브 자체가 2번 창 제어를 거부한다(화면·API 둘 다).
+//  · 2번 창은 **온디맨드** — 보는 사람이 없을 때는 프런트 PC 가 프레임을 찍지 않는다(평소 0fps).
 //  · 외부 npm 의존성 0개 — lib/home-agent/ws.js 의 RFC6455 서버 유틸을 그대로 재사용한다.
 'use strict';
 const crypto = require('crypto');
@@ -34,6 +36,8 @@ const SLOTS = {
   cctv: {
     id: 'cctv', n: 2, label: '2번 창 · 밝히는 CCTV(6-3F)', short: '밝히는 CCTV',
     interactive: false, path: '/cctv/bright/',
+    // 온디맨드 — 보는 사람이 있을 때만 프런트 PC 가 이 창을 찍는다(평소 0fps).
+    onDemand: true,
     note: '보기 전용입니다 — 이 창에는 터치·클릭을 보내지 않습니다.',
   },
 };
@@ -126,7 +130,10 @@ class FrontViewerHub extends EventEmitter {
     maxFrameBytes = DEFAULT_MAX_FRAME_BYTES,
     maxFrameChars = 0,
     staleFrameMs = 8000,
+    // 온디맨드(2번 창) — 시청자가 0명이 된 뒤 이만큼 기다렸다가도 0명이면 송출을 멈춘다.
+    watchGraceMs = 7000,
     setIntervalFn = setInterval, clearIntervalFn = clearInterval,
+    setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
   } = {}) {
     super();
     this.token = String(token || '').trim();
@@ -137,15 +144,23 @@ class FrontViewerHub extends EventEmitter {
     this.maxFrameBytes = Math.max(64 * 1024, Number(maxFrameBytes) || DEFAULT_MAX_FRAME_BYTES);
     this.maxFrameChars = Number(maxFrameChars) > 0 ? Number(maxFrameChars) : DEFAULT_MAX_FRAME_CHARS;
     this.staleFrameMs = staleFrameMs;
+    this.watchGraceMs = Math.max(200, Number(watchGraceMs) || 7000);
     this.setIntervalFn = setIntervalFn;
     this.clearIntervalFn = clearIntervalFn;
+    this.setTimeoutFn = setTimeoutFn;
+    this.clearTimeoutFn = clearTimeoutFn;
     this.agent = null;
     this.seq = 0;
     this.heartbeatTimer = null;
     this.connections = 0;
     this.rejectedFrames = 0;
     this.slots = {};
-    for (const id of SLOT_IDS) this.slots[id] = emptySlot(id);
+    this.watches = {};
+    for (const id of SLOT_IDS) {
+      this.slots[id] = emptySlot(id);
+      // 온디맨드 슬롯(2번 창)만 시청자 수를 센다 — 1번 창은 늘 흐른다.
+      if (SLOTS[id].onDemand) this.watches[id] = { id, streams: 0, active: false, since: null, timer: null };
+    }
   }
 
   get configured() { return Boolean(this.token); }
@@ -198,6 +213,13 @@ class FrontViewerHub extends EventEmitter {
         // 창 정보는 남기되 '실시간'은 끝났다 — 화면은 대기 안내로 바뀐다.
         this.slots[id].jpeg = null;
       }
+      // PC 가 사라졌으니 시청 상태도 초기화한다(다시 붙을 때 _syncWatch 가 다시 내려 준다).
+      for (const id of Object.keys(this.watches)) {
+        const w = this.watches[id];
+        if (w.timer) { this.clearTimeoutFn(w.timer); w.timer = null; }
+        w.active = false;
+        w.since = null;
+      }
       this.log('  프런트 PC 뷰어 연결이 끊겼습니다.');
       this.emit('change', { connected: false, reason: 'agent_closed' });
     });
@@ -205,6 +227,8 @@ class FrontViewerHub extends EventEmitter {
     try {
       conn.send(JSON.stringify({ type: 'hello-ack', serverTime: new Date(this.now()).toISOString(), heartbeatMs: this.heartbeatMs, slots: SLOT_IDS }));
     } catch (_) { /* 무시 */ }
+    // 새로 붙은 PC 는 모든 창을 대기 상태로 시작한다 — 지금 시청 중인 온디맨드 창만 켠다.
+    this._syncWatch(agent);
     this._ensureHeartbeat();
     this.log(`  프런트 PC 뷰어가 연결되었습니다 (id ${agent.id}, ${agent.remoteAddress || '?'}).`);
     this.emit('change', { connected: true, agentId: agent.id });
@@ -287,6 +311,9 @@ class FrontViewerHub extends EventEmitter {
     const id = String(msg.slot || '');
     const slot = this.slots[id];
     if (!slot) return;
+    // 온디맨드 창은 시청 중일 때만 받는다 — 중단 직후 날아온 늦은 프레임을 화면에 올리지 않는다.
+    const w = this.watches[id];
+    if (w && !w.active) return;
     const data = typeof msg.data === 'string' ? msg.data : '';
     if (!data || data.length > this.maxFrameChars) {
       this.rejectedFrames += 1;
@@ -334,6 +361,122 @@ class FrontViewerHub extends EventEmitter {
     return Math.round(((stamps.length - 1) / span) * 10) / 10;
   }
 
+  // ---- 온디맨드 송출 (2번 창) -------------------------------------------------
+  //  그림
+  //   [화면] [▶ CCTV 보기] → POST /api/front-viewer/watch { action: 'start' }
+  //                        → MJPEG 스트림 연결(/api/front-viewer/stream/cctv)
+  //   [서버] 스트림 수(시청자) > 0 → 프런트 PC 로 { type:'watch', slot:'cctv', active:{true} }
+  //          시청자 0명 → watchGraceMs(기본 7초) 기다렸다가도 0명이면 active:false
+  //   [프런트 PC] active:true 일 때만 2번 창을 찍어 보낸다 — 평소에는 대기(0fps).
+  watchInfo(id) {
+    const w = this.watches[String(id || '')];
+    if (!w) return null;
+    return {
+      slot: w.id,
+      active: Boolean(w.active),
+      watchers: w.streams,
+      graceMs: this.watchGraceMs,
+      stopping: Boolean(w.timer),
+      since: w.since ? new Date(w.since).toISOString() : null,
+    };
+  }
+
+  // 지금 상태(active)를 프런트 PC 에 그대로 알린다.
+  _pushWatch(agent, id) {
+    const w = this.watches[id];
+    if (!w || !agent || !agent.conn) return false;
+    try {
+      return agent.conn.send(JSON.stringify({
+        type: 'watch', slot: id, active: Boolean(w.active), at: new Date(this.now()).toISOString(),
+      }));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // 새 연결(또는 재연결)에 현재 시청 상태를 맞춘다 — 시청 중이면 즉시 active:true.
+  _syncWatch(agent) {
+    for (const id of Object.keys(this.watches)) {
+      const w = this.watches[id];
+      if (w.timer) { this.clearTimeoutFn(w.timer); w.timer = null; }
+      w.active = w.streams > 0;
+      w.since = w.active ? this.now() : null;
+      this._pushWatch(agent, id);
+    }
+  }
+
+  _watchOn(id, reason) {
+    const w = this.watches[id];
+    if (!w) return false;
+    if (w.timer) { this.clearTimeoutFn(w.timer); w.timer = null; }
+    if (w.active) return false;
+    w.active = true;
+    w.since = this.now();
+    this._pushWatch(this.agent, id);
+    this.log(`  2번 창(CCTV) 송출 시작 — 시청자 ${w.streams}명 (${reason}).`);
+    this.emit('change', { connected: Boolean(this.agent), reason: 'watch', slot: id, active: true });
+    return true;
+  }
+
+  // 시청자 0명 → 유예 뒤에도 0명이면 송출 중단.
+  _scheduleWatchOff(id) {
+    const w = this.watches[id];
+    if (!w || w.timer || !w.active) return false;
+    w.timer = this.setTimeoutFn(() => {
+      w.timer = null;
+      if (w.streams > 0) return;                 // 그 사이 다시 보기 시작했다
+      w.active = false;
+      w.since = null;
+      const s = this.slots[id];
+      if (s) { s.jpeg = null; s.stamps = []; s.at = null; s.bytes = 0; }
+      this._pushWatch(this.agent, id);
+      this.log(`  2번 창(CCTV) 송출 중단 — 시청자 0명이 ${Math.round(this.watchGraceMs / 1000)}초 넘게 유지.`);
+      this.emit('change', { connected: Boolean(this.agent), reason: 'watch', slot: id, active: false });
+    }, this.watchGraceMs);
+    if (w.timer && w.timer.unref) w.timer.unref();
+    return true;
+  }
+
+  // MJPEG 스트림이 열렸다 — 시청자 +1, 곧바로 송출 시작.
+  watchStreamOpen(id) {
+    const w = this.watches[String(id || '')];
+    if (!w) return false;
+    w.streams += 1;
+    this._watchOn(w.id, '스트림 연결');
+    return true;
+  }
+
+  // 스트림이 끊겼다 — 시청자 -1, 0명이면 유예 뒤 송출 중단.
+  watchStreamClose(id) {
+    const w = this.watches[String(id || '')];
+    if (!w) return false;
+    w.streams = Math.max(0, w.streams - 1);
+    if (w.streams === 0) this._scheduleWatchOff(w.id);
+    return true;
+  }
+
+  // 화면의 [▶ CCTV 보기] — 스트림이 붙기 전에 먼저 송출을 켠다(첫 화면이 빨리 뜬다).
+  watchStart(id) {
+    const w = this.watches[String(id || '')];
+    if (!w) {
+      return { ok: false, status: 400, code: 'not_on_demand', error: '이 창은 온디맨드 송출 대상이 아닙니다(slot: cctv).' };
+    }
+    this._watchOn(w.id, '시청 시작');
+    // 스트림이 따라 붙지 않으면(화면이 닫히는 등) 유예 뒤 다시 끈다.
+    if (w.streams === 0) this._scheduleWatchOff(w.id);
+    return { ok: true, status: 200, slot: w.id, watch: this.watchInfo(w.id) };
+  }
+
+  // 화면의 [■ 그만 보기]·페이지 이탈 — 시청자가 0명이면 유예 뒤 송출 중단.
+  watchStop(id) {
+    const w = this.watches[String(id || '')];
+    if (!w) {
+      return { ok: false, status: 400, code: 'not_on_demand', error: '이 창은 온디맨드 송출 대상이 아닙니다(slot: cctv).' };
+    }
+    if (w.streams === 0) this._scheduleWatchOff(w.id);
+    return { ok: true, status: 200, slot: w.id, watch: this.watchInfo(w.id) };
+  }
+
   slotView(id) {
     const meta = SLOTS[id];
     const s = this.slots[id];
@@ -354,6 +497,10 @@ class FrontViewerHub extends EventEmitter {
       framePath: `/api/front-viewer/frame/${id}.jpg`,
       live,
       selected: Boolean(s.selected),
+      // 온디맨드 창(2번 창)의 현재 시청 상태 — false 면 프런트 PC 가 일부러 보내지 않는 것이다.
+      onDemand: Boolean(meta.onDemand),
+      watching: this.watches[id] ? Boolean(this.watches[id].active) : null,
+      watchers: this.watches[id] ? this.watches[id].streams : null,
       // 창을 아직 고르지 않았으면 화면이 '창을 고르세요'를 띄운다.
       waiting: Boolean(agent) && !s.selected,
       note: s.note || (agent ? null : '프런트 PC 뷰어가 연결되어 있지 않습니다. 프런트 PC 에서 HaemilViewer.exe 를 실행해 주세요.'),
@@ -394,6 +541,8 @@ class FrontViewerHub extends EventEmitter {
         smp: this.slotView('smp'),
         cctv: this.slotView('cctv'),
       },
+      // 2번 창은 화면을 볼 때만 송출된다 — 화면이 이 값을 보고 [▶ CCTV 보기] 를 띄운다.
+      watch: this.watchInfo('cctv'),
       connections: this.connections,
       rejectedFrames: this.rejectedFrames,
       label: agent ? '프런트 화면 연결됨' : '프런트 화면 끊김',
@@ -479,6 +628,12 @@ class FrontViewerHub extends EventEmitter {
 
   close() {
     if (this.heartbeatTimer) { this.clearIntervalFn(this.heartbeatTimer); this.heartbeatTimer = null; }
+    for (const id of Object.keys(this.watches)) {
+      const w = this.watches[id];
+      if (w.timer) { this.clearTimeoutFn(w.timer); w.timer = null; }
+      w.active = false;
+      w.streams = 0;
+    }
     const agent = this.agent;
     this.agent = null;
     if (agent) { try { agent.conn.close(1001, 'hub_closed'); } catch (_) { /* 무시 */ } }
