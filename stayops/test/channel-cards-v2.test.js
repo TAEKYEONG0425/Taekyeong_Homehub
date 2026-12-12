@@ -142,7 +142,8 @@ test('UI: 카드 값은 예약처에서 읽은 값 → 저장한 계획 → 우�
   assert.match(m, /chvLiveType\(ch, type\.id\)/, '예약처 실시간 값 우선');
   assert.match(m, /chvPlanCell\(chvDate, ch, type\.id\)/, '없으면 StayOps 계획');
   assert.match(m, /chvSoldOn\(chvDate, type\.typeId, ch\)/, '판매 건수는 우리 원장');
-  assert.match(m, /source = \(live/, '출처 표시');
+  assert.match(m, /const planFresh = /, '사장이 방금 저장한 계획이 예약처보다 최신인지 판단');
+  assert.match(m, /source = \(openFromPlan \|\| remFromPlan \|\| priceFromPlan\) \? 'plan'/, '출처 표시');
   assert.match(fnBody('renderChvCards'), /계획/, '계획값에는 계획 배지');
   // GET /api/channels/calendar 응답은 days[date].channels[ch][type] — 한 겹을 빠뜨리면
   // 카드가 저장한 계획을 못 읽는다(2026-12-12 실제로 났던 버그).
@@ -154,6 +155,79 @@ test('UI: 카드 값은 예약처에서 읽은 값 → 저장한 계획 → 우�
   assert.match(live, /want !== chvDate/, '늦게 온 옛 날짜 값은 버린다');
   // 예약처 화면을 못 읽어도 실행기가 마감을 적용했으면 '마감'으로 보여 준다
   assert.match(m, /chvStatus\[ch\] && chvStatus\[ch\]\.todayClosed === true\) open = false/);
+});
+
+// ---- 계산 회귀: [#42470] 5판 팔린 채널에 [+]를 눌러도 화면이 '0남'에 머물던 버그 ----------
+// chvRowModel은 브라우저 전역(rooms·chvLive·chvPlan …)을 읽으므로, 함수 본문만 떼어
+// 필요한 값만 가짜로 넣고 실행한다.
+function rowModel({ live = null, plan = {}, ledgerSold = 0, liveAt = null, status = null } = {}) {
+  const make = new Function(
+    'chvLiveType', 'chvPlanCell', 'chvSoldOn', 'chvLiveChannel', 'chvStatus', 'chvDate', 'chvBasePrice', 'types',
+    fnBody('chvRowModel') + '\nreturn chvRowModel;',
+  );
+  const fn = make(
+    () => live,
+    () => plan,
+    () => ledgerSold,
+    () => ({ id: 'yeogi', at: liveAt }),
+    status,
+    '2026-12-12',
+    () => 70000,
+    [],
+  );
+  return fn('yeogi', { id: 'deluxe', name: '디럭스', typeId: 'DLX' });
+}
+
+test('#42470: 예약처를 못 읽는 상태에서 5판 팔린 채널에 [+]를 누르면 1남 → 2남으로 1실씩 올라간다', () => {
+  // 여기어때 세션 만료/대기 — live 값이 없고, 사장이 +를 눌러 저장한 계획만 있다.
+  const first = rowModel({ ledgerSold: 5, plan: { open: true, allotment: 1, updatedAt: '2026-12-12T04:00:00.000Z' } });
+  assert.equal(first.sold, 5, '판매 건수는 원장 그대로 5판');
+  assert.equal(first.remaining, 1, '추가한 1실이 5판에 묻히지 않고 1남으로 보인다');
+  assert.equal(first.baseAllot, 1, '[+]의 기준값도 1실');
+  assert.equal(first.baseAllot + 1, 2, '[+] 한 번에 2실');
+  assert.equal(first.source, 'plan', '아직 예약처에 읽힌 값이 아니므로 계획 배지');
+  assert.ok(!/allot - ledgerSold/.test(fnBody('chvRowModel')), '팔린 실수를 빼지 않는다');
+
+  const second = rowModel({ ledgerSold: 5, plan: { open: true, allotment: 2, updatedAt: '2026-12-12T04:00:10.000Z' } });
+  assert.equal(second.remaining, 2, '두 번째 [+] 뒤에는 2남');
+  assert.equal(second.baseAllot, 2);
+  assert.equal(second.baseAllot - 1, 1, '[−] 한 번에 1실');
+});
+
+test('#42470: 계획이 없으면 0남이 아니라 –로 두고, [+]는 0 → 1 → 2로 시작한다', () => {
+  const none = rowModel({ ledgerSold: 5 });
+  assert.equal(none.remaining, null, '모르는 남은 실수를 0으로 꾸며내지 않는다');
+  assert.equal(none.baseAllot, 0, '처음 [+]는 1실부터');
+  const one = rowModel({ ledgerSold: 5, plan: { open: true, allotment: 1, updatedAt: '2026-12-12T04:00:00.000Z' } });
+  const two = rowModel({ ledgerSold: 5, plan: { open: true, allotment: 2, updatedAt: '2026-12-12T04:00:00.000Z' } });
+  assert.deepEqual([none.baseAllot, one.baseAllot, two.baseAllot], [0, 1, 2]);
+  assert.deepEqual([one.remaining, two.remaining], [1, 2]);
+});
+
+test('#42470: 예약처에서 방금 읽은 값이 계획보다 최신이면 그 값을 보여 준다(계획이 덮어쓰지 않는다)', () => {
+  const live = { open: true, remaining: 3, sold: 2, price: 70000 };
+  // live를 읽은 때(05:00) > 계획 저장(04:00) → 예약처 값
+  const oldPlan = rowModel({ live, liveAt: '2026-12-12T05:00:00.000Z', plan: { open: true, allotment: 1, updatedAt: '2026-12-12T04:00:00.000Z' } });
+  assert.equal(oldPlan.remaining, 3, '예약처가 최신이면 예약처 남은 실수');
+  assert.equal(oldPlan.source, 'live');
+  assert.equal(oldPlan.baseAllot, 1, '기준값은 사장이 저장한 열어 둔 실수');
+  // 사장이 눌러 계획을 더 나중에 저장(05:10) → 누른 결과가 바로 보인다
+  const freshPlan = rowModel({ live, liveAt: '2026-12-12T05:00:00.000Z', plan: { open: true, allotment: 2, updatedAt: '2026-12-12T05:10:00.000Z' } });
+  assert.equal(freshPlan.remaining, 2, '방금 누른 계획이 화면에 즉시 반영');
+  assert.equal(freshPlan.source, 'plan');
+  assert.equal(freshPlan.baseAllot, 2, '연속으로 눌러도 1실씩');
+});
+
+ test('UI: [-] [숫자] [+] 버튼 사이에 열어 둔 실수가 보인다', () => {
+  const body = fnBody('renderChvCards');
+  const minus = body.indexOf('class="chv2-minus"');
+  const num = body.indexOf('class="chv2-stepnum');
+  const plus = body.indexOf('class="chv2-plus"');
+  assert.ok(minus > 0 && num > minus && plus > num, '[−] → 숫자 → [+] 순서');
+  assert.match(body, /const stepNum = m\.remaining == null \? '–' : m\.remaining;/, '숫자는 남은(열어 둔) 실수');
+  assert.match(body, /planFresh \? ' fresh'/, '방금 저장한 값은 눈에 띄게');
+  assert.match(css, /\.chv2-stepnum\{/, '숫자 칸 스타일');
+  assert.match(css, /\.chv2-stepnum\.fresh\{/, '방금 저장한 값 스타일');
 });
 
 test('UI: 캐시 버스트(?v=)를 이 기능 이전보다 올렸다', () => {

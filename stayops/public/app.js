@@ -3129,23 +3129,43 @@ function chvRowModel(ch, type) {
   const sold = liveSold != null ? liveSold : ledgerSold;
   const liveRemaining = live && Number.isFinite(Number(live.remaining)) ? Number(live.remaining) : null;
   const allot = Number.isFinite(Number(plan.allotment)) ? Number(plan.allotment) : null;
-  const remaining = liveRemaining != null ? liveRemaining : (allot != null ? Math.max(0, allot - ledgerSold) : null);
-  const price = (live && Number.isFinite(Number(live.price)) ? Number(live.price) : null)
-    ?? (Number.isFinite(Number(plan.price)) ? Number(plan.price) : chvBasePrice(type.id));
+  const livePrice = live && Number.isFinite(Number(live.price)) ? Number(live.price) : null;
+  const planPrice = Number.isFinite(Number(plan.price)) ? Number(plan.price) : null;
+  const liveOpen = live && (live.open === true || live.open === false) ? live.open : null;
+  const planOpen = plan.open === true || plan.open === false ? plan.open : null;
+  // 사장이 [+]·[−]로 저장한 allotment는 '이 채널에 열어 둔(남은) 객실 수'다(lib/channels/calendar.js).
+  // 예전에는 여기서 그날 팔린 실수(ledgerSold)를 빼서, 5판 팔린 채널에 1실을 더 열면 max(0, 1-5)=0이
+  // 되어 화면이 계속 '0남'에 머물렀다 — 추가한 방이 화면에서 사라지던 버그(2026-12-12 #42470).
+  const planRemaining = allot;
+  // 마지막으로 예약처를 읽은 때보다 계획을 더 나중에 저장했다면(사장이 방금 눌렀다면) 그 계획이 가장
+  // 최신 뜻이다. 화면은 계획을 보여 주고 '계획' 배지로 아직 예약처에 반영되지 않았음을 밝힌다.
+  const liveCh = chvLiveChannel(ch);
+  const liveAtMs = liveCh && liveCh.at ? Date.parse(liveCh.at) : NaN;
+  const planAtMs = plan.updatedAt ? Date.parse(plan.updatedAt) : NaN;
+  const planFresh = Number.isFinite(planAtMs) && !(Number.isFinite(liveAtMs) && liveAtMs >= planAtMs);
+  const remFromPlan = planFresh && planRemaining != null;
+  const remaining = remFromPlan ? planRemaining : (liveRemaining != null ? liveRemaining : planRemaining);
+  const priceFromPlan = planFresh && planPrice != null;
+  const price = priceFromPlan ? planPrice : (livePrice != null ? livePrice : (planPrice != null ? planPrice : chvBasePrice(type.id)));
+  const openFromPlan = planFresh && planOpen != null;
   let open = null;
-  if (live && (live.open === true || live.open === false)) open = live.open;
-  else if (plan.open === true || plan.open === false) open = plan.open;
+  if (openFromPlan) open = planOpen;
+  else if (liveOpen != null) open = liveOpen;
+  else if (planOpen != null) open = planOpen;
   // 예약처 화면을 아직 못 읽었어도, 실행기가 그 날짜에 마감을 실제로 적용했다면(todayClosed)
   // 마감으로 보여 준다 — 화면이 '확인 중'에 머물러 사장이 두 번 닫는 일이 없게.
   else if (chvStatus && chvStatus[ch] && chvStatus[ch].todayClosed === true) open = false;
-  const source = (live && (live.open != null || liveRemaining != null || live.price != null)) ? 'live'
-    : ((plan.open != null || allot != null || plan.price != null) ? 'plan'
-      : ((open === false) ? 'job' : 'none'));
+  const source = (openFromPlan || remFromPlan || priceFromPlan) ? 'plan'
+    : ((live && (liveOpen != null || liveRemaining != null || livePrice != null)) ? 'live'
+      : ((planOpen != null || allot != null || planPrice != null) ? 'plan'
+        : ((open === false) ? 'job' : 'none')));
   return {
     unsupported: false,
     sold, remaining, price, open, source,
-    ledgerSold, allotment: allot, liveRemaining,
-    baseAllot: allot != null ? allot : (liveRemaining != null ? liveRemaining + (liveSold || 0) : 0),
+    ledgerSold, allotment: allot, liveRemaining, planFresh, planUpdatedAt: plan.updatedAt || null,
+    // [-]·[+]가 1실씩 오르내리는 기준값 — 사장이 저장한 열어 둔 실수(계획)가 있으면 그 값,
+    // 없으면 예약처에서 읽은 남은 실수.
+    baseAllot: allot != null ? allot : (liveRemaining != null ? liveRemaining : 0),
   };
 }
 
@@ -3242,12 +3262,15 @@ function renderChvCards() {
       const soldTxt = m.sold == null ? '<i>–</i>' : m.sold;
       const remTxt = m.remaining == null ? '<i>–</i>' : m.remaining;
       const pn = `${soldTxt}판 / ${remTxt}남`;
-      const planTag = m.source === 'plan' ? '<span class="chv2-src" title="예약처에서 읽지 못해 StayOps에 저장한 계획으로 보여 줍니다">계획</span>' : '';
+      const planTag = m.source === 'plan' ? '<span class="chv2-src" title="StayOps에 저장한 계획으로 보여 줍니다(아직 예약처에서 읽은 값이 아닙니다)">계획</span>' : '';
+      // 사장이 방금 [-]·[+]로 바꿈 칸은 +1이 잘 보이도록 다시 칠해 둔다.
+      const stepNum = m.remaining == null ? '–' : m.remaining;
       return `<div class="chv2-row" data-ch="${ch}" data-type="${t.id}">`
         + `<span class="chv2-tname">${t.name}</span>`
         + `<span class="chv2-pn${m.open === false ? ' off' : ''}">${pn}${planTag}</span>`
         + `<span class="chv2-step">`
         + `<button type="button" class="chv2-minus" data-step="-1" data-ch="${ch}" data-type="${t.id}" aria-label="${meta.name} ${t.name} 1실 줄이기">−</button>`
+        + `<b class="chv2-stepnum${m.planFresh ? ' fresh' : ''}" aria-label="${meta.name} ${t.name} 열어 둔 객실 ${stepNum}실">${stepNum}</b>`
         + `<button type="button" class="chv2-plus" data-step="1" data-ch="${ch}" data-type="${t.id}" aria-label="${meta.name} ${t.name} 1실 늘리기">+</button>`
         + `</span>`
         + `<button type="button" class="chv2-price${m.price == null ? ' empty' : ''}" data-price-ch="${ch}" data-price-type="${t.id}" aria-label="${meta.name} ${t.name} 금액 수정">${chvMoney(m.price)}</button>`
