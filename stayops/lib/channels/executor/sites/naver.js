@@ -1,39 +1,52 @@
-// StayOps — 네이버 스마트플레이스(booking.naver.com / partner.booking.naver.com) 어댑터.
+// StayOps — 네이버 스마트플레이스(예약) 실행 어댑터.
 //
-// 확인한 화면(2026-12-12):
+// 확인한 화면(2026-12-12, 해밀스테이 bizes 878582):
 //   파트너센터  https://partner.booking.naver.com/bizes/878582
-//     예약상품 → 디럭스 → 일정설정 → 날짜 → '임시 일정'(일별 재고·요금) 저장
+//     예약 탭 → 예약상품 → 상품(디럭스) → 일정/가격(가격수정·재고수정) · 일정설정(휴무일·임시 일정)
 //   공개 예약   https://booking.naver.com/booking/5/bizes/878582/items/4979160
 //     날짜별로 '오늘 마감' / '준비된 수량이 모두 매진되었습니다' / '5매' 가 보인다.
 //
-// 읽기는 **공개 예약 페이지**로도 가능하게 해 두었다(로그인 없이 볼 수 있는 값).
-// 임시 일정(마감)은 파트너센터 로그인이 필요하고, 화면 구조 확인 전이라 쓰기는 꺼 두었다.
+// 공개 도움말로 확인한 경로(네이버 스마트플레이스 사업주 고객센터, 2026-12):
+//   - 예약상품 > 상품 선택 > 일정/가격 > [가격수정]·[재고수정] — 설정 즉시 적용.
+//   - 일정설정 > 휴무일 — 그 날짜는 예약 불가(마감)로 최우선 적용.
+//   - 숙박형은 일별 재고가 0이면 공개 달력에 '마감/매진'으로 보인다.
+//   → StayOps 는 **재고 0 = 마감, 재고 N = 판매** 로 다룬다(한 가지 경로로 열기·닫기·객실 수를 모두 처리).
+//   화면의 실제 입력칸(DOM)은 로그인 뒤에만 보여서, 아래 실행은 후보 셀렉터를 차례로 시도하고
+//   끝까지 못 찾으면 화면 글자를 evidence 로 남기고 멈춘다.
+//
+// 읽기는 **공개 예약 페이지**로도 가능하다(로그인 없이 볼 수 있는 값). 그래서 쓰기 뒤 확인(재조회)도
+// 공개 페이지로 한 번 더 본다 — 파트너센터 화면이 낯설어도 실제 손님 화면이 바뀌었는지 알 수 있다.
 'use strict';
 const parsers = require('../parsers');
+const helpers = require('./helpers');
 
 const BIZ = '878582';
 const ITEM = '4979160';
 const PARTNER_URL = `https://partner.booking.naver.com/bizes/${BIZ}`;
 const PUBLIC_URL = `https://booking.naver.com/booking/5/bizes/${BIZ}/items/${ITEM}`;
-const CAPABILITIES = { read: true, open: false, close: false, price: false, allotment: false, dayuse: false, multiDate: false };
+const CAPABILITIES = { read: true, open: 'beta', close: 'beta', price: 'beta', allotment: 'beta', dayuse: false, multiDate: 'beta' };
 
 const SCRAPE_PUBLIC = `(() => {
   const days = [];
+  const seen = new Set();
   const nodes = [...document.querySelectorAll('button,li,td,div')].filter((el) => {
     const t = el.innerText || '';
-    return __s.isVisible(el) && /(마감|매진|\\d+\\s*매)/.test(t) && t.length < 120;
+    return __s.isVisible(el) && /(마감|매진|\\\\d+\\\\s*매|예약 가능)/.test(t) && t.length < 140;
   });
   for (const el of nodes) {
     const t = __s.textOf(el);
-    const m = /(\\d{1,2})\\s*(?:일|\\.)/.exec(t) || /^(\\d{1,2})\\b/.exec(t);
-    days.push({ text: t, day: m ? Number(m[1]) : null, soldOut: /마감|매진/.test(t), stock: (/(\\d+)\\s*매/.exec(t) || [])[1] || null });
+    const key = t.slice(0, 80);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const m = /(\\\\d{1,2})\\\\s*(?:일|\\\\.)/.exec(t) || /^(\\\\d{1,2})\\\\b/.exec(t);
+    days.push({ text: t, day: m ? Number(m[1]) : null, soldOut: /마감|매진|판매\\\\s*종료/.test(t), stock: (/(\\\\d+)\\\\s*매/.exec(t) || [])[1] || null });
   }
   return { url: location.href, days };
 })()`;
 
 const LOGIN_CHECK = `(() => {
   const t = (document.body ? document.body.innerText : '') || '';
-  return { url: location.href, hasPw: !!document.querySelector('input[type="password"]'), onLogin: /nid\\.naver|login/i.test(location.href), venue: t.includes('예약') && t.includes('해밀') };
+  return { url: location.href, hasPw: !!document.querySelector('input[type="password"]'), onLogin: /nid\\.naver|nidlogin|login/i.test(location.href), venue: t.includes('예약') && (t.includes('해밀') || t.includes('예약상품')) };
 })()`;
 
 async function isLoggedIn(page) {
@@ -43,8 +56,14 @@ async function isLoggedIn(page) {
   return { ok: true, url: r.url };
 }
 
+// 네이버 로그인: 아이디·비밀번호 외에 기기 인증/캡차가 붙는다 → 자동 로그인하지 않는다.
 async function login() {
-  return { ok: false, reason: '네이버는 아이디·비밀번호 외에 기기 인증/캡차가 붙을 수 있어 자동 로그인을 켜지 않았습니다.' };
+  return {
+    ok: false,
+    code: 'manual_login_required',
+    reason: '네이버는 아이디·비밀번호 외에 기기 인증/캡차가 붙을 수 있어 자동 로그인을 켜지 않았습니다.',
+    hint: '실행기 PC에서 partner.booking.naver.com 에 한 번 직접 로그인하면(새 기기 알림 확인 포함) 세션이 유지됩니다.',
+  };
 }
 
 // 공개 예약 달력 읽기(로그인 불필요)
@@ -52,7 +71,7 @@ async function readPublic(page, { month } = {}) {
   await page.goto(PUBLIC_URL, { settleMs: 3000 });
   const raw = await page.eval(SCRAPE_PUBLIC);
   const days = {};
-  for (const d of raw.days || []) {
+  for (const d of (raw && raw.days) || []) {
     if (!d.day) continue;
     const date = `${month}-${String(d.day).padStart(2, '0')}`;
     if (!days[date]) days[date] = { products: [] };
@@ -65,7 +84,14 @@ async function readPublic(page, { month } = {}) {
       sold: null,
     });
   }
-  if (!Object.keys(days).length) return { ok: false, code: 'ui_changed', error: '네이버 공개 예약 달력에서 날짜별 상태를 읽지 못했습니다.' };
+  if (!Object.keys(days).length) {
+    return {
+      ok: false, code: 'ui_changed',
+      error: '네이버 공개 예약 달력에서 날짜별 상태를 읽지 못했습니다.',
+      detail: `nodes=${(raw && raw.days && raw.days.length) || 0}`,
+      url: raw && raw.url,
+    };
+  }
   return { ok: true, month, days, url: raw.url, source: 'public-page' };
 }
 
@@ -73,10 +99,154 @@ async function readMonth(page, { month } = {}) {
   return readPublic(page, { month });
 }
 
-async function apply() {
+// ---- 쓰기(재고로 열기·닫기·객실 수) ----------------------------------------
+
+// 파트너센터에서 상품의 '재고수정' 창까지 들어간다. 한 단계라도 못 찾으면 그 이름을 그대로 알린다.
+async function openStockDialog(page) {
+  const steps = [];
+  const guard = await isLoggedIn(page);
+  if (!guard.ok) return { ok: false, code: 'session_expired', error: guard.reason };
+  steps.push({ goto: PARTNER_URL });
+
+  const tab = await helpers.clickByText(page, ['예약'], { exact: true });
+  if (tab && tab.clicked) {
+    steps.push({ tab: tab.label });
+    try { await page.waitFor('true', { timeoutMs: 1500 }); } catch (_) { /* 무시 */ }
+  }
+  const items = await helpers.clickByText(page, ['예약상품', '예약 상품', '상품관리', '상품 관리']);
+  if (items && items.clicked) {
+    steps.push({ menu: items.label });
+    try { await page.waitFor('true', { timeoutMs: 1800 }); } catch (_) { /* 무시 */ }
+  }
+  const product = await helpers.clickByText(page, ['디럭스', '미니룸', '객실', '숙박']);
+  if (product && product.clicked) {
+    steps.push({ product: product.label });
+    try { await page.waitFor('true', { timeoutMs: 1800 }); } catch (_) { /* 무시 */ }
+  }
+  const priceTab = await helpers.clickByText(page, ['일정/가격', '일정·가격', '가격/재고', '일정 및 가격', '일정/재고']);
+  if (priceTab && priceTab.clicked) {
+    steps.push({ tab2: priceTab.label });
+    try { await page.waitFor('true', { timeoutMs: 1500 }); } catch (_) { /* 무시 */ }
+  }
+  const stock = await helpers.clickByText(page, ['재고수정', '재고 수정', '재고']);
+  if (!stock || !stock.clicked) {
+    return {
+      ok: false, code: 'ui_changed',
+      error: `네이버 파트너센터에서 [재고수정]을 찾지 못했습니다(${helpers.evidenceLine(await helpers.evidence(page))}).`,
+      steps,
+      hint: '예약상품 → 상품 → 일정/가격 화면 이름이 다르면 알려 주시면 셀렉터를 맞추겠습니다.',
+    };
+  }
+  steps.push({ stock: stock.label });
+  try { await page.waitFor('!!__s.dialog() || /재고/.test(__s.bodyText())', { timeoutMs: 8000, label: '네이버 재고 창' }); } catch (_) { /* 아래에서 확인 */ }
+  return { ok: true, steps };
+}
+
+// 재고수정 창에서 기간(시작~종료)과 재고 수를 넣는다.
+async function fillStockDialog(page, { dates, stock }) {
+  const sorted = dates.slice().sort();
+  const start = sorted[0];
+  const end = sorted[sorted.length - 1];
+  const steps = {};
+
+  let from = await helpers.fillNear(page, ['시작일', '시작 날짜', '기간 시작', '시작'], start, { type: 'date' });
+  if (!from.filled) from = await helpers.fillNear(page, ['시작일', '시작 날짜', '기간 시작', '시작'], start);
+  let to = await helpers.fillNear(page, ['종료일', '종료 날짜', '기간 종료', '종료', '끝'], end, { type: 'date' });
+  if (!to.filled) to = await helpers.fillNear(page, ['종료일', '종료 날짜', '기간 종료', '종료', '끝'], end);
+  if (!from.filled && !to.filled) {
+    // 글자 없이 날짜 입력칸만 있는 창 — 순서(시작, 종료)로 넣는다.
+    from = await helpers.fillNear(page, [], start, { type: 'date', index: 0 });
+    to = await helpers.fillNear(page, [], end, { type: 'date', index: 1 });
+  }
+  if (!from.filled || !to.filled) {
+    const ev = await helpers.evidence(page);
+    return {
+      ok: false, code: 'needs_check',
+      error: `네이버 재고 창에서 기간(시작일·종료일) 입력칸을 찾지 못했습니다(${helpers.evidenceLine(ev)}).`,
+      steps: { ...steps, filled: { from: from.filled, to: to.filled } },
+    };
+  }
+  steps.period = `${start}~${end}`;
+
+  const stockFilled = await helpers.fillNear(page, ['재고', '재고수량', '재고 수량', '수량', '남은 수량'], stock);
+  if (!stockFilled.filled) {
+    const ev = await helpers.evidence(page);
+    return {
+      ok: false, code: 'needs_check',
+      error: `네이버 재고 창에서 재고 수량 입력칸을 찾지 못했습니다(${helpers.evidenceLine(ev)}).`,
+      steps,
+    };
+  }
+  steps.stock = stockFilled.label || '재고';
+
+  const saved = await helpers.clickByText(page, ['적용', '저장', '확인'], { scope: helpers.PANEL_SCOPE, exact: false });
+  if (!saved || !saved.clicked) {
+    const ev = await helpers.evidence(page);
+    return { ok: false, code: 'ui_changed', error: `네이버 재고 창의 저장(적용) 버튼을 찾지 못했습니다(${helpers.evidenceLine(ev)}).`, steps };
+  }
+  steps.save = saved.label;
+  try { await page.waitFor('true', { timeoutMs: 1500 }); } catch (_) { /* 무시 */ }
+  steps.confirmed = await helpers.confirmDialog(page, ['확인', '적용', '저장', '예']);
+  try { await page.waitFor('true', { timeoutMs: 2500 }); } catch (_) { /* 무시 */ }
+  return { ok: true, steps };
+}
+
+async function verify(page, { dates, rules, month }) {
+  const after = await readPublic(page, { month });
+  if (!after.ok) return { after, verify: [], unknown: true, why: after.error };
+  const verify = [];
+  for (const date of dates) {
+    const day = after.days[date];
+    const prods = (day && day.products) || [];
+    if (!prods.length) { verify.push({ date, ok: false, reason: '공개 달력에 그 날짜가 없음' }); continue; }
+    const p = prods[0];
+    for (const [type, rule] of Object.entries(rules || {})) {
+      if (type !== 'deluxe') { verify.push({ date, type, ok: true, reason: '이 채널에 없는 상품(적용 대상 아님)' }); continue; }
+      if (rule.open === false && !(p.open === false || p.remaining === 0)) verify.push({ date, type, ok: false, reason: '공개 달력에 아직 마감으로 보이지 않음' });
+      else if (rule.open === true && p.open !== true) verify.push({ date, type, ok: false, reason: '공개 달력에 아직 판매로 보이지 않음' });
+      else if (rule.allotment != null && p.remaining !== rule.allotment) verify.push({ date, type, ok: false, reason: `공개 달력 잔여 ${p.remaining == null ? '?' : p.remaining} ≠ ${rule.allotment}` });
+      else if (rule.price != null) verify.push({ date, type, ok: false, reason: '공개 달력에 금액이 없어 확인할 수 없음(파트너센터에서 확인)' });
+      else verify.push({ date, type, ok: true });
+    }
+  }
+  return { after, verify, unknown: false };
+}
+
+async function apply(page, { dates, rules, allowWrite, month } = {}) {
+  if (!allowWrite) return { ok: false, code: 'not_allowed', error: '쓰기 허용(--allow-live)이 없어 실행하지 않았습니다.' };
+  const types = Object.keys(rules || {});
+  if (types.length === 0) return { ok: false, code: 'no_rules', error: '바꿀 항목이 없습니다.' };
+  const opens = types.filter((t) => rules[t].open === true).length;
+  const closes = types.filter((t) => rules[t].open === false).length;
+  if (opens > 0 && closes > 0) {
+    return { ok: false, code: 'unsupported_mix', error: '네이버는 한 번에 열기와 닫기를 섞어 적용할 수 없습니다(타입별로 나눠 실행).' };
+  }
+  const monthOf = month || String(dates[0]).slice(0, 7);
+  const primary = Object.keys(rules).find((t) => rules[t].allotment != null || rules[t].price != null) || 'deluxe';
+  const rule = rules[primary] || {};
+  const stock = rule.open === false ? 0 : (rule.allotment != null ? rule.allotment : 1);
+
+  await page.goto(PARTNER_URL, { settleMs: 2500 });
+  const opened = await openStockDialog(page);
+  if (!opened.ok) return { ok: false, code: opened.code, error: opened.error, partial: { steps: opened.steps || null, hint: opened.hint || null } };
+  const filled = await fillStockDialog(page, { dates, stock });
+  if (!filled.ok) return { ok: false, code: filled.code, error: filled.error, partial: { steps: { ...opened.steps, ...filled.steps } } };
+
+  const v = await verify(page, { dates, rules, month: monthOf });
+  const allOk = v.verify.length > 0 && v.verify.every((x) => x.ok);
   return {
-    ok: false, code: 'not_supported',
-    error: '네이버 임시 일정(재고 0 = 마감) 저장은 화면 구조 확인 전이라 아직 켜지 않았습니다 — 네이버 파트너센터에서 직접 바꿔 주세요.',
+    ok: true,
+    applied: allOk,
+    evidence: {
+      live: v.after && v.after.ok ? { month: monthOf, days: v.after.days, url: v.after.url, source: 'public-page' } : null,
+      verification: v.verify,
+      steps: { ...opened.steps, ...filled.steps, stock, dates },
+      note: allOk
+        ? '공개 예약 화면 재조회에서 변경이 확인되었습니다.'
+        : (v.unknown
+          ? `실행(저장)은 했지만 공개 예약 달력을 다시 읽지 못해 확인하지 못했습니다 — ${v.why || ''} 네이버 예약 화면에서 눈으로 확인해 주세요.`
+          : '실행했지만 공개 예약 화면에서 확인되지 않았습니다(반영 지연일 수 있음 — 1~2분 뒤 다시 조회).'),
+    },
   };
 }
 
@@ -84,6 +254,9 @@ module.exports = {
   id: 'naver', name: '네이버 스마트플레이스', kind: 'portal',
   partnerUrl: PARTNER_URL,
   publicUrl: PUBLIC_URL,
+  bizes: BIZ,
+  // 공개 예약 달력은 로그인 없이 읽힌다 — sync 작업은 세션 없이도 실행기를 통과한다.
+  publicRead: true,
   loginUrl: 'https://nid.naver.com/nidlogin.login',
   capabilities: CAPABILITIES,
   isLoggedIn, login, readMonth, readPublic, apply,

@@ -12,6 +12,11 @@
 //     - 판매 개폐 라디오 Open / Closed
 //     - Remaining availability 입력, Sell inclusive rate 입력
 //     - Save 버튼(값이 바뀌어야 활성화)
+//
+// 2026-12-12 공개 문서 확인: portal.agoda.com 이 곧 YCS(옛 이름) = Partner Portal 이다.
+//   Rates and availability >> Calendar 에서 날짜를 골라 Open/Closed·Remaining availability·요금을 넣고 Save.
+//   객실이 Bookable 이 되려면 '객실 Open + 잔여 수 + 열린 요금제(요금)' 세 가지가 모두 필요하다.
+//   실행기(lib/channels/executor/sites/agoda.js)가 이 순서대로 누른다.
 
 const bulkPlan = require('./bulk-plan');
 const validateInput = require('./validate');
@@ -22,7 +27,7 @@ module.exports = {
   kind: 'ota',
   partnerUrl: 'https://portal.agoda.com/mldc/en-us/app/ari/calendar/84905909',
   loginUrl: 'https://portal.agoda.com/',
-  sessionHint: 'portal.agoda.com 로그인 세션(금콩 브라우저 프로필)',
+  sessionHint: 'portal.agoda.com 로그인 세션(금콩 브라우저 프로필) — 이메일 보안 링크로 1회 직접 로그인 필요',
   ui: {
     dateCellSelector: '[data-date="%DATE%"]',
     closedRadioLabel: 'Closed',

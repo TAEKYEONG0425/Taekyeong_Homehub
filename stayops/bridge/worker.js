@@ -27,6 +27,14 @@
 //  STAYOPS_BRIDGE_TOKEN   브리지 토큰 (없으면 --token-file)
 //  STAYOPS_BRIDGE_SESSIONS  예: "agoda=1,yeogi=1,nol=0" (채널별 로그인 세션 보유 여부)
 //  STAYOPS_BRIDGE_ALLOW_LIVE=1  --allow-live 와 같다.
+//
+// 드라이버(bridge/driver-local.js) 쪽 환경변수 — 2026-12-12 추가
+//  STAYOPS_HEADLESS=0        헤드리스 대신 화면 있는 크롬. X 서버가 없으면 xvfb-run 으로:
+//                              xvfb-run -a node bridge/worker.js --allow-live --driver bridge/driver-local.js
+//  STAYOPS_STORAGE_STATE=…   외부 PC에서 로그인해 빼낸 쿠키/storageState JSON(파일 또는 디렉터리).
+//                              디렉터리면 <채널>.json. 기본 data/sessions/<채널>.json
+//                              (Cloudflare Turnstile 이 실행기를 막을 때 세션 재사용 경로)
+//  STAYOPS_BRIDGE_VERBOSE=1  드라이버 진행 로그 보기
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -70,6 +78,25 @@ function parseSessions(s) {
   for (const part of String(s || '').split(',')) {
     const [k, v] = part.split('=').map(x => (x || '').trim());
     if (k) out[k] = v === '1' || v === 'true' || v === 'yes';
+  }
+  return out;
+}
+
+// data/sessions/<채널>.json (또는 STAYOPS_STORAGE_STATE 디렉터리) 이 있으면
+// 그 채널은 '세션 있음'으로 서버에 보고한다 — 외부 PC에서 로그인해 넣어 둔 쿠키를 재사용하는 경로.
+// (지정한 채널이 없을 때만 자동 감지: --sessions 로 명시하면 그쪽이 우선)
+function detectStoredSessions(dir) {
+  const out = {};
+  const base = dir || path.resolve(__dirname, '..', 'data', 'sessions');
+  let names = [];
+  try { names = fs.readdirSync(base); } catch (_) { return out; }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -5);
+    try {
+      const st = fs.statSync(path.join(base, name));
+      if (st.size > 2) out[id] = true;
+    } catch (_) { /* 무시 */ }
   }
   return out;
 }
@@ -295,7 +322,14 @@ function printHelp() {
 
 안전 기본값:
   기본은 안전 모드다. close-today/open-today 작업은 claim하지 않고 큐에 그대로 둔다.
-  외부 채널 사이트의 만실/마감 버튼은 이 워커가 절대 누르지 않는다.`);
+  외부 채널 사이트의 만실/마감 버튼은 이 워커가 절대 누르지 않는다.
+
+드라이버 환경변수(로그인 막힘 대응):
+  STAYOPS_HEADLESS=0        헤드풀 크롬(xvfb-run 과 함께) — Cloudflare 로봇 검사 완화
+  STAYOPS_STORAGE_STATE=…   외부 PC에서 로그인해 빼낸 쿠키(storageState JSON) 경로/디렉터리
+  STAYOPS_CHROME=…          크롬 실행 파일 / STAYOPS_CHROME_EXTRA_ARGS 추가 인자
+  STAYOPS_USER_AGENT / STAYOPS_LOCALE  UA·언어
+  STAYOPS_BRIDGE_VERBOSE=1  드라이버 로그 보기`);
 }
 
 async function main() {
@@ -307,7 +341,10 @@ async function main() {
     process.exit(2);
   }
   const baseUrl = process.env.STAYOPS_URL || 'http://127.0.0.1:3000';
-  const sessions = parseSessions(opts.sessions || process.env.STAYOPS_BRIDGE_SESSIONS || '');
+  const explicitSessions = opts.sessions != null ? parseSessions(opts.sessions) : parseSessions(process.env.STAYOPS_BRIDGE_SESSIONS || '');
+  const sessions = Object.keys(explicitSessions).length
+    ? explicitSessions
+    : detectStoredSessions(process.env.STAYOPS_STORAGE_STATE || '');
   let driver = null;
   if (opts.driver) {
     if (!opts.allowLive && process.env.STAYOPS_BRIDGE_ALLOW_LIVE !== '1') {
@@ -350,4 +387,4 @@ if (require.main === module) {
   main().catch(err => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });
 }
 
-module.exports = { runOnce, makeApi, parseArgs, parseSessions, loadToken, validateJob, VERSION };
+module.exports = { runOnce, makeApi, parseArgs, parseSessions, detectStoredSessions, loadToken, validateJob, VERSION };

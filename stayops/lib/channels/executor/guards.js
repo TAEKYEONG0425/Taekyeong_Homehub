@@ -12,6 +12,10 @@
 'use strict';
 
 const CAPTCHA_PAT = /(캡\s*차|captcha|자동\s*입력\s*방지|보안\s*문자|로봇이\s*아닙니다|reCAPTCHA|hCaptcha|이미지\s*인증)/i;
+// Cloudflare / Turnstile 로봇 검사 — 캡차와 따로 진단한다(사람이 브라우저에서 한 번 통과하거나 쿠키를 가져오면 된다).
+// 주의: 'Cloudflare' 단어만으로 잡으면 사이트 꼬리말('Performance & security by Cloudflare')까지 걸리므로,
+//       실제 보안 확인 화면 문구·구조(iframe·challenge 스크립트, hasChallenge)로 판단한다.
+const CHALLENGE_PAT = /(Performing security verification|Just a moment|Checking your browser|Verify you are human|security\s*verification|challenge-platform|cf-challenge|cf_chl|Turnstile|보안\s*확인\s*중|로봇이\s*아닌지\s*확인|자동화된\s*(?:요청|접근))/i;
 const OTP_PAT = /(인증\s*번호|인증번호|OTP|2\s*단계\s*인증|추가\s*인증|휴대폰\s*인증|휴대전화\s*인증|기기\s*인증|일회용\s*비밀번호|인증\s*코드)/i;
 const LOCK_PAT = /(비밀번호를?\s*\d+\s*회\s*이상|비밀번호\s*오류\s*횟수|계정이?\s*잠|일시\s*정지|이용이?\s*제한|차단되었|접속이?\s*제한)/;
 
@@ -21,6 +25,15 @@ function classifyLoginPage(state = {}, siteName = '파트너센터') {
   const text = String(state.text || '');
   const hasOtpInput = state.hasOtpInput === true
     || /(인증번호|인증\s*코드|cert(?:ification)?\s*(?:no|number)|otp)/i.test(text) && /input|입력/i.test(text);
+  // Cloudflare Turnstile 은 캡차보다 먼저 본다 — '사람이 브라우저에서 한 번 통과'가 해법이고,
+  // 비밀번호 재시도나 캡차 풀이와 다른 대응이 필요하다.
+  if (state.hasChallenge === true || CHALLENGE_PAT.test(text)) {
+    return {
+      code: 'bot_challenge',
+      error: `${siteName}: Cloudflare/Turnstile 보안 확인(로봇 검사) 화면에서 멈췄습니다. 비밀번호 문제가 아닙니다.`,
+      hint: '실행기 PC에서 한 번 직접 로그인해 이 브라우저 프로필에 세션을 남기거나, 외부 PC에서 로그인해 추출한 쿠키(storageState JSON)를 data/sessions/<채널>.json 으로 넣어 주세요. 헤드리스가 원인이면 STAYOPS_HEADLESS=0 + xvfb 로 실행하세요.',
+    };
+  }
   if (CAPTCHA_PAT.test(text)) {
     return {
       code: 'captcha_required',
@@ -61,11 +74,15 @@ async function readLoginState(page) {
   try {
     const r = await page.eval(`(() => {
       const t = (document.body ? document.body.innerText : '') || '';
+      const challengeNode = document.querySelector('#challenge-stage, #cf-challenge-running, #challenge-form, [id*="cf-"], iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"]');
+      const challengeScript = [...document.querySelectorAll('script[src]')].some((s) => /challenge-platform|challenges\.cloudflare\.com|turnstile/i.test(s.src || ''));
       return {
         text: t.slice(0, 4000),
         url: location.href,
+        title: document.title || '',
         hasPassword: !!document.querySelector('input[type="password"]'),
         hasOtpInput: !!document.querySelector('input[autocomplete="one-time-code"], input[inputmode="numeric"][maxlength="6"], input[name*="otp" i], input[name*="cert" i]'),
+        hasChallenge: Boolean(challengeNode) || challengeScript,
       };
     })()`);
     return r && typeof r === 'object' ? r : { text: '', url: '', hasPassword: false };
@@ -84,4 +101,4 @@ async function explainLoginFailure(page, siteName, loginResult = null) {
   return { ...guessed, code, error, hint: (loginResult && loginResult.hint) || guessed.hint, url: state.url };
 }
 
-module.exports = { classifyLoginPage, readLoginState, explainLoginFailure, CAPTCHA_PAT, OTP_PAT, LOCK_PAT };
+module.exports = { classifyLoginPage, readLoginState, explainLoginFailure, CAPTCHA_PAT, CHALLENGE_PAT, OTP_PAT, LOCK_PAT };

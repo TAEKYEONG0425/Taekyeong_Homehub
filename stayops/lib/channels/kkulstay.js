@@ -4,6 +4,11 @@
 //   - 빠른 설정 체크박스: 「오늘 숙박 만실(오늘 숙박 영업 종료)」 「오늘 대실 만실」 「오늘 주차장 만차」
 //   - 오늘 숙박 표: 디럭스 잔여 1, 미니룸 잔여 1 / 버튼 「숙박 판매」 「숙박 마감」
 //   - 오늘 대실 표: 디럭스 잔여 2, 「마감 3시간 STAY」 / 버튼 「대실 판매」 「대실 마감」
+//
+// 2026-12-12 판매캘린더도 확인: https://pms.coolstay.co.kr/motel-biz-pc/calendar
+//   숙박/대실 탭 → 날짜 칸 선택 → 하단 [숙박 마감]/[숙박 판매] (대실은 [대실 마감]/[대실 판매]).
+//   실행기(lib/channels/executor/sites/kkulstay.js)가 탭 → 날짜 → 버튼 순서로 누른다.
+//   객실 수·금액 입력 창은 구조가 아직 확정되지 않아 beta 이고, 못 찾으면 needs_check 로 멈춘다.
 
 const bulkPlan = require('./bulk-plan');
 const validateInput = require('./validate');
@@ -16,6 +21,9 @@ module.exports = {
   loginUrl: 'https://pms.coolstay.co.kr/',
   sessionHint: 'pms.coolstay.co.kr 로그인 세션(대구 대봉 해밀스테이)',
   ui: {
+    stayTab: '숙박',
+    dayuseTab: '대실',
+    calendarUrl: 'https://pms.coolstay.co.kr/motel-biz-pc/calendar',
     stayFullCheckbox: '오늘 숙박 만실(오늘 숙박 영업 종료)',
     dayuseFullCheckbox: '오늘 대실 만실(오늘 대실 영업 종료)',
     parkingFullCheckbox: '오늘 주차장 만차',

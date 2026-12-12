@@ -68,17 +68,63 @@ function blockedTypes(site, rules) {
   return out;
 }
 
+// 읽기만 하는데 로그인 없이도 되는 채널(네이버 공개 예약 달력)은 세션 확인을 건너뛴다.
+// 쓰기는 언제나 세션이 필요하다.
+function needsLogin(site, action) {
+  if (!site) return true;
+  if (action === 'sync' && site.publicRead) return false;
+  return true;
+}
+
+// 세션 파일(쿠키/storageState) 경로 — 외부 PC에서 로그인해 빼낸 세션을 재사용하는 길.
+//  우선순위: opts.storageStatePath → STAYOPS_STORAGE_STATE → data/sessions/<채널>.json
+//  디렉터리를 주면 그 안의 <채널>.json 을 본다.
+function storageStatePath(dataDir, channelId, opts = {}) {
+  const raw = opts.storageStatePath || process.env.STAYOPS_STORAGE_STATE || null;
+  if (raw) {
+    const p = path.resolve(String(raw));
+    try { if (fs.statSync(p).isDirectory()) return path.join(p, `${channelId}.json`); } catch (_) { /* 없는 파일이면 그대로 */ }
+    return p;
+  }
+  return path.join(dataDir, 'sessions', `${channelId}.json`);
+}
+
+// 읽어서 개수만 확인한다(값은 밖으로 내보내지 않는다).
+function loadStorageState(dataDir, channelId, opts = {}) {
+  const file = storageStatePath(dataDir, channelId, opts);
+  try {
+    const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const norm = cdp.normalizeStorageState(json);
+    if (!norm.cookies.length && !norm.origins.length) return null;
+    return { file, state: json, cookies: norm.cookies.length, origins: norm.origins.length };
+  } catch (_) {
+    return null;
+  }
+}
+
 async function withPage(channelId, opts, fn) {
   const dataDir = opts.dataDir || defaultDataDir();
+  const log = opts.log || (() => {});
   const page = await cdp.launch({
     executablePath: opts.chromePath,
     userDataDir: profileDir(dataDir, channelId),
     headless: opts.headless !== false,
-    log: opts.log || (() => {}),
+    extraArgs: Array.isArray(opts.extraArgs) ? opts.extraArgs : [],
+    userAgent: opts.userAgent || undefined,
+    locale: opts.locale || undefined,
+    stealth: opts.stealth !== false,
+    log,
   });
   try {
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: pageAgent.SOURCE });
     await page.eval(pageAgent.SOURCE);
+    // 외부 PC에서 로그인해 둔 세션(쿠키/storageState)이 있으면 먼저 넣는다.
+    //  - Cloudflare(Turnstile) 로그인 차단을 세션 재사용으로 피하는 경로.
+    const stored = loadStorageState(dataDir, channelId, opts);
+    if (stored) {
+      const applied = await cdp.applyStorageState(page, stored.state, { log });
+      log(`  ${channelId}: 세션 파일 ${path.basename(stored.file)} 사용 — 쿠키 ${applied.cookies}/${stored.cookies}개`);
+    }
     return await fn(page);
   } finally {
     try { await page.close(); } catch (_) { /* ignore */ }
@@ -98,7 +144,7 @@ async function ensureSession(page, site, opts) {
   const state = await guards.readLoginState(page);
   const pre = guards.classifyLoginPage(state, site.name);
   // 자동으로 풀면 안 되는 관문(캡차·2단계·잠금)은 시도조차 하지 않는다.
-  if (pre.code === 'captcha_required' || pre.code === 'otp_required' || pre.code === 'account_locked') {
+  if (pre.code === 'captcha_required' || pre.code === 'otp_required' || pre.code === 'account_locked' || pre.code === 'bot_challenge') {
     return { ok: false, code: pre.code, error: pre.error, hint: pre.hint, url: state.url };
   }
   const secrets = (opts.secrets || {})[site.id] || {};
@@ -153,14 +199,17 @@ async function runJob(job, opts = {}) {
   let shot = null;
   try {
     return await withPage(job.channel, { ...opts, dataDir }, async (page) => {
-      const session = await ensureSession(page, site, { ...opts, secrets });
+      const login = needsLogin(site, job.action);
+      const session = login
+        ? await ensureSession(page, site, { ...opts, secrets })
+        : { ok: true, loggedIn: false, public: true, url: site.publicUrl || site.partnerUrl };
       const baseEvidence = {
         executor: `executor@${require('os').hostname()}`,
         channel: site.id,
         action: job.action,
         startedAt,
         checkedAt: new Date().toISOString(),
-        session: { ok: Boolean(session.ok), loggedIn: Boolean(session.loggedIn), code: session.code || null },
+        session: { ok: Boolean(session.ok), loggedIn: Boolean(session.loggedIn), code: session.code || null, public: Boolean(session.public) },
       };
 
       if (!session.ok) {
@@ -227,4 +276,4 @@ async function runJob(job, opts = {}) {
   }
 }
 
-module.exports = { runJob, checkSession, rulesForJob, blockedTypes, defaultDataDir, profileDir, readSecrets, TYPES };
+module.exports = { runJob, checkSession, rulesForJob, blockedTypes, needsLogin, defaultDataDir, profileDir, readSecrets, loadStorageState, storageStatePath, TYPES };

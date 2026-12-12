@@ -200,16 +200,18 @@ async function launch({
   headless = true,
   width = 1440,
   height = 1100,
-  userAgent = DEFAULT_UA,
-  locale = 'ko-KR',
+  userAgent = process.env.STAYOPS_USER_AGENT || DEFAULT_UA,
+  locale = process.env.STAYOPS_LOCALE || 'ko-KR',
   timezone = 'Asia/Seoul',
   extraArgs = [],
+  stealth = true,
   log = () => {},
   connectTimeoutMs = 30000,
 } = {}) {
   if (!userDataDir) throw new Error('userDataDir가 필요합니다(채널별 프로필).');
   fs.mkdirSync(userDataDir, { recursive: true });
   const port = await freePort();
+  const envExtra = String(process.env.STAYOPS_CHROME_EXTRA_ARGS || '').split(/\s+/).filter(Boolean);
   const args = [
     headless ? '--headless=new' : '--start-maximized',
     `--remote-debugging-port=${port}`,
@@ -229,10 +231,13 @@ async function launch({
     '--hide-scrollbars',
     '--password-store=basic',
     '--use-mock-keychain',
+    // 봇 검사(Cloudflare Turnstile) 완화 — 자동화 표시를 줄인다.
+    ...(stealth ? ['--disable-blink-features=AutomationControlled', '--disable-infobars'] : []),
     `--window-size=${width},${height}`,
     `--lang=${locale}`,
     `--user-agent=${userAgent}`,
     'about:blank',
+    ...envExtra,
     ...extraArgs,
   ];
   const proc = spawn(executablePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -277,7 +282,111 @@ async function launch({
   try { await page.send('Emulation.setTimezoneOverride', { timezoneId: timezone }); } catch (_) { /* 구버전 무시 */ }
   try { await page.send('Emulation.setLocaleOverride', { locale }); } catch (_) { /* 무시 */ }
   await page.setViewport(width, height);
+  // navigator.webdriver 같은 자동화 표시를 지운다(모든 새 문서에 먼저 넣는다).
+  if (stealth) {
+    try {
+      await page.send('Page.addScriptToEvaluateOnNewDocument', { source: STEALTH_SOURCE });
+      await page.eval(STEALTH_SOURCE);
+    } catch (_) { /* 무시 */ }
+  }
   return page;
 }
 
-module.exports = { launch, freePort, sleep, DEFAULT_CHROME, DEFAULT_UA, Conn, Page };
+// 봇 검사 완화용 최소 스크립트 — 자동화 흔적만 지운다(사이트를 속여 조작하지 않는다).
+const STEALTH_SOURCE = `(() => {
+  try {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    if (!navigator.languages || navigator.languages.length === 0) Object.defineProperty(navigator, 'languages', { get: () => ['ko-KR', 'ko', 'en-US', 'en'] });
+    Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+    if (navigator.permissions && navigator.permissions.query) {
+      const q = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = (p) => (p && p.name === 'notifications' ? Promise.resolve({ state: Notification.permission }) : q(p));
+    }
+    if (!window.chrome) window.chrome = { runtime: {} };
+  } catch (_) { /* 무시 */ }
+})();`;
+
+// 외부 PC에서 로그인해 추출한 쿠키/ storageState JSON 을 이 브라우저에 넣는다.
+//  - Playwright: { cookies:[{name,value,domain,path,...}], origins:[{origin,localStorage:[{name,value}]}] }
+//  - 쿠키 편집기 내보내기: [{name,value,domain,...}] 배열 그대로도 받는다.
+// 쿠키 값은 로그에 쓰지 않는다(개수·도메인만).
+function normalizeStorageState(state) {
+  const list = Array.isArray(state) ? state : (state && Array.isArray(state.cookies) ? state.cookies : []);
+  const origins = (!Array.isArray(state) && state && Array.isArray(state.origins)) ? state.origins : [];
+  const sameSite = (v) => {
+    const s = String(v || '').toLowerCase();
+    if (s === 'strict' || s === 'lax' || s === 'none') return s.charAt(0).toUpperCase() + s.slice(1);
+    return undefined;
+  };
+  const cookies = [];
+  for (const c of list) {
+    if (!c || !c.name || c.value == null) continue;
+    const domain = String(c.domain || '').trim();
+    if (!domain) continue;
+    const rawExp = c.expires != null ? c.expires : (c.expirationDate != null ? c.expirationDate : null);
+    cookies.push({
+      name: String(c.name),
+      value: String(c.value),
+      domain,
+      path: String(c.path || '/'),
+      secure: Boolean(c.secure),
+      httpOnly: Boolean(c.httpOnly),
+      sameSite: sameSite(c.sameSite),
+      expires: rawExp != null && Number.isFinite(Number(rawExp)) ? Math.round(Number(rawExp)) : undefined,
+    });
+  }
+  const cleanOrigins = origins
+    .filter((o) => o && typeof o.origin === 'string' && /^https?:\/\//.test(o.origin))
+    .map((o) => ({
+      origin: o.origin,
+      localStorage: (Array.isArray(o.localStorage) ? o.localStorage : [])
+        .filter((it) => it && it.name != null)
+        .map((it) => ({ name: String(it.name), value: String(it.value == null ? '' : it.value) })),
+    }));
+  return { cookies, origins: cleanOrigins };
+}
+
+async function applyStorageState(page, state, { log = () => {}, settleMs = 400 } = {}) {
+  const { cookies, origins } = normalizeStorageState(state);
+  if (!cookies.length && !origins.length) return { cookies: 0, origins: 0 };
+  try { await page.send('Network.enable'); } catch (_) { /* 구버전 무시 */ }
+  let set = 0;
+  for (const c of cookies) {
+    const params = { ...c };
+    if (params.expires == null) delete params.expires;
+    if (params.sameSite == null) delete params.sameSite;
+    try {
+      const r = await page.send('Network.setCookie', params);
+      if (r && r.success === false) throw new Error('cookie rejected');
+      set += 1;
+    } catch (_) {
+      // domain 대신 url 로 한 번 더 시도(호스트 전용 쿠키·도메인 불일치)
+      try {
+        const retry = { ...params };
+        delete retry.domain;
+        const host = c.domain.replace(/^\./, '');
+        retry.url = `https://${host}${c.path || '/'}`;
+        const r2 = await page.send('Network.setCookie', retry);
+        if (!r2 || r2.success !== false) set += 1;
+      } catch (_) { /* 못 넣은 쿠키는 건너뛴다 */ }
+    }
+  }
+  let originsSet = 0;
+  for (const o of origins) {
+    if (!o.localStorage.length) continue;
+    try {
+      await page.goto(o.origin, { settleMs });
+      const n = await page.eval(`(() => {
+        const items = ${JSON.stringify(o.localStorage)};
+        let n = 0;
+        for (const it of items) { try { localStorage.setItem(it.name, it.value); n += 1; } catch (_) { /* 무시 */ } }
+        return n;
+      })()`);
+      originsSet += Number(n) || 0;
+    } catch (_) { /* 무시 */ }
+  }
+  log(`  세션 가져오기: 쿠키 ${set}/${cookies.length}개, localStorage ${originsSet}개 (${origins.length}개 origin)`);
+  return { cookies: set, origins: originsSet };
+}
+
+module.exports = { launch, freePort, sleep, applyStorageState, normalizeStorageState, STEALTH_SOURCE, DEFAULT_CHROME, DEFAULT_UA, Conn, Page };

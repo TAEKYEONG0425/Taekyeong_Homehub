@@ -6,6 +6,11 @@
 //     상태(판매/마감/매진/준비중) · 판매(예약) 수 · 잔여 · 금액 이 모두 적혀 있다.
 //   아래쪽에 [판매] [준비중] [마감] [전체선택/해제] [판매설정] 버튼이 있고,
 //   날짜 칸을 골라 누르면 그 날짜들에 적용된다.
+//
+// 2026-12-12 haemil 로그인 테스트에서 잡은 것(고침):
+//   로그인 화면 https://ad.goodchoice.kr/login 에는 숨은 ‘휴대폰 인증’ 폼(input#phone_number, display:none)이 먼저 있어
+//   예전 셀렉터(input[type="text"])가 그 숨은 칸을 골라 아이디가 비었다("아이디를 입력해주세요.").
+//   실제 칸은 <input name="uid" placeholder="아이디를 입력해주세요"> — login-form.js 가 보이는 칸만 고른다.
 'use strict';
 const parsers = require('../parsers');
 const helpers = require('./helpers');
@@ -44,12 +49,27 @@ async function isLoggedIn(page) {
 
 async function login(page, { loginId, password } = {}) {
   if (!loginId || !password) return { ok: false, reason: '아이디/비밀번호가 없습니다.' };
-  await page.goto(`${BASE}/login`, { settleMs: 1500 });
-  await page.eval(`__s.setValue(document.querySelector('input[type="text"],input[name*="id"],input[name*="Id"]'), ${JSON.stringify(loginId)})`);
-  await page.eval(`__s.setValue(document.querySelector('input[type="password"]'), ${JSON.stringify(password)})`);
+  await page.goto(`${BASE}/login`, { settleMs: 2000 });
+  // 2026-12-12 실서버 버그: 이 화면에는 숨은 '휴대폰 인증' 폼(input#phone_number)이 먼저 있어,
+  // 예전 셀렉터(input[type="text"])가 숨은 폰번호 칸을 골라 **아이디가 비어** "아이디를 입력해주세요." 에서 멈췄다.
+  // 실제 아이디 칸은 <input name="uid" placeholder="아이디를 입력해주세요"> 이다 — 공통 도우미가 보이는 칸만 고른다.
+  const filled = await helpers.fillLogin(page, { loginId, password });
+  if (!filled.ok) return { ok: false, code: filled.code, reason: filled.reason, detail: filled.inputs || null };
   await page.eval(`__s.click('button', '로그인', { exact:false }) || __s.click('button[type="submit"]')`);
-  await page.waitFor('!location.pathname.includes("/login")', { timeoutMs: 20000, label: '여기어때 로그인 완료' });
-  return isLoggedIn(page);
+  try {
+    await page.waitFor('!/\\/login/.test(location.pathname)', { timeoutMs: 20000, label: '여기어때 로그인 완료' });
+  } catch (_) {
+    const why = await helpers.loginErrorText(page);
+    return {
+      ok: false, code: 'login_failed',
+      reason: `여기어때 로그인 실패: ${why || '로그인 화면에 그대로 있습니다.'}`,
+      hint: '아이디/비밀번호가 맞는지, 업체 계정인지 확인해 주세요.',
+      detail: { idField: filled.idName || filled.idPlaceholder || null },
+    };
+  }
+  const done = await isLoggedIn(page);
+  if (!done.ok) return { ok: false, code: 'login_failed', reason: done.reason };
+  return { ...done, idField: filled.idName || filled.idPlaceholder || null };
 }
 
 // 한 달치 현황 읽기

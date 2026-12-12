@@ -245,8 +245,17 @@ test('채널별 실행 능력(capabilities)이 API로 그대로 보인다 — �
   const byId = Object.fromEntries(body.channels.map((c) => [c.id, c]));
   assert.equal(byId.yeogi.capabilities.close, true);
   assert.equal(byId.nol.capabilities.close, true);
-  assert.equal(byId.kkulstay.capabilities.close, false);
-  assert.equal(byId.naver.capabilities.close, false);
-  assert.equal(byId.agoda.capabilities.close, false);
+  // 2026-12-12: 아고다·꿀스테이·네이버도 열기/닫기·객실 수 실행을 켰다(지원 수준에 맞게 true/'beta').
+  assert.ok(byId.agoda.capabilities.close && byId.agoda.capabilities.close !== false, '아고다 닫기');
+  assert.ok(byId.agoda.capabilities.open && byId.agoda.capabilities.open !== false, '아고다 열기');
+  assert.ok(byId.agoda.capabilities.allotment && byId.agoda.capabilities.allotment !== false, '아고다 객실 수');
+  assert.ok(byId.kkulstay.capabilities.close && byId.kkulstay.capabilities.close !== false, '꿀스테이 닫기');
+  assert.ok(byId.kkulstay.capabilities.open && byId.kkulstay.capabilities.open !== false, '꿀스테이 열기');
+  assert.ok(byId.naver.capabilities.close && byId.naver.capabilities.close !== false, '네이버 닫기');
+  assert.ok(byId.naver.capabilities.open && byId.naver.capabilities.open !== false, '네이버 열기');
   assert.equal(byId.naver.capabilities.read, true, '네이버는 공개 달력 읽기가 된다');
+  // PR #107 안내 조건(open·close 둘 다 false)이 5곳 어디에도 해당하지 않는다.
+  for (const c of body.channels) {
+    assert.ok(!(c.capabilities.open === false && c.capabilities.close === false), `${c.id} 자동 반영 미지원 안내 없음`);
+  }
 });

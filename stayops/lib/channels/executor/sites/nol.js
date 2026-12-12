@@ -5,6 +5,11 @@
 //   달력 한 칸에 하위타입(디럭스·미니룸·디럭스(도보전용)·긴대실 5시간)별로
 //     상태(판매/마감/매진/미설정) · 예약 수 · 재고 · 판매가/정상가 가 적혀 있다.
 //   날짜 칸을 골라 상단 [일괄 수정] 또는 하단 [일괄 마감] 으로 한 번에 바꾼다.
+//
+// 2026-12-12 haemil 로그인 테스트에서 잡은 것:
+//   로그인은 account.yanolja.biz 로 넘어가고(아이디 칸 <input name="id">),
+//   데이터센터 IP·헤드리스에서는 Cloudflare Turnstile("Performing security verification")이 뜬다.
+//   → guards 가 bot_challenge 로 멈추고, 세션(쿠키/storageState) 재사용이나 xvfb 헤드풀로 넘긴다.
 'use strict';
 const parsers = require('../parsers');
 const helpers = require('./helpers');
@@ -47,11 +52,29 @@ async function isLoggedIn(page) {
 async function login(page, { loginId, password } = {}) {
   if (!loginId || !password) return { ok: false, reason: '아이디/비밀번호가 없습니다.' };
   await page.goto(`${BASE}/login`, { settleMs: 2000 });
-  await page.eval(`__s.setValue(document.querySelector('input[type="text"],input[name*="id"],input[name*="Id"],input[type="email"]'), ${JSON.stringify(loginId)})`);
-  await page.eval(`__s.setValue(document.querySelector('input[type="password"]'), ${JSON.stringify(password)})`);
+  // 놀은 로그인하면 account.yanolja.biz 로 넘어간다(통합 비즈니스 회원 로그인).
+  //   아이디 칸: <input name="id" placeholder="아이디 입력"> / 비밀번호: <input name="password">
+  //   — 화면 맨 앞에 이름 없는 text 칸(언어 선택 등)이 있어 공통 도우미로 '이름/placeholder' 기준으로 고른다.
+  //   headless/데이터센터 IP 에서는 Cloudflare Turnstile('Performing security verification')이 뜬다
+  //   → guards 가 bot_challenge 로 멈추고, 쿠키(storageState) 가져오기나 xvfb 헤드풀 실행으로 넘긴다.
+  const filled = await helpers.fillLogin(page, { loginId, password });
+  if (!filled.ok) return { ok: false, code: filled.code, reason: filled.reason, detail: filled.inputs || null };
   await page.eval(`__s.click('button', '로그인', { exact:false }) || __s.click('button[type="submit"]')`);
-  await page.waitFor('!/(login|signin)/i.test(location.href)', { timeoutMs: 25000, label: '놀 파트너센터 로그인 완료' });
-  return isLoggedIn(page);
+  try {
+    // 계정 호스트(account.yanolja.biz)를 벗어나면 성공 후보 — 파트너센터 화면인지는 isLoggedIn 이 확인한다.
+    await page.waitFor('!/account\\.yanolja\\.biz/.test(location.host)', { timeoutMs: 25000, label: '놀 파트너센터 로그인 완료' });
+  } catch (_) {
+    const why = await helpers.loginErrorText(page);
+    return {
+      ok: false, code: 'login_failed',
+      reason: `놀 파트너센터 로그인 실패: ${why || '로그인 화면에 그대로 있습니다.'}`,
+      hint: '아이디/비밀번호와 업체 연결 상태를 확인해 주세요. 보안 확인(Cloudflare)이 뜨면 실행기에서 한 번 직접 로그인해 주세요.',
+      detail: { idField: filled.idName || filled.idPlaceholder || null },
+    };
+  }
+  const done = await isLoggedIn(page);
+  if (!done.ok) return { ok: false, code: 'login_failed', reason: done.reason };
+  return { ...done, idField: filled.idName || filled.idPlaceholder || null };
 }
 
 async function readMonth(page, { month } = {}) {

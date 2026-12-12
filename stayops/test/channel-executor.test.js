@@ -33,13 +33,16 @@ test('bulk-apply 는 작업에 실린 규칙을 그대로 쓴다', () => {
 test('실행 능력이 없는 채널은 그 항목이 차단된다', () => {
   assert.deepEqual(executor.blockedTypes(sites.byId('yeogi'), { deluxe: { open: false } }), []);
   assert.deepEqual(executor.blockedTypes(sites.byId('nol'), { mini: { open: true } }), []);
-  const kkul = executor.blockedTypes(sites.byId('kkulstay'), { deluxe: { open: false } });
-  assert.equal(kkul.length, 1);
-  assert.equal(kkul[0].need, 'close');
-  const naver = executor.blockedTypes(sites.byId('naver'), { deluxe: { price: 90000 } });
-  assert.equal(naver[0].need, 'price');
-  const agoda = executor.blockedTypes(sites.byId('agoda'), { mini: { open: true } });
-  assert.equal(agoda[0].need, 'open');
+  // 2026-12-12: 꿀스테이·네이버·아고다도 열기/닫기·객실 수 실행을 켰다 — 막히지 않는다.
+  assert.deepEqual(executor.blockedTypes(sites.byId('kkulstay'), { deluxe: { open: false } }), []);
+  assert.deepEqual(executor.blockedTypes(sites.byId('naver'), { deluxe: { price: 90000 } }), []);
+  assert.deepEqual(executor.blockedTypes(sites.byId('agoda'), { mini: { open: true } }), []);
+  // 능력이 빠진 채널(모르는 사이트)은 그대로 막는다 — 게이트 자체는 살아 있다.
+  const bare = { capabilities: {} };
+  assert.equal(executor.blockedTypes(bare, { deluxe: { open: true } })[0].need, 'open');
+  assert.equal(executor.blockedTypes(bare, { deluxe: { open: false } })[0].need, 'close');
+  assert.equal(executor.blockedTypes(bare, { deluxe: { allotment: 2 } })[0].need, 'allotment');
+  assert.equal(executor.blockedTypes(bare, { deluxe: { price: 90000 } })[0].need, 'price');
 });
 
 test('5개 채널 모두 읽기 능력과 파트너 URL 이 있다', () => {
