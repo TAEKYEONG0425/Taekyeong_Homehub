@@ -375,11 +375,39 @@ if (typeof state.bridgePaused !== 'boolean') state.bridgePaused = state.manualLo
 const manualLoginManager = manualLogin.createManager({
   dataDir: process.env.STAYOPS_DATA_DIR ? path.resolve(process.env.STAYOPS_DATA_DIR) : path.join(__dirname, 'data'),
   // 테스트·크롬 없는 환경: STAYOPS_MANUAL_LOGIN_FAKE=1 이면 가짜 프로세스로 API만 검증한다.
-  spawn: process.env.STAYOPS_MANUAL_LOGIN_FAKE === '1' ? manualLogin.createFakeSpawn() : undefined,
+  //  _FAKE_AUTO_EXIT_MS 는 '창이 스스로 닫힌 경우'를 서버까지 통과시켜 보기 위한 테스트용 값이다.
+  spawn: process.env.STAYOPS_MANUAL_LOGIN_FAKE === '1'
+    ? manualLogin.createFakeSpawn({ autoExitMs: Number(process.env.STAYOPS_MANUAL_LOGIN_FAKE_AUTO_EXIT_MS || 0) })
+    : undefined,
   // 저장 계정 자동 입력 — 기본 켜짐, STAYOPS_MANUAL_LOGIN_AUTOFILL=0 이면 끈다.
   autofill: process.env.STAYOPS_MANUAL_LOGIN_AUTOFILL !== '0',
+  // 창이 스스로 닫히면(사장님이 X 를 누름·크롬 종료·pid 사망) 즉시 브리지 일시 중지를 푼다.
+  onExit: (info) => onManualLoginExit(info),
   log: (m) => console.log(`[stayops][manual-login]${m}`),
 });
+// 창이 스스로 닫혔을 때(사장님이 noVNC 안 크롬의 X 를 눌렀거나 크롬이 죽었을 때) **즉시** 브리지를 재개한다.
+//  예전에는 [로그인 완료 · 닫기]를 누르지 않으면 state.bridgePaused 가 선 채로 남아
+//  채널 조회·새로고침이 영원히 '조회 중…'에 머물렀다(2026-12-12 긴급).
+//  state.manualLogin 은 null 대신 '꺼진 객체'로 되돌린다 — 화면·API가 state.manualLogin.autofill 같은
+//  필드를 그대로 읽기 때문이다(store.js 도 읽을 때 같은 모양으로 맞춘다).
+function onManualLoginExit(info = {}) {
+  const saved = state.manualLogin || {};
+  const reason = info.reason || 'window_closed';
+  const label = manualLogin.LABELS[info.channelId || saved.channelId] || '';
+  const note = reason === 'pid_gone'
+    ? `${label ? label + ' ' : ''}직접 로그인 창(프로세스)이 이미 종료되어 브리지를 다시 재개했습니다.`
+    : `${label ? label + ' ' : ''}직접 로그인 창이 닫혀 브리지를 다시 재개했습니다.`;
+  state.manualLogin = newManualLoginState({
+    channelId: saved.channelId || info.channelId || null,
+    endedAt: info.at || new Date().toISOString(),
+    endedReason: reason,
+    note,
+  });
+  state.bridgePaused = false;
+  // persist() 가 상태 파일 저장 + SSE(state-changed)를 함께 한다 — 다른 화면이 바로 따라온다.
+  persist();
+  console.log(`[stayops][manual-login] 창이 스스로 닫혀 자동 해제 (${reason}${info.code != null ? `, code ${info.code}` : ''}) — 브리지 재개`);
+}
 // 서버를 다시 켰을 때: state.json 의 pid 가 아직 그 채널 프로필의 크롬이면 이어서 관리하고,
 // 아니면(창이 이미 닫혔거나 pid 가 재사용됨) 상태를 내려 브리지를 다시 재개한다.
 (function reconcileManualLoginAtBoot() {
@@ -396,15 +424,21 @@ const manualLoginManager = manualLogin.createManager({
   persist();
 })();
 // 상태를 읽을 때 실제 프로세스와 state.json 을 맞춘다 — 창이 스스로 닫혔으면 1회 저장하고 브리지를 재개한다.
+//  (브리지가 몇 초마다 이 API 를 읽으므로, 창이 사라지면 브리지도 곧 다시 움직인다.)
 function syncManualLogin() {
-  const run = manualLoginManager.status();
+  const run = manualLoginManager.status(); // status() 가 exit·pid 사망을 스스로 감지해 onExit 로 알린다
   if (run.active) return run;
   const saved = state.manualLogin || {};
+  // 저장된 pid 가 이미 죽어 있으면(프로세스 핸들을 잃은 경우·서버 재기동) 그 자리에서 해제한다.
+  const savedPidDead = saved.active && saved.pid && !manualLogin.isPidAlive(saved.pid);
   if (saved.active) {
     state.manualLogin = newManualLoginState({
+      channelId: saved.channelId || null,
       endedAt: new Date().toISOString(),
-      endedReason: 'window_closed',
-      note: '직접 로그인 창이 닫혀 브리지를 다시 재개했습니다.',
+      endedReason: savedPidDead ? 'pid_gone' : 'window_closed',
+      note: savedPidDead
+        ? '직접 로그인 창(프로세스)이 이미 종료되어 브리지를 다시 재개했습니다.'
+        : '직접 로그인 창이 닫혀 브리지를 다시 재개했습니다.',
     });
     state.bridgePaused = false;
     persist();
@@ -426,7 +460,11 @@ function manualLoginView(run = null) {
     // 크롬에 넘긴 X 인증 파일 — 화면이 검게 나올 때 원인을 찾는 데 쓴다.
     xauthority: active ? (r.xauthority || null) : null,
     profile: active ? r.profile : null,
-    bridgePaused: active,
+    bridgePaused: Boolean(active || state.bridgePaused),
+    // 창이 닫힌 이유 — 'user'(사장님이 닫기) | 'window_closed'(X 를 누름·크롬 종료) | 'pid_gone'(프로세스 사망)
+    endedAt: active ? null : ((state.manualLogin || {}).endedAt || null),
+    endedReason: active ? null : ((state.manualLogin || {}).endedReason || null),
+    statusNote: active ? null : ((state.manualLogin || {}).note || null),
     // 저장 계정 자동 입력 결과 — 창이 열린 뒤에도 화면이 그대로 보여 줄 수 있게 state 에도 남긴다.
     autofill: active ? (r.autofill || null) : ((state.manualLogin || {}).autofill || null),
     autofillNote: active ? (r.autofillNote || null) : ((state.manualLogin || {}).autofillNote || null),
@@ -1773,7 +1811,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         today,
         autoCloseChannels: Boolean(settings.autoCloseChannels),
-        bridgePaused: manual.active,
+        bridgePaused: manual.bridgePaused,
         manualLogin: manual,
         bridge: {
           bridgeId: state.bridge.bridgeId,
@@ -1998,11 +2036,18 @@ const server = http.createServer(async (req, res) => {
         requestedBy: body.requestedBy || 'ui', note: body.note || '실시간 현황 새로고침',
       });
       persist();
+      // 직접 로그인 창이 열려 있거나 브리지가 멈춰 있으면 작업은 큐에만 남는다 —
+      // 화면이 '조회 중…'만 보여 주며 기다리지 않도록 이유를 함께 돌려준다.
+      const wait = manualLoginView();
+      const waitReason = wait.bridgePaused
+        ? `앞선 작업 대기 중 (${wait.label ? wait.label + ' ' : ''}수동 로그인이 열려 있음)`
+        : null;
       return send(res, 200, {
         ok: true, date, jobs: result.created, skipped: result.skipped,
+        bridgePaused: wait.bridgePaused, manualLogin: wait, waitReason,
         note: result.created.length
-          ? `${result.created.length}곳 현황 조회를 큐에 넣었습니다. 실행기가 파트너센터를 읽으면 화면 값이 채워집니다.`
-          : '이미 대기 중인 조회 작업이 있어 새로 만들지 않았습니다.',
+          ? `${result.created.length}곳 현황 조회를 큐에 넣었습니다.${waitReason ? ` ${waitReason} — 로그인 창을 닫으면 이어서 읽습니다.` : ' 실행기가 파트너센터를 읽으면 화면 값이 채워집니다.'}`
+          : `이미 대기 중인 조회 작업이 있어 새로 만들지 않았습니다.${waitReason ? ` ${waitReason}.` : ''}`,
       });
     }
     // 자동 세션 유지(keep-alive)를 지금 한 번 돌린다 — 정상 세션 채널만 대상, 차단 채널은 제외.
