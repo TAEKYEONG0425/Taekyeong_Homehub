@@ -15,6 +15,10 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+// 페이지 안 도구(__s) 원문 — 붙는 순간과 모든 새 문서에 먼저 넣는다.
+//  (2026-12-12 실서버: cdp.attach 로 붙은 '직접 로그인' 창에서 페이지가 다시 그려지면
+//   __s 가 사라져 `ReferenceError: __s is not defined` 로 자동 입력이 실패했다.)
+const pageAgent = require('./page-agent');
 
 const DEFAULT_CHROME = process.env.STAYOPS_CHROME || '/usr/bin/google-chrome';
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -326,7 +330,7 @@ async function launch({
 async function bindPage(conn, {
   proc = null, userDataDir = null, log = () => {},
   preferHttpPage = false, timezone = 'Asia/Seoul', locale = 'ko-KR',
-  viewport = null, enableStealth = false,
+  viewport = null, enableStealth = false, injectAgent = true,
 } = {}) {
   const targets = await conn.send('Target.getTargets');
   const pages = (targets.targetInfos || []).filter((t) => t.type === 'page');
@@ -339,6 +343,13 @@ async function bindPage(conn, {
   if (timezone) { try { await page.send('Emulation.setTimezoneOverride', { timezoneId: timezone }); } catch (_) { /* 구버전 무시 */ } }
   if (locale) { try { await page.send('Emulation.setLocaleOverride', { locale }); } catch (_) { /* 무시 */ } }
   if (viewport && viewport.width && viewport.height) await page.setViewport(viewport.width, viewport.height);
+  // 페이지 도구(__s)를 '지금 문서'와 '앞으로 열리는 모든 문서'에 넣는다.
+  //  - 지금 넣기만 하면 페이지가 한 번 다시 그려질 때 사라진다(실서버 cdp.attach 사고).
+  //  - 실패해도 붙기는 계속한다 — 부르는 쪽(helpers.evalWithAgent)이 필요할 때 다시 넣는다.
+  if (injectAgent) {
+    try { await page.send('Page.addScriptToEvaluateOnNewDocument', { source: pageAgent.SOURCE }); } catch (_) { /* 구버전 무시 */ }
+    try { await page.eval(pageAgent.SOURCE); } catch (_) { /* 아직 로딩 중 — evalWithAgent 가 다시 넣는다 */ }
+  }
   // navigator.webdriver 같은 자동화 표시를 지운다(모든 새 문서에 먼저 넣는다).
   if (enableStealth) {
     try {
@@ -362,6 +373,8 @@ async function attach({
   timezone = null,
   locale = null,
   preferHttpPage = true,
+  injectAgent = true,
+  wsRetries = 1,
 } = {}) {
   const p = Number(port);
   if (!p || p <= 0) throw new Error('DevTools 포트가 없습니다.');
@@ -381,15 +394,104 @@ async function attach({
   }
   if (!wsUrl) throw new Error(`DevTools 접속 실패(포트 ${p})`);
 
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('DevTools WebSocket 연결 시간 초과')), wsTimeoutMs);
-    ws.addEventListener('open', () => { clearTimeout(timer); resolve(); });
-    ws.addEventListener('error', (e) => { clearTimeout(timer); reject(new Error(`DevTools WebSocket 오류: ${e.message || 'error'}`)); });
-  });
+  // DevTools 목록은 떴는데 WebSocket 이 아직 안 받는 순간이 있다(크롬이 막 뜰 때) —
+  //  한 번 더 붙어 본다. 두 번째도 안 되면 그때 오류로 끝낸다.
+  let ws = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt <= Math.max(0, Number(wsRetries) || 0); attempt += 1) {
+    const socket = new WebSocket(wsUrl);
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('DevTools WebSocket 연결 시간 초과')), wsTimeoutMs);
+        socket.addEventListener('open', () => { clearTimeout(timer); resolve(); });
+        socket.addEventListener('error', (e) => { clearTimeout(timer); reject(new Error(`DevTools WebSocket 오류: ${e.message || 'error'}`)); });
+      });
+      ws = socket;
+      break;
+    } catch (err) {
+      lastErr = err;
+      try { socket.close(); } catch (_) { /* 무시 */ }
+      if (isAlive && isAlive() === false) break;
+      await sleep(300);
+    }
+  }
+  if (!ws) throw lastErr || new Error(`DevTools WebSocket 오류(포트 ${p})`);
   const conn = new Conn(ws);
   // 붙기만 한다 — proc 은 넘기지 않는다(detach/close 가 이 창을 죽이면 안 된다).
-  return bindPage(conn, { proc: null, userDataDir: null, log, preferHttpPage, timezone, locale, viewport: null });
+  return bindPage(conn, { proc: null, userDataDir: null, log, preferHttpPage, timezone, locale, viewport: null, injectAgent });
+}
+
+// ---- 집 PC 원격 CDP (StayOps 서버의 집 PC 역터널 경유) ---------------------
+//  집 PC 에이전트(agent/home-pc-agent.mjs)가 아웃바운드 WSS 로 StayOps 서버에 붙어 있으면
+//  서버가 /api/home-agent/json/* 와 /api/home-agent/devtools/<경로> 로 그 크롬의 CDP 를 중계한다.
+//  그래서 haemil 서버(또는 그 브리지)는 '집 PC 의 실제 크롬·실제 회선'에 그대로 붙어 일할 수 있다.
+//  (Node 22 내장 WebSocket 만 쓴다 — 외부 라이브러리 없음.)
+function wsUrlFrom(baseUrl, wsPath) {
+  const u = new URL(String(baseUrl));
+  const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+  const p = String(wsPath || '');
+  if (/^wss?:/i.test(p)) return p;
+  return `${proto}//${u.host}${p.startsWith('/') ? '' : '/'}${p}`;
+}
+
+// 집 PC 에이전트 연결 상태 — 서버가 알려 주는 값 그대로.
+async function homeAgentStatus({ baseUrl, token = '', timeoutMs = 4000 } = {}) {
+  if (!baseUrl) throw new Error('집 PC 서버 주소가 없습니다.');
+  const res = await fetch(`${String(baseUrl).replace(/\/$/, '')}/api/home-agent/status`, {
+    headers: token ? { 'x-stayops-home-agent-token': token } : {},
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`집 PC 상태를 읽지 못했습니다(${res.status}).`);
+  return res.json();
+}
+
+// 집 PC 의 크롬에 붙는다 — cdp.attach 와 같은 Page 를 돌려준다.
+//  · 집 PC 에이전트가 끊겨 있으면 서버가 409 로 알려 준다 → 부르는 쪽이 로컬 실행으로 되돌아간다.
+async function attachRemote({
+  baseUrl, token = '', httpTimeoutMs = 6000, wsTimeoutMs = 10000,
+  preferHttpPage = true, injectAgent = true,
+  timezone = 'Asia/Seoul', locale = 'ko-KR', log = () => {},
+  wsRetries = 1,
+} = {}) {
+  if (!baseUrl) throw new Error('집 PC 서버 주소가 없습니다.');
+  const root = String(baseUrl).replace(/\/$/, '');
+  const headers = token ? { 'x-stayops-home-agent-token': token } : {};
+  let info = null;
+  try {
+    const res = await fetch(`${root}/api/home-agent/json/version`, { headers, signal: AbortSignal.timeout(httpTimeoutMs) });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `집 PC 크롬에 닿지 못했습니다(${res.status}).`);
+    }
+    info = await res.json();
+  } catch (err) {
+    throw new Error(`집 PC 크롬에 닿지 못했습니다: ${err && err.message ? err.message : err}`);
+  }
+  if (!info || !info.webSocketDebuggerUrl) throw new Error('집 PC 크롬의 DevTools 주소를 받지 못했습니다.');
+  const wsUrl = wsUrlFrom(root, info.webSocketDebuggerUrl);
+  let ws = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt <= Math.max(0, Number(wsRetries) || 0); attempt += 1) {
+    const socket = new WebSocket(wsUrl);
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('집 PC DevTools 연결 시간 초과')), wsTimeoutMs);
+        socket.addEventListener('open', () => { clearTimeout(timer); resolve(); });
+        socket.addEventListener('error', (e) => { clearTimeout(timer); reject(new Error(`집 PC DevTools 연결 오류: ${e.message || 'error'}`)); });
+      });
+      ws = socket;
+      break;
+    } catch (err) {
+      lastErr = err;
+      try { socket.close(); } catch (_) { /* 무시 */ }
+      await sleep(300);
+    }
+  }
+  if (!ws) throw lastErr || new Error('집 PC DevTools 연결 오류');
+  const conn = new Conn(ws);
+  log(`  집 PC 크롬에 붙었습니다 (${info.Browser || 'Chrome'})`);
+  // 붙기만 한다 — 집 PC 의 크롬 창을 죽이지 않는다(proc 없음).
+  return bindPage(conn, { proc: null, userDataDir: null, log, preferHttpPage, timezone, locale, viewport: null, injectAgent });
 }
 
 // 봇 검사 완화용 최소 스크립트 — 자동화 흔적만 지운다(사이트를 속여 조작하지 않는다).
@@ -489,4 +591,7 @@ async function applyStorageState(page, state, { log = () => {}, settleMs = 400 }
   return { cookies: set, origins: originsSet };
 }
 
-module.exports = { launch, attach, freePort, sleep, applyStorageState, normalizeStorageState, STEALTH_SOURCE, DEFAULT_CHROME, DEFAULT_UA, KEYS, Conn, Page };
+module.exports = {
+  launch, attach, attachRemote, homeAgentStatus, freePort, sleep, applyStorageState, normalizeStorageState,
+  STEALTH_SOURCE, DEFAULT_CHROME, DEFAULT_UA, KEYS, Conn, Page,
+};

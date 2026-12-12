@@ -356,6 +356,9 @@ const channelStatusText = require('./lib/channels/status-text');
 const channelKeepAlive = require('./lib/channels/keepalive');
 // 채널 파트너센터 '직접 로그인' 창(원격 화면 noVNC) — 브리지와 같은 크롬 프로필을 쓴다.
 const manualLogin = require('./lib/channels/manual-login');
+// 집 PC 원격 CDP 역터널 — 집 PC 에이전트가 아웃바운드 WSS 로 붙어 오면 그 크롬을 쓴다.
+const homeAgent = require('./lib/home-agent/hub');
+const homeAgentWs = require('./lib/home-agent/ws');
 const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 
 // ---- 직접 로그인(noVNC 원격 화면) ------------------------------------------
@@ -467,9 +470,63 @@ function manualLoginView(run = null) {
     statusNote: active ? null : ((state.manualLogin || {}).note || null),
     // 저장 계정 자동 입력 결과 — 창이 열린 뒤에도 화면이 그대로 보여 줄 수 있게 state 에도 남긴다.
     autofill: active ? (r.autofill || null) : ((state.manualLogin || {}).autofill || null),
-    autofillNote: active ? (r.autofillNote || null) : ((state.manualLogin || {}).autofillNote || null),
+    // 2026-12-12: 화면·API 응답에는 한글 안내만 남긴다(영문 스택·ReferenceError 노출 금지).
+    autofillNote: manualLogin.sanitizeNote(
+      active ? (r.autofillNote || '') : ((state.manualLogin || {}).autofillNote || ''),
+      manualLogin.AUTOFILL_NOTE.failed,
+    ) || null,
     lastExit: r.lastExit || null,
   };
+}
+
+// ---- 집 PC 원격 CDP 역터널(아웃바운드 WSS) ---------------------------------
+//  집 PC 에이전트(agent/home-pc-agent.mjs)가 붙어 있으면, 서버·브리지는 그 크롬의 CDP 를
+//  /api/home-agent/json/* · /api/home-agent/devtools/* 로 중계받아 쓴다(집 PC 회선·실제 프로필).
+//  토큰(STAYOPS_HOME_AGENT_TOKEN)이 없으면 터널을 열지 않는다 — 공개 중계가 되면 안 된다.
+const homeAgentHub = homeAgent.createHub({
+  token: process.env.STAYOPS_HOME_AGENT_TOKEN || '',
+  // 유휴 연결 감시 주기(기본 25초) — 집 PC 가 절전·네트워크 끊김으로 죽은 연결을 빨리치운다.
+  heartbeatMs: Number(process.env.STAYOPS_HOME_AGENT_HEARTBEAT_MS) > 0 ? Number(process.env.STAYOPS_HOME_AGENT_HEARTBEAT_MS) : 25000,
+  log: (m) => console.log(`[stayops][home-agent]${m}`),
+});
+function homeAgentView() {
+  const st = homeAgentHub.status();
+  return {
+    enabled: st.tokenConfigured,
+    connected: st.connected,
+    connectedAt: st.connectedAt,
+    lastSeenAt: st.lastSeenAt,
+    agent: st.agent,
+    connections: st.connections,
+    // 화면 배지 문구 — 설정 화면 채널 영역이 이 값을 그대로 그린다.
+    label: st.connected ? '집 PC 연결됨' : '집 PC 끊김',
+  };
+}
+function broadcastHomeAgent() {
+  const payload = sseFrame('home-agent', { type: 'home-agent', at: new Date().toISOString(), ...homeAgentView() });
+  for (const client of [...sseClients]) sseWrite(client, payload);
+}
+// 연결·끊김을 화면에 바로 알린다(SSE). 상태 조회 때마다 저장하지 않는다.
+homeAgentHub.on('change', () => { try { broadcastHomeAgent(); } catch (_) { /* 알림 실패는 무시 */ } });
+// 집 PC 가 돌려준 DevTools 주소를 이 서버의 중계 주소로 바꾼다.
+//  ws://127.0.0.1:9222/devtools/browser/abc → /api/home-agent/devtools/browser/abc
+function rewriteDevtoolsUrls(bodyText) {
+  const text = String(bodyText == null ? '' : bodyText);
+  const rewriteOne = (obj) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    const u = String(obj.webSocketDebuggerUrl || '');
+    if (u) {
+      const i = u.indexOf('/devtools/');
+      obj.webSocketDebuggerUrl = `/api/home-agent${i >= 0 ? u.slice(i) : '/devtools/browser'}`;
+    }
+    return obj;
+  };
+  try {
+    const json = JSON.parse(text);
+    return JSON.stringify(Array.isArray(json) ? json.map(rewriteOne) : rewriteOne(json));
+  } catch (_) {
+    return text;
+  }
 }
 
 // ---- Helpers ---------------------------------------------------------------
@@ -1813,6 +1870,7 @@ const server = http.createServer(async (req, res) => {
         autoCloseChannels: Boolean(settings.autoCloseChannels),
         bridgePaused: manual.bridgePaused,
         manualLogin: manual,
+        homeAgent: homeAgentView(),
         bridge: {
           bridgeId: state.bridge.bridgeId,
           lastSeenAt: state.bridge.lastSeenAt,
@@ -1863,7 +1921,9 @@ const server = http.createServer(async (req, res) => {
       try {
         result = await manualLoginManager.start({ channelId, waitMs: body.waitMs });
       } catch (err) {
-        result = { ok: false, code: 'start_failed', error: `직접 로그인 창을 열지 못했습니다: ${err.message}` };
+        // 내부 오류문은 서버 로그에만 — 화면에는 한글 안내.
+        console.warn('[stayops][manual-login] 시작 실패:', (err && err.message) || err);
+        result = { ok: false, code: 'start_failed', error: '직접 로그인 창을 열지 못했습니다. 서버 로그를 확인해 주세요.' };
       }
       if (!result.ok) {
         // 창을 못 열었으면 브리지를 다시 재개한다(멈춘 채로 두지 않는다).
@@ -1916,7 +1976,8 @@ const server = http.createServer(async (req, res) => {
       try {
         stopped = await manualLoginManager.stop({ waitMs: body.waitMs, reason: 'user' });
       } catch (err) {
-        stopped = { ok: false, error: err.message };
+        console.warn('[stayops][manual-login] 종료 실패:', (err && err.message) || err);
+        stopped = { ok: false, error: '직접 로그인 창을 닫는 중 문제가 있었습니다. 서버 로그를 확인해 주세요.' };
       }
       const channelId = stopped.channelId || before.channelId || null;
       state.manualLogin = newManualLoginState({
@@ -1950,6 +2011,40 @@ const server = http.createServer(async (req, res) => {
           ? '직접 로그인 창이 이미 닫혀 있었습니다. 브리지를 다시 재개했습니다.'
           : `${channelId ? manualLogin.LABELS[channelId] + ' ' : ''}직접 로그인 창을 닫았습니다${syncOut && syncOut.queued ? ' · 세션 확인을 큐에 넣었습니다' : ''}. 브리지를 다시 재개합니다.`,
       });
+    }
+    // ---- 집 PC 원격 CDP 역터널 상태·중계 ---------------------------------------
+    // GET /api/home-agent/status — 화면 배지(집 PC 연결됨/끊김이 이 값을 그린다.
+    if (p === '/api/home-agent/status' && req.method === 'GET') {
+      return send(res, 200, {
+        ok: true,
+        ...homeAgentView(),
+        note: '집 PC 에이전트가 켜져 있으면 서버가 집 PC 크롬을 원격으로 씁니다(실제 회선·실제 프로필).',
+      });
+    }
+    // GET /api/home-agent/json/version · /json/list — 집 PC 크롬의 DevTools 목록.
+    // webSocketDebuggerUrl 은 이 서버의 중계 주소(/api/home-agent/devtools/…)로 바꾸어 준다.
+    if ((p === '/api/home-agent/json/version' || p === '/api/home-agent/json/list' || p === '/api/home-agent/json') && req.method === 'GET') {
+      const relayPath = p.replace('/api/home-agent', '');
+      if (!homeAgentHub.status().connected) {
+        return send(res, 409, {
+          ok: false, code: 'home_agent_offline',
+          error: '집 PC 가 연결되어 있지 않습니다. 집 PC 에서 StayOps 에이전트를 실행해 주세요.',
+        });
+      }
+      try {
+        const r = await homeAgentHub.requestHttp(relayPath);
+        if (r.status >= 400) {
+          return send(res, 502, { ok: false, code: 'home_agent_http', error: '집 PC 크롬이 응답하지 않습니다.' });
+        }
+        const body = rewriteDevtoolsUrls(r.body);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(body);
+      } catch (err) {
+        return send(res, 502, {
+          ok: false, code: 'home_agent_error',
+          error: '집 PC 크롬에 전달하지 못했습니다. 에이전트 창을 확인해 주세요.',
+        });
+      }
     }
     // ---- 5개 예약처 실시간 현황(읽기 연동 결과) -------------------------------
     // 태경 님 요청(#41623·#41632): "각 예약처별 몇 개 열려있는지 얼마에 열려있는지",
@@ -3729,6 +3824,45 @@ const server = http.createServer(async (req, res) => {
 
 // 서버가 닿으면 열려 있는 SSE 소켓을 모두 닫는다 — 테스트·재시작에서 프로세스가 매달리지 않는다.
 server.on('close', sseCloseAll);
+// ---- WebSocket 업그레이드: 집 PC 터널 + 집 PC CDP 중계 ---------------------
+//  · /api/home-agent/ws            : 집 PC 에이전트가 붙는 아웃바운드 터널(토큰 필수, Caddy Basic Auth 예외)
+//  · /api/home-agent/devtools/...  : 실행기(cdp.attachRemote)가 집 PC 크롬의 탭을 쓰는 중계 통로
+//  · 그 밖의 업그레이드(/vnc/websockify 등)는 Caddy·websockify 쪽 일이라 여기서는 닫는다.
+async function proxyHomeAgentDevtools(req, socket, head, pathname) {
+  const remotePath = String(pathname).replace('/api/home-agent', '');
+  let proxy = null;
+  try {
+    proxy = await homeAgentHub.openProxy(remotePath);
+  } catch (err) {
+    homeAgentWs.reject(socket, 502, err && err.message ? err.message : 'home agent unavailable');
+    return;
+  }
+  const conn = homeAgentWs.accept(req, socket, head);
+  if (!conn) {
+    try { proxy.close(); } catch (_) { /* 무시 */ }
+    return;
+  }
+  proxy.onMessage((data) => conn.send(data));
+  proxy.onClose((info) => conn.close((info && info.code) || 1000, (info && info.reason) || ''));
+  conn.on('message', (msg) => { if (msg && msg.text != null) proxy.send(msg.text); });
+  conn.on('close', () => { try { proxy.close(); } catch (_) { /* 무시 */ } });
+}
+
+server.on('upgrade', (req, socket, head) => {
+  let pathname = '';
+  try { pathname = new URL(req.url, 'http://localhost').pathname; } catch (_) { pathname = ''; }
+  if (pathname === '/api/home-agent/ws') {
+    homeAgentHub.handleUpgrade(req, socket, head);
+    return;
+  }
+  if (pathname.startsWith('/api/home-agent/devtools/')) {
+    proxyHomeAgentDevtools(req, socket, head, pathname).catch(() => {
+      homeAgentWs.reject(socket, 502, 'home agent proxy error');
+    });
+    return;
+  }
+  try { socket.destroy(); } catch (_) { /* 무시 */ }
+});
 
 if (require.main === module) {
   // 예전 메모(날짜·고정 필드가 없던 것)를 보정하고 한 번만 저장한다.
@@ -3745,4 +3879,4 @@ if (require.main === module) {
   flushDueCalendarWrites().catch(() => {});
 }
 
-module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, broadcastStateChanged, sseClients, sseCloseAll, runChannelKeepAlive, startChannelKeepAlive, channelKeepAliveInfo };
+module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, broadcastStateChanged, sseClients, sseCloseAll, runChannelKeepAlive, startChannelKeepAlive, channelKeepAliveInfo, homeAgentHub, homeAgentView };

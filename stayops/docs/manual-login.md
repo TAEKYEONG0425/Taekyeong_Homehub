@@ -85,9 +85,28 @@ API:
 | `filled` | 저장된 계정으로 아이디·비밀번호 칸을 채웠다 |
 | `no_credentials` | 저장된 계정이 없다 — 화면에서 직접 입력 |
 | `no_fields` | 로그인 입력칸이 없다(이미 로그인된 화면 등) — 그냥 넘어감 |
-| `cdp_unavailable` | 원격 화면(CDP) 연결 실패·시간 초과 — 화면에서 직접 입력 |
+| `cdp_unavailable` | 원격 화면(CDP) 연결 실패 — 화면에서 직접 입력 |
+| `timeout` | 통 예산(기본 20초)을 넘겼다 — 화면에서 직접 입력 |
 | `failed` | 사이트가 입력을 되돌렸다 등 — 화면에서 직접 입력 |
 | `skipped` | 자동 입력을 껐다(`createManager({ autofill: false })`) |
+
+예산은 `STAYOPS_MANUAL_LOGIN_AUTOFILL_BUDGET_MS` 로 바꿀 수 있습니다(기본 20000ms).
+
+### 2026-12-12 보완 (실서버 실측 3가지)
+
+1. **12초 예산 초과 → `cdp_unavailable` 오탐**
+   예전 12초는 크롬이 막 뜬 느린 파트너센터에 모자랐습니다(연결 8초 + 페이지 6초 + 입력 8초까지 기다릴 수 있었음).
+   → 예산 기본 20초, 기다림은 통 예산(`deadline`) 안에서만. 넘기면 `cdp_unavailable` 이 아니라 **`timeout`** 으로 알립니다.
+   → 페이지 준비 판정은 `complete` 뿐 아니라 **`interactive`** 도 인정하고, DevTools WebSocket 이 아직 안 받는 순간을 위해 한 번 더 붙습니다.
+2. **`__s` 재주입 실패**
+   `cdp.attach` 로 붙은 창(직접 로그인)은 페이지가 다시 그려지면 페이지 도구(`__s`)가 사라져
+   `ReferenceError: __s is not defined` 로 자동 입력이 통째로 실패했습니다.
+   → `cdp.bindPage` 가 `Page.addScriptToEvaluateOnNewDocument` 로 **앞으로 열리는 모든 문서**에 `__s` 를 넣고,
+   `helpers.fillLogin`·`evalWithAgent` 가 없거나 `__s` 오류가 나면 **한 번 더 넣고 재시도**합니다.
+3. **영문 내부 오류문 노출**
+   `autofillNote`·API 응답에 `ReferenceError: __s is not defined` 같은 영문 스택이 그대로 보였습니다.
+   → 내부 오류문은 **서버 로그에만** 남기고, 화면·응답에는 한글 안내만 남깁니다(`sanitizeNote`).
+   문구에 섞여 들어와도 괄호 안 영문과 `Error`/`WebSocket`/`ECONNREFUSED` 같은 토큰을 지우고, 한글이 없으면 기본 안내로 돌아갑니다.
 
 필요하면 서버를 띄울 때 `STAYOPS_MANUAL_LOGIN_AUTOFILL=0` 으로 끌 수 있습니다(`server.js` 가 그 값을 `autofill` 옵션으로 넘깁니다).
 

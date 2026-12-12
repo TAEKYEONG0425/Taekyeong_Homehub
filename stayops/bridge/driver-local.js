@@ -13,6 +13,9 @@
 //   STAYOPS_CHROME=<경로>              크롬 실행 파일(기본 /usr/bin/google-chrome)
 //   STAYOPS_CHROME_EXTRA_ARGS="..."    추가 크롬 인자(공백 구분)
 //   STAYOPS_USER_AGENT / STAYOPS_LOCALE 현실적인 UA·언어(기본 Windows Chrome UA, ko-KR)
+//   STAYOPS_HOME_AGENT_ENABLED=1|auto   집 PC 에이전트가 붙어 있으면 그 크롬(집 회선·실제 프로필)을 쓴다.
+//                                        =require 면 집 PC 만(끊기면 작업을 시작하지 않는다). 미설정=로컬 크롬.
+//   STAYOPS_SERVER_URL                  집 PC 터널이 있는 StayOps 서버 주소(기본 http://127.0.0.1:$PORT).
 //
 // 자동으로 켜지는 것: --disable-blink-features=AutomationControlled, navigator.webdriver 숨김.
 'use strict';
@@ -26,6 +29,7 @@ function envBool(name) {
 
 function optionsFromEnv(extra = {}) {
   const extraArgs = String(process.env.STAYOPS_CHROME_EXTRA_ARGS || '').split(/\s+/).filter(Boolean);
+  const homeAgentRaw = process.env.STAYOPS_HOME_AGENT_ENABLED;
   return {
     allowWrite: true,
     headless: envBool('STAYOPS_HEADLESS') === false ? false : true,
@@ -34,6 +38,10 @@ function optionsFromEnv(extra = {}) {
     userAgent: process.env.STAYOPS_USER_AGENT || undefined,
     locale: process.env.STAYOPS_LOCALE || undefined,
     extraArgs,
+    // 집 PC 원격 크롬(선택) — 미설정이면 예전처럼 서버 로컬 크롬만 쓴다.
+    homeAgent: homeAgentRaw == null
+      ? undefined
+      : { enabled: homeAgentRaw, baseUrl: process.env.STAYOPS_SERVER_URL || undefined },
     log: (m) => { if (process.env.STAYOPS_BRIDGE_VERBOSE === '1') console.log(m); },
     ...extra,
   };
