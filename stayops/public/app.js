@@ -25,6 +25,8 @@ const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassig
 const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || null;
 // 터치 드래그 시작 규칙(1초 꾹 누르기)은 touch-dnd.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
+// 드래그 중 가장자리 오토스크롤 규칙(위/아래 72px)은 auto-scroll.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const AutoScroll = (typeof window !== 'undefined' && window.StayOpsAutoScroll) || null;
 // 대실 시간(현장 5시간 대실) 계산은 dayuse-time.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const DayUseTime = (typeof window !== 'undefined' && window.StayOpsDayUseTime) || null;
 // 대실 시간 표기('15-20시' · '14:30-19:30')도 board-meta.js 한 곳에서만 만든다.
@@ -2627,6 +2629,7 @@ function setDropHover(el) {
 }
 function endDragSession() {
   dragPayload = null;
+  stopDragAutoScroll(); // 마우스 드래그도 가장자리 오토스크롤을 멈춘다
   setUnassignTargetActive(false);
   clearDropHighlight();
 }
@@ -4338,6 +4341,57 @@ function touchDropTargetAt(x, y) {
   const cell = el.closest('#roomBoard .droptarget');
   return cell || null;
 }
+// ---- 드래그 중 가장자리 오토스크롤 (2026-12-13 태경 님) ---------------------
+// 폴드7 접은 화면·큰글씨 모드에서는 아래쪽 '미배정 예약' 카드를 위 호실(501호 등)로 끌 때
+// 화면 밖 호실이 보이지 않아 놓을 수 없었다. 끌고 있는 동안 손가락이 화면 위/아래
+// 가장자리(72px)에 머물면 그 방향으로 화면이 스스로 흐르게 한다(멀수록 빠르게).
+let dragPointer = null;        // 마지막 포인터 위치 — 화면이 흐르는 동안 손가락 밑 칸을 다시 계산
+let nativeDragEdgeTimer = 0;   // 마우스(HTML5) 드래그: dragover 가 끊기면 스스로 멈춘다
+function scrollableAncestor(el) {
+  let node = el && el.parentElement;
+  while (node && node !== document.body && node !== document.documentElement) {
+    const oy = getComputedStyle(node).overflowY;
+    if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && node.scrollHeight > node.clientHeight + 4) return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+// 지금 끌고 있는 카드가 들어 있는 스크롤 영역 — 안쪽 스크롤 상자가 없으면 문서(창) 전체.
+function dragScrollTarget() {
+  const box = touchDrag && touchDrag.el ? scrollableAncestor(touchDrag.el) : null;
+  if (box) return { read: () => box, rect: box.getBoundingClientRect(), isWindow: false };
+  const doc = document.scrollingElement || document.documentElement;
+  return { read: () => doc, rect: { top: 0, height: window.innerHeight || 0 }, isWindow: true };
+}
+const dragAutoScroll = AutoScroll ? AutoScroll.createController({
+  // rAF 가 없는 구형 WebView 대비 — 있으면 rAF, 없으면 16ms 타이머
+  schedule: (fn) => (typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame(fn) : setTimeout(fn, 16)),
+  cancel: (id) => (typeof window.cancelAnimationFrame === 'function' ? window.cancelAnimationFrame(id) : clearTimeout(id)),
+  scroll: (dir, speed) => {
+    const target = dragScrollTarget();
+    const box = target.read();
+    const before = target.isWindow ? window.scrollY : box.scrollTop;
+    if (target.isWindow) window.scrollBy(0, dir * speed);
+    else box.scrollTop = before + dir * speed;
+    const after = target.isWindow ? window.scrollY : box.scrollTop;
+    // 화면이 흐르는 동안에는 touchmove 가 오지 않는다 — 손가락 밑의 방을 다시 계산해
+    // 고스트 카드·드롭 강조가 새 위치를 따라가게 한다.
+    if (dragPointer && touchDrag) moveTouchDrag(dragPointer.x, dragPointer.y);
+    return Math.abs(after - before) > 0;
+  },
+}) : null;
+function noteDragEdge(x, y) {
+  dragPointer = { x, y };
+  if (!AutoScroll || !dragAutoScroll) return;
+  const target = dragScrollTarget();
+  dragAutoScroll.update(AutoScroll.edgeIntent(y, target.rect));
+}
+function stopDragAutoScroll() {
+  dragPointer = null;
+  if (nativeDragEdgeTimer) { clearTimeout(nativeDragEdgeTimer); nativeDragEdgeTimer = 0; }
+  if (dragAutoScroll) dragAutoScroll.stop();
+}
+
 function startTouchDrag(el, x, y) {
   const p = dragPayloadOf(el);
   if (!p || !p.id) return null;
@@ -4357,6 +4411,7 @@ function startTouchDrag(el, x, y) {
   // 잡히는 순간 — 손으로 확실히 느껴지는 두 번 진동 + 놓을 수 있는 모든 방에 점선
   vibrate(HAPTIC.grab);
   paintDropHints();
+  dragPointer = { x, y }; // 가장자리 오토스크롤 기준점
   return { el, kind: p.kind, id: p.id, ghost, target: null };
 }
 function moveTouchDrag(x, y) {
@@ -4374,6 +4429,7 @@ function moveTouchDrag(x, y) {
 }
 function endTouchDrag() {
   if (!touchDrag) return;
+  stopDragAutoScroll(); // 화면 흐르기부터 멈춘다(놓은 뒤에 더 흐르지 않게)
   const { el, kind, id, ghost, target } = touchDrag;
   // 놓기 전에 판정(dragPayload가 살아 있을 때) — 성공/실패를 진동으로도 알린다
   const dropState = target ? dropStateFor(target) : null;
@@ -4392,6 +4448,7 @@ function endTouchDrag() {
 }
 function cancelTouchDrag() {
   if (!touchDrag) return;
+  stopDragAutoScroll();
   touchDrag.ghost.remove();
   touchDrag.el.classList.remove('dragging');
   document.body.classList.remove('dragging-active');
@@ -4514,7 +4571,12 @@ function onTouchMove(e) {
   if (touchDrag) {
     // 드래그 중에는 페이지 스크롤 대신 고스트 카드를 움직인다.
     if (e.cancelable) e.preventDefault();
-    if (e.touches.length === 1) moveTouchDrag(e.touches[0].clientX, e.touches[0].clientY);
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      moveTouchDrag(t.clientX, t.clientY);
+      // 화면 위/아래 가장자리에 머물면 스스로 흐르게(2026-12-13)
+      noteDragEdge(t.clientX, t.clientY);
+    }
     return;
   }
   if (!press || e.touches.length !== 1) return;
@@ -4585,4 +4647,18 @@ function initTouchDnD() {
   document.addEventListener('selectstart', (e) => {
     if (draggableCardFrom(e.target)) e.preventDefault();
   }, true);
+  // 마우스(HTML5 드래그)도 같은 가장자리 오토스크롤 — 위/아래 72px 에서 창이 흐른다.
+  // dragover 는 마우스가 멈춰 있어도 되풀이되므로, 900ms 동안 새 dragover 가 없으면
+  // (dragend 를 놓친 경우) 스스로 멈춘다. 가장자리를 벗어나면 다음 dragover 가 바로 끈다.
+  document.addEventListener('dragover', (e) => {
+    if (!dragPayload) return; // 우리 카드를 끄는 중이 아니면 상관없다
+    if (typeof e.clientY !== 'number') return;
+    noteDragEdge(typeof e.clientX === 'number' ? e.clientX : 0, e.clientY);
+    if (nativeDragEdgeTimer) clearTimeout(nativeDragEdgeTimer);
+    nativeDragEdgeTimer = setTimeout(() => {
+      nativeDragEdgeTimer = 0;
+      dragPointer = null;
+      if (dragAutoScroll) dragAutoScroll.update(null);
+    }, 900);
+  });
 }

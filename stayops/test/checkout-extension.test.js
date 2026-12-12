@@ -205,10 +205,10 @@ function fnBody(name) {
 }
 
 test('UI: checkout-extension.js를 불러오고 캐시 버스트를 올렸다', () => {
-  assert.match(html, /<script src="checkout-extension\.js\?v=20261213b"><\/script>/);
-  assert.match(html, /<script src="room-card\.js\?v=20261213b"><\/script>[\s\S]*checkout-extension\.js/, 'room-card 다음에 불러온다');
-  assert.match(html, /src="app\.js\?v=20261213b"/);
-  assert.match(html, /style\.css\?v=20261213b/);
+  assert.match(html, /<script src="checkout-extension\.js\?v=20261213c"><\/script>/);
+  assert.match(html, /<script src="room-card\.js\?v=20261213c"><\/script>[\s\S]*checkout-extension\.js/, 'room-card 다음에 불러온다');
+  assert.match(html, /src="app\.js\?v=20261213c"/);
+  assert.match(html, /style\.css\?v=20261213c/);
   assert.doesNotMatch(html, /\?v=20261213a/, '예전 캐시 버전이 남아 있으면 안 된다');
 });
 

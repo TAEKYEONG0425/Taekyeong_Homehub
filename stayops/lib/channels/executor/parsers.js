@@ -29,7 +29,10 @@ function priceOf(token) {
 // ---------- 여기어때 (ad.goodchoice.kr /reservation/calendar) -----------------
 // 칸 글자 순서: [날짜] (공휴일) → 타입별 [타입명][시간][상태][빠른][판매 N][잔여 M][가격] …
 // 예) 12 / 미니룸 / 17시 ~ 익일 11시 / 마감 / 빠른 / 판매 1 / 잔여 0 / 82,000 / 디럭스 …
+// 대실 탭의 칸은 같은 틀에 시간만 당일 구간(예: 12시 ~ 15시)이다 — 부르는 쪽이
+//   { defaultType:'dayuse' } 로 넘겨 모두 '대실'로 묶는다(숙박 탭의 미니룸·디럭스와 섞이지 않게).
 const YEOGI_ROOMS = [
+  { match: /^(대실|긴\s*대실)/, type: 'dayuse' },
   { match: /^미니룸/, type: 'mini' },
   { match: /^디럭스\s*\(도보전용\)/, type: 'deluxe' },
   { match: /^디럭스/, type: 'deluxe' },
@@ -40,7 +43,8 @@ function yeogiRoomOf(token) {
   return null;
 }
 
-function parseYeogiCell(lines) {
+function parseYeogiCell(lines, opts = {}) {
+  const defaultType = opts && opts.defaultType ? String(opts.defaultType) : null;
   const tokens = normLines(lines);
   const products = [];
   let current = null;
@@ -48,7 +52,7 @@ function parseYeogiCell(lines) {
     const tok = tokens[i];
     const type = yeogiRoomOf(tok);
     if (type) {
-      current = { name: tok, type, state: null, open: null, price: null, remaining: null, sold: null };
+      current = { name: tok, type: defaultType || type, state: null, open: null, price: null, remaining: null, sold: null };
       products.push(current);
       continue;
     }
@@ -144,7 +148,8 @@ function kkulRoomOf(token) {
   for (const r of KKUL_ROOMS) if (r.match.test(tok)) return r.type;
   return null;
 }
-function parseKkulstayCell(lines) {
+function parseKkulstayCell(lines, opts = {}) {
+  const defaultType = opts && opts.defaultType ? String(opts.defaultType) : null;
   const tokens = normLines(lines);
   const products = [];
   let current = null;
@@ -160,7 +165,7 @@ function parseKkulstayCell(lines) {
     const tok = tokens[i];
     const type = kkulRoomOf(tok);
     if (type) {
-      current = { name: tok, type, state: pendingState, open: null, price: null, remaining: null, sold: null };
+      current = { name: tok, type: defaultType || type, state: pendingState, open: null, price: null, remaining: null, sold: null };
       pendingState = null;
       products.push(current);
       continue;

@@ -42,14 +42,22 @@ function screenshotDir(dataDir) {
 // 작업 → 타입별 규칙
 function rulesForJob(job, site) {
   if (job.action === 'bulk-apply') return job.roomRules || {};
+  const caps = (site && site.capabilities) || {};
   if (job.action === 'close-today') {
     const out = {};
-    for (const t of TYPES) out[t] = { open: false };
+    for (const t of TYPES) {
+      // 대실을 다룰 수 없는 채널(아고다·네이버)에 대실 규칙을 넣으면 숙박 버튼을 눌러 버린다 — 빼고 보낸다.
+      if (t === 'dayuse' && caps.dayuse === false) continue;
+      out[t] = { open: false };
+    }
     return out;
   }
   if (job.action === 'open-today') {
     const out = {};
-    for (const t of TYPES) out[t] = { open: true, allotment: job.remaining == null ? 1 : job.remaining };
+    for (const t of TYPES) {
+      if (t === 'dayuse' && caps.dayuse === false) continue;
+      out[t] = { open: true, allotment: job.remaining == null ? 1 : job.remaining };
+    }
     return out;
   }
   return {};
@@ -60,6 +68,8 @@ function blockedTypes(site, rules) {
   const caps = (site && site.capabilities) || {};
   const out = [];
   for (const [type, rule] of Object.entries(rules || {})) {
+    // 대실 상품이 없는 채널에 대실 규칙이 오면 '아무 일도 안 일어남'이 아니라 이유 있는 차단.
+    if (type === 'dayuse' && caps.dayuse === false) { out.push({ type, need: 'dayuse' }); continue; }
     if (rule.price != null && !caps.price) { out.push({ type, need: 'price' }); continue; }
     if (rule.allotment != null && !caps.allotment) { out.push({ type, need: 'allotment' }); continue; }
     if (rule.open === false && !caps.close) { out.push({ type, need: 'close' }); continue; }
@@ -300,7 +310,7 @@ async function runJob(job, opts = {}) {
       const blocked = blockedTypes(site, rules);
       if (blocked.length) {
         const label = { deluxe: '디럭스', mini: '미니룸', dayuse: '대실' };
-        const need = { open: '열기', close: '닫기', price: '금액', allotment: '객실 수' };
+        const need = { open: '열기', close: '닫기', price: '금액', allotment: '객실 수', dayuse: '대실' };
         return {
           ok: false, applied: false, code: 'not_supported',
           error: `${site.name}에서는 ${blocked.map((b) => `${label[b.type] || b.type} ${need[b.need] || b.need}`).join('·')} 자동 반영이 아직 지원되지 않습니다.`,

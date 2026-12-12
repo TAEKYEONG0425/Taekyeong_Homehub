@@ -120,9 +120,49 @@ async function openCalendar(page, month) {
   return { ok: true, url: check.url, shownMonth: moved || null };
 }
 
-async function readMonth(page, { month } = {}) {
+// 달력 지문 — 숙박/대실 탭을 바꿨는지 판단한다(대실은 당일 시간제라 '익일'이 없다).
+async function fingerprint(page) {
+  return page.eval(`(() => {
+    const cells = [...document.querySelectorAll('table td,[role="gridcell"],div')]
+      .filter((el) => __s.isVisible(el) && (el.innerText || '').length < 1600)
+      .map((el) => (el.innerText || '').replace(/\\s+/g, ' ').trim())
+      .filter((t) => /잔여|판매|마감/.test(t));
+    const text = cells.join('|');
+    const ACTIVE = /(^|[\\s_-])(active|on|sel|selected|curr|current)($|[\\s_-])/i;
+    const tabs = [...document.querySelectorAll('button,a,[role="tab"],label,span,div')]
+      .filter((el) => __s.isVisible(el) && /^(숙박|대실)$/.test(__s.textOf(el)))
+      .map((el) => ({ text: __s.textOf(el), active: el.getAttribute('aria-selected') === 'true' || ACTIVE.test(' ' + String(el.className || '') + ' ') }));
+    return { url: location.href, len: text.length, sig: text.slice(0, 900), overnight: /익일/.test(text), tabs };
+  })()`);
+}
+
+// 숙박/대실 탭을 실제로 바꿨는지 확인하고 넘어간다. 확인 못 하면 멈춘다(숙박을 잘못 마감하지 않게).
+async function switchTab(page, label) {
+  const before = await fingerprint(page);
+  const chosen = await chooseTab(page, label);
+  if (!chosen) {
+    return { ok: false, code: 'tab_not_found', error: `꿀스테이 판매캘린더에서 [${label}] 탭을 찾지 못했습니다.` };
+  }
+  const after = await fingerprint(page);
+  const checks = [];
+  if (after && (after.tabs || []).some((t) => t.text === label && t.active)) checks.push('tab-active');
+  if (before && after && before.overnight === true && after.overnight === false) checks.push('dayuse-times');
+  if (before && after && before.len > 0 && after.len > 0 && before.sig !== after.sig) checks.push('content-changed');
+  if (checks.length) return { ok: true, via: checks[0], checks };
+  return { ok: false, code: 'tab_not_confirmed', error: `꿀스테이 [${label}] 탭이 열렸는지 확인하지 못했습니다(숙박을 잘못 닫지 않으려고 멈췄습니다).`, detail: { before: before && before.len, after: after && after.len } };
+}
+
+// 한 탭 읽기 — 숙박은 이름대로 타입을, 대실은 탭 칸을 모두 대실로 본다.
+async function readTab(page, month, tab) {
   const opened = await openCalendar(page, month);
   if (!opened.ok) return { ok: false, code: opened.code, error: opened.error, url: opened.url };
+  let via = 'default';
+  if (tab === 'dayuse') {
+    const sw = await switchTab(page, '대실');
+    if (!sw.ok) return { ok: false, code: sw.code, error: sw.error, detail: sw.detail || null, url: opened.url };
+    via = sw.via;
+    try { await page.waitFor('true', { timeoutMs: 600 }); } catch (_) { /* 무시 */ }
+  }
   const raw = await page.eval(SCRAPE);
   const days = {};
   let count = 0;
@@ -131,7 +171,9 @@ async function readMonth(page, { month } = {}) {
     const day = dateAttr ? Number(dateAttr.slice(8, 10)) : parsers.dayOf(cell.lines, { month });
     if (!day) continue;
     const date = dateAttr || `${month}-${String(day).padStart(2, '0')}`;
-    const products = parsers.parseKkulstayCell(cell.lines);
+    const products = tab === 'dayuse'
+      ? parsers.parseKkulstayCell(cell.lines, { defaultType: 'dayuse' }).map((p) => ({ ...p, name: /대실/.test(p.name) ? p.name : `${p.name} (대실)` }))
+      : parsers.parseKkulstayCell(cell.lines);
     if (!products.length) continue;
     if (!days[date]) days[date] = { products: [] };
     // 같은 칸을 두 번 잡아 같은 상품이 겹치지 않게(잔여 합산이 두 배가 되는 것 방지).
@@ -142,15 +184,35 @@ async function readMonth(page, { month } = {}) {
     }
     count += 1;
   }
-  if (!count) {
+  return { ok: true, tab, month, days, count, via, cells: ((raw && raw.cells) || []).length, url: (raw && raw.url) || opened.url };
+}
+
+async function readMonth(page, { month } = {}) {
+  const stay = await readTab(page, month, 'stay');
+  if (!stay.ok) return { ok: false, code: stay.code, error: stay.error, detail: stay.detail || null, url: stay.url };
+  if (!stay.count) {
     return {
       ok: false, code: 'ui_changed',
       error: '꿀스테이 판매캘린더의 칸 구조를 읽지 못했습니다(화면 개편/확인 필요).',
-      detail: `cells=${(raw && raw.cells && raw.cells.length) || 0}`,
-      url: raw && raw.url,
+      detail: `cells=${stay.cells || 0}`,
+      url: stay.url,
     };
   }
-  return { ok: true, month, days, url: (raw && raw.url) || opened.url, source: 'executor' };
+  const days = stay.days;
+  // 대실 탭도 읽어 함께 담는다 — 안 읽으면 재조회 확인이 '대실은 이 채널에 없다'로 오해한다.
+  const dayuse = await readTab(page, month, 'dayuse');
+  if (dayuse.ok) {
+    for (const [date, day] of Object.entries(dayuse.days || {})) {
+      if (!days[date]) days[date] = { products: [] };
+      days[date].products.push(...day.products);
+    }
+  }
+  return {
+    ok: true, month, days, url: stay.url, source: 'executor',
+    dayuse: dayuse.ok
+      ? { ok: true, via: dayuse.via, days: Object.keys(dayuse.days || {}).length }
+      : { ok: false, code: dayuse.code || 'dayuse_read_failed', reason: dayuse.error || null },
+  };
 }
 
 async function selectDates(page, dates, month) {
@@ -187,9 +249,11 @@ async function chooseTab(page, label) {
 //   먼저 고른 칸 안의 [변경]을 누르고 창을 찾는다(페이지 전체의 첫 '변경'을 누르면 다른 날짜를 고친다).
 async function applyNumbers(page, { rules, types, dates, month }) {
   let via = null;
-  // 대실만 바꾸는 경우에는 [대실] 탭으로 먼저 옴긴다(탭을 바꾸면 달력이 다시 그려져 선택도 다시 한다).
+  // 대실만 바꾸는 경우에는 [대실] 탭으로 먼저 옮긴다(탭을 바꾸면 달력이 다시 그려져 선택도 다시 한다).
+  // 탭이 실제로 열렸는지 확인한 뒤에만 값을 넣는다(숙박 줄을 대실로 오해하지 않게).
   if (Array.isArray(types) && types.length === 1 && types[0] === 'dayuse') {
-    await chooseTab(page, '대실');
+    const sw = await switchTab(page, '대실');
+    if (!sw.ok) return { ok: false, code: sw.code, error: sw.error, detail: sw.detail || null };
     if (Array.isArray(dates) && dates.length) {
       try { await helpers.selectDays(page, dates, month, { requireText: '잔여|판매|마감' }); } catch (_) { /* 아래에서 다시 고른다 */ }
     }
@@ -255,9 +319,16 @@ async function applyOpenClose(page, { tabs, open, dates, month }) {
   const suffix = open ? '판매' : '마감';
   const used = [];
   const selected = {};
-  for (const tab of tabs) {
-    if (tab === 'dayuse') await chooseTab(page, '대실');
-    else await chooseTab(page, '숙박');
+  for (let i = 0; i < tabs.length; i += 1) {
+    const tab = tabs[i];
+    // 대실 탭은 '정망 대실 탭이 열렸다'를 확인한 뒤에만 버튼을 누른다(숙박을 잘못 닫는 사고 방지).
+    if (tab === 'dayuse') {
+      const sw = await switchTab(page, '대실');
+      if (!sw.ok) return { ok: false, code: sw.code, error: sw.error, detail: sw.detail || null, partial: { used, selected } };
+    } else if (i > 0) {
+      const sw = await switchTab(page, '숙박');
+      if (!sw.ok) return { ok: false, code: sw.code, error: sw.error, detail: sw.detail || null, partial: { used, selected } };
+    }
     const sel = await selectDates(page, dates, month);
     if (!sel.ok) {
       return { ok: false, code: 'select_failed', error: `${tab === 'dayuse' ? '대실' : '숙박'} 탭에서 ${sel.reason || '날짜를 선택하지 못했습니다.'}`, partial: { used, selected } };
@@ -286,13 +357,25 @@ async function applyOpenClose(page, { tabs, open, dates, month }) {
 async function verify(page, { dates, rules, month }) {
   const after = await readMonth(page, { month });
   if (!after.ok) return { after, verify: [], unknown: true, why: after.error };
+  const dayuseUnread = Boolean(after.dayuse && after.dayuse.ok === false);
   const verify = [];
+  let unknown = false;
   for (const date of dates) {
     const day = after.days[date];
     if (!day) { verify.push({ date, ok: false, reason: '다시 읽은 값에 날짜가 없음' }); continue; }
     for (const [type, rule] of Object.entries(rules || {})) {
       const prods = (day.products || []).filter((p) => p.type === type);
-      if (!prods.length) { verify.push({ date, type, ok: true, reason: '이 채널에 없는 상품(적용 대상 아님)' }); continue; }
+      if (!prods.length) {
+        // 대실 탭을 다시 읽지 못했으면 '없다'가 아니라 '확인 못 함'이다.
+        if (type === 'dayuse' && dayuseUnread) {
+          unknown = true;
+          verify.push({ date, type, ok: false, unknown: true, reason: '대실 탭을 다시 읽지 못해 확인하지 못했습니다.' });
+        } else {
+          // 예전엔 '이 채널에 없는 상품'으로 ok:true 를 돌려줬다 — 확인 없이 성공으로 꾸미는 것이라 바로잡는다.
+          verify.push({ date, type, ok: false, reason: '상품 없음(다시 읽은 값에 그 타입이 없음)' });
+        }
+        continue;
+      }
       if (rule.open === false && !prods.every((p) => p.open === false)) verify.push({ date, type, ok: false, reason: '아직 닫히지 않음' });
       else if (rule.open === true && !prods.some((p) => p.open === true)) verify.push({ date, type, ok: false, reason: '아직 열리지 않음' });
       else if (rule.price != null && !prods.some((p) => p.price === rule.price)) verify.push({ date, type, ok: false, reason: '금액 미반영' });
@@ -300,7 +383,7 @@ async function verify(page, { dates, rules, month }) {
       else verify.push({ date, type, ok: true });
     }
   }
-  return { after, verify, unknown: false };
+  return { after, verify, unknown };
 }
 
 async function apply(page, { dates, rules, allowWrite, month } = {}) {
