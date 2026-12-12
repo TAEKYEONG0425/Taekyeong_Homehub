@@ -5,6 +5,9 @@ const ROOMS_SCREEN_DEFAULT = 'https://williams-dive-contributing-aspects.tryclou
 let rooms = [], types = [], channels = [], bookings = [], rules = [], comps = [];
 let unassigned = []; // 미배정 예약 (호실 미지정: "디럭스-/미니-/대실-" 제목)
 let radiusKm = 3;
+// 사장이 [반경 적용]으로 직접 고르기 전에는 서버 설정(settings.competitorRadiusKm)을 따른다.
+// (예전에는 설정 화면에 저장한 반경이 대시보드·수집 기본값에 반영되지 않았다 — 2026-12-12 점검)
+let radiusUserSet = false;
 let baseDate = null; // 주간 달력 기준일 (첫 로드에서 오늘로 초기화)
 let todayStr = null;
 let selectedUnassignedId = null; // 터치 배정: 선택된 미배정 예약
@@ -124,11 +127,9 @@ async function loadSettings() {
   // 채널 연동 설정 (백엔드 없으면 기본값/확인 중)
   const ac = $('#setAutoClose');
   if (ac) ac.checked = s.autoCloseChannels === true;
-  const accounts = s.channelAccounts || {};
-  for (const id of CHANNEL_ORDER) {
-    const input = $('#setAcct-' + id);
-    if (input) input.placeholder = accounts[id] ? ('저장됨: ' + maskAccount(accounts[id])) : '현행 유지 (비워두면 그대로)';
-  }
+  // 파트너 계정은 아래 채널별 카드(loadPartnerAccounts → /api/channels/credentials)에서만
+  // 아이디·비밀번호를 다룬다. 예전의 #setAcct-* 입력칸·channelAccounts 필드는 화면에서도
+  // 서버에서도 쓰지 않아 없앴다(비밀번호는 data/channel-secrets.json 한 곳에만).
   renderBridgeStatus(s.bridge || bridgeInfo);
   loadPartnerAccounts();
 }
@@ -250,11 +251,6 @@ function showSettingsMsg(text, isErr) {
   el.textContent = text;
   el.style.color = isErr ? '#c62828' : '#0d7a4b';
 }
-function maskAccount(v) {
-  const s = String(v || '');
-  if (s.length <= 2) return '••';
-  return s.slice(0, 2) + '•••' + s.slice(-1);
-}
 function renderBridgeStatus(bridge) {
   const el = $('#bridgeStatus');
   if (!el) return;
@@ -265,14 +261,25 @@ function renderBridgeStatus(bridge) {
 }
 $('#settingsForm').onsubmit = async e => {
   e.preventDefault();
-  const accounts = {};
-  for (const id of CHANNEL_ORDER) {
-    const input = $('#setAcct-' + id);
-    const v = input ? input.value.trim() : '';
-    if (v) accounts[id] = v; // 비워두면 현행 유지 (보내지 않음)
+  // 서버가 실제로 쓰는 설정만 보낸다 — 파트너 계정은 /api/channels/:id/credentials 로만 저장한다.
+  const payload = {
+    externalUrls: { roomsScreen: $('#setRoomsScreen').value, dashboard: $('#setDashboard').value },
+    autoCloseChannels: $('#setAutoClose') ? $('#setAutoClose').checked : false,
+  };
+  const radiusRaw = $('#setRadius') ? String($('#setRadius').value).trim() : '';
+  // 비어 있으면 보내지 않고, 값이 있으면 그대로 보내 서버가 0.5~50km 범위를 검사하게 한다.
+  if (radiusRaw !== '') payload.competitorRadiusKm = Number(radiusRaw);
+  try {
+    const s = await api('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    // 저장한 반경은 대시보드 기본값이 된다(직접 [반경 적용]을 누르기 전까지).
+    if (!radiusUserSet && Number.isFinite(Number(s.competitorRadiusKm)) && Number(s.competitorRadiusKm) > 0) {
+      radiusKm = Number(s.competitorRadiusKm);
+      if ($('#radiusInput')) $('#radiusInput').value = radiusKm;
+    }
+    showSettingsMsg('저장됨');
+  } catch (err) {
+    showSettingsMsg('저장 실패: ' + err.message, true);
   }
-  await api('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ externalUrls: { roomsScreen: $('#setRoomsScreen').value, dashboard: $('#setDashboard').value }, competitorRadiusKm: Number($('#setRadius').value) || 3, autoCloseChannels: $('#setAutoClose') ? $('#setAutoClose').checked : false, channelAccounts: accounts }) });
-  $('#settingsMsg').textContent = '저장됨';
 };
 
 let memos = []; // 공용 메모 (예약 목록 위)
@@ -470,6 +477,11 @@ async function loadAll() {
   isSampleData = !!st.sampleData;
   // 영업일(11:00 KST 기준)은 서버가 알려 준다. 서버가 없거나 값을 안 주면 브라우저에서 같은 규칙로 계산.
   todayStr = st.today || (BusinessDay ? BusinessDay.businessToday() : todayLocal());
+  // 경쟁가 반경 기본값 — 설정에 저장한 값을 사장이 직접 고르기 전까지 쓴다.
+  if (!radiusUserSet && Number.isFinite(Number(st.radiusKmDefault)) && Number(st.radiusKmDefault) > 0) {
+    radiusKm = Number(st.radiusKmDefault);
+    if ($('#radiusInput')) $('#radiusInput').value = radiusKm;
+  }
   // 첫 로드에서 '오늘' 기준으로 달력·수기 예약 날짜를 맞춘다 (하드코딩 날짜 방지).
   if (!dateDefaultsApplied) {
     dateDefaultsApplied = true;
@@ -1363,9 +1375,12 @@ $('#openOneBtn').onclick = async () => {
   } catch (err) { channelActionMsg('1실 열기 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
 };
 $('#syncBtn').onclick = async () => {
+  // 보고 있는 날짜(chvDate)의 현황·예약을 다시 읽는 작업을 큐에 넣는다.
+  // 사장이 직접 누른 조작이므로 confirm:true(승인)로 보내고, 날짜는 date 하나로 보낸다.
+  const d = chvDate || baseDate || todayStr;
   try {
-    const r = await api('/api/channels/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channels: CHANNEL_ORDER, dateFrom: chvDate || baseDate || todayStr, dateTo: addDays(chvDate || baseDate || todayStr, 6) }) });
-    channelActionMsg('동기화 요청됨: ' + describeChannelResult(r));
+    const r = await api('/api/channels/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channels: CHANNEL_ORDER, date: d, confirm: true }) });
+    channelActionMsg('동기화 요청됨(' + d + '): ' + describeChannelResult(r));
     await loadChannelStatus(); await loadChannelJobs();
   } catch (err) { channelActionMsg('동기화 실패: ' + err.message + ' (백엔드 준비 중일 수 있어요)', true); }
 };
@@ -2939,7 +2954,9 @@ $('#addForm').onsubmit = async e => {
       : cal.status === 'pending'
         ? ' · 캘린더 일정은 30분 백업이 만듭니다'
         : '';
-    $('#addMsg').textContent = '예약 추가됨 (미배정으로 들어갔어요)' + calMsg;
+    // 서버가 빈 방을 자동 배정했을 수도 있다 — 늘 '미배정'이라고 적지 않는다.
+    const whereMsg = r && r.roomId ? (roomNo(r.roomId) + '에 배정했어요') : '미배정으로 들어갔어요';
+    $('#addMsg').textContent = '예약 추가됨 (' + whereMsg + ')' + calMsg;
     $('#addModal').style.display = 'none';
     $('#fGuest').value = '';
     await loadAll();
@@ -2975,6 +2992,7 @@ $('#simBtn').onclick = async () => {
 
 $('#radiusBtn').onclick = async () => {
   radiusKm = Number($('#radiusInput').value) || 3;
+  radiusUserSet = true; // 사장이 직접 고른 반경 — 설정값으로 덮어쓰지 않는다.
   comps = await api('/api/competitors?radiusKm=' + radiusKm);
   compSummaryData = await api('/api/competitors/summary?radiusKm=' + radiusKm).catch(() => compSummaryData);
   renderComps();
@@ -3278,6 +3296,12 @@ function renderChvCards() {
         + `</div>`;
     }).join('');
     const foot = [];
+    // 이 예약처에서 실행기가 실제로 할 수 있는 일(capabilities)이 아닌 조작은
+    // 저장(계획)까지만 된다 — 누를 수 있는데 아무 일도 안 일어나는 것처럼 보이지 않게 적어 둔다.
+    const caps = liveCh && liveCh.capabilities ? liveCh.capabilities : null;
+    if (caps && caps.open === false && caps.close === false) {
+      foot.push('<span class="chv2-src">마감·열기 자동 반영은 아직 미지원 — 계획만 저장</span>');
+    }
     if (liveCh && liveCh.error) foot.push(`<span class="chv2-warn">${String(liveCh.error).slice(0, 40)}</span>`);
     else if (liveCh && liveCh.status === 'stale') foot.push('<span class="chv2-src">읽은 값이 조금 지났어요</span>');
     else if (open === null) foot.push('<span class="chv2-src">연결 상태 확인 필요</span>');

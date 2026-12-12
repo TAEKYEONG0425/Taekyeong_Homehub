@@ -221,3 +221,44 @@ test('호실판: 층당 8실, 304·504 없음, 상태 포함', async () => {
   assert.ok(Array.isArray(body.unassigned));
   assert.ok(body.layout.mobile && body.layout.pc);
 });
+
+// ---- 경쟁가 기본 반경(km): 설정 저장 → 서버 기본값으로 실제 반영 (2026-12-12 전수 점검) ----
+// 예전에는 설정 화면이 competitorRadiusKm을 저장만 하고 서버는 늘 3km를 썼다.
+// 이제 저장한 값이 /api/status의 radiusKmDefault와 /api/competitors(반경 없이 호출)의
+// 기본 반경이 되고, 범위 밖·글자는 400으로 막는다.
+test('설정의 경쟁 모텔 반경이 저장되고 대시보드·요약의 기본 반경이 된다', async () => {
+  const before = await api('/api/status');
+  assert.equal(before.body.radiusKmDefault, 3, '기본은 3km');
+
+  const saved = await api('/api/settings', patchJson({ competitorRadiusKm: 7.5 }));
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.competitorRadiusKm, 7.5);
+
+  const st = await api('/api/status');
+  assert.equal(st.body.radiusKmDefault, 7.5, '저장한 반경이 기본값이 된다');
+
+  const summary = await api('/api/competitors/summary');
+  assert.equal(summary.status, 200);
+  assert.equal(summary.body.radiusKm, 7.5, '반경을 안 보내면 설정값을 쓴다');
+
+  // 요청에 반경을 주면 그 값이 우선이다(화면의 [반경 적용] 그대로).
+  const one = await api('/api/competitors/summary?radiusKm=1');
+  assert.equal(one.body.radiusKm, 1);
+
+  // 범위 밖·숫자 아님은 저장하지 않고 400
+  for (const bad of [0, -2, 51, 'abc']) {
+    const r = await api('/api/settings', patchJson({ competitorRadiusKm: bad }));
+    assert.equal(r.status, 400, `bad radius ${bad} → 400`);
+    assert.equal(r.body.code, 'bad_radius');
+  }
+  const still = await api('/api/status');
+  assert.equal(still.body.radiusKmDefault, 7.5, '실패한 요청은 기존 값을 바꾸지 않는다');
+
+  // 0.5km(최소)도 받는다
+  const min = await api('/api/settings', patchJson({ competitorRadiusKm: 0.5 }));
+  assert.equal(min.status, 200);
+  assert.equal((await api('/api/status')).body.radiusKmDefault, 0.5);
+
+  // 다른 테스트에 영향이 없게 기본값으로 되돌린다
+  await api('/api/settings', patchJson({ competitorRadiusKm: 3 }));
+});

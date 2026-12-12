@@ -126,6 +126,13 @@ if (!state.channelCalendar || typeof state.channelCalendar !== 'object' || Array
 if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
 if (!state.bridge.channels) state.bridge.channels = {};
 
+// 경쟁가 기본 반경(km) — 설정 화면에서 저장한 settings.competitorRadiusKm을 먼저 쓴다.
+// 2026-12-12 전수 점검에서 발견: 예전에는 설정 화면이 competitorRadiusKm을 저장만 하고
+// 서버는 늘 CONFIG.radiusKmDefault(3)를 써서, 저장한 값이 어디에도 반영되지 않았다.
+function defaultRadiusKm() {
+  const n = Number(settings && settings.competitorRadiusKm);
+  return Number.isFinite(n) && n > 0 ? n : CONFIG.radiusKmDefault;
+}
 // ---- 실시간 동기화(SSE) ----------------------------------------------------
 // 태경님 요청(2026-12-12): 폰·아이패드·인터넷 창 어디서 바꿔도 1초 안에 다른 화면이 따라온다.
 //  - GET /api/events : text/event-stream. 상태가 바뀔 때마다 'state-changed' 한 줄을 보낸다.
@@ -1345,7 +1352,7 @@ function startCompetitorAutoCollect() {
 
   // 한 번 실행하고(로그·메타·알림) 다음 17:00 타이머를 다시 건다.
   const runOnce = async (reason) => {
-    const res = await runCompetitorCollection(CONFIG.radiusKmDefault).catch((err) => ({
+    const res = await runCompetitorCollection(defaultRadiusKm()).catch((err) => ({
       ok: false, refreshed: false, keptPrevious: true, error: String((err && err.message) || err),
     }));
     competitorSchedule.info.lastRunAt = new Date().toISOString();
@@ -1431,7 +1438,7 @@ const server = http.createServer(async (req, res) => {
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
       // ?date= 로 받은 날짜의 일반 일정(예약이 아닌 구글 캘린더 일정 — 점검·청소·비품·메모성)도 함께 준다.
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: CONFIG.radiusKmDefault, competitorSchedule: competitorSchedule.info, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorSchedule.info, overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
     }
     // ---- 일반 일정(예약이 아닌 캘린더 일정) 한 날짜치 ---------------------------
     // GET /api/calendar-events?date=YYYY-MM-DD
@@ -1755,7 +1762,10 @@ const server = http.createServer(async (req, res) => {
     if ((p === '/api/channels/close-today' || p === '/api/channels/open-today' || p === '/api/channels/sync') && req.method === 'POST') {
       const body = await readJson(req);
       const action = p.endsWith('close-today') ? 'close-today' : (p.endsWith('open-today') ? 'open-today' : 'sync');
-      const date = action === 'sync' ? (body.date || businessToday()) : (body.date || businessToday());
+      // date 하나가 원칙이다. 예전 화면이 보내던 dateFrom/dateTo(기간)는 기간별 작업을 만들지 않으므로
+      // 날짜를 고를 때는 date를 쓴다. dateFrom만 온 경우(구버전 화면)에는 시작일로 처리해
+      // '오늘'이 아닌 엉뚱한 날짜를 동기화하지 않게 한다.
+      const date = body.date || body.dateFrom || businessToday();
       const dryRun = body.dryRun === true;
       const confirm = body.confirm === true;
       const targets = channels.resolve(body.channels);
@@ -2601,11 +2611,11 @@ const server = http.createServer(async (req, res) => {
     // 경쟁 숙소 목록: 저장된 최신 실데이터(여기어때 수집분)를 반환한다.
     // 반경 안/밖과 우리 가격 대비 차액을 붙인다. 배열 형태 유지(프론트가 배열로 받는다).
     if (p === '/api/competitors' && req.method === 'GET') {
-      const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
+      const r = Number(url.searchParams.get('radiusKm') || defaultRadiusKm());
       return send(res, 200, enrichCompetitors(competitors, r, competitorMeta && competitorMeta.ours));
     }
     if (p === '/api/competitors/summary' && req.method === 'GET') {
-      const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
+      const r = Number(url.searchParams.get('radiusKm') || defaultRadiusKm());
       return send(res, 200, competitorSummary(competitors, r, {
         ours: competitorMeta && competitorMeta.ours, meta: competitorMeta,
       }));
@@ -2613,7 +2623,7 @@ const server = http.createServer(async (req, res) => {
     // [지금 가격 새로고침] — 여기어때에서 실제로 다시 받아 온다(수집 10초 안팎).
     // 실패하면 저장된 이전 수집분을 그대로 두고 502와 이유를 돌려준다.
     if (p === '/api/competitors/refresh' && req.method === 'POST') {
-      const r = Number(url.searchParams.get('radiusKm') || CONFIG.radiusKmDefault);
+      const r = Number(url.searchParams.get('radiusKm') || defaultRadiusKm());
       const out = await runCompetitorCollection(r);
       return send(res, out.ok ? 200 : (out.busy ? 409 : 502), out);
     }
@@ -2918,6 +2928,15 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/settings' && req.method === 'PATCH') {
       const body = await readJson(req);
       delete body.partnerAccounts; // 계정은 /api/settings/partners 전용
+      // 경쟁가 반경은 대시보드·매일 17:00 수집의 기본값으로 실제 쓰인다(defaultRadiusKm).
+      // 화면 입력과 같은 범위만 받고, 범위 밖·글자는 400으로 돌려준다.
+      if ('competitorRadiusKm' in body) {
+        const km = Number(body.competitorRadiusKm);
+        if (!Number.isFinite(km) || km < 0.5 || km > 50) {
+          return send(res, 400, { ok: false, error: `경쟁 모텔 반경은 0.5~50km 사이 숫자여야 합니다: ${body.competitorRadiusKm}`, code: 'bad_radius' });
+        }
+        body.competitorRadiusKm = km;
+      }
       if (body.browserExecutor) {
         const loc = body.browserExecutor.location;
         const allowed = ['oracle', 'motel-pc', 'haemil-server', 'custom'];
