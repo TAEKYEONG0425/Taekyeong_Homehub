@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#08090b">
+<title>밝히는 CCTV (6-3F) — 해밀 프런트</title>
+<!--
+  2번 창(JWC CMS '6-3F' 밝히는 CCTV) 실시간 뷰어 — **읽기 전용**.
+  · 화면은 /api/front-viewer/stream/cctv (MJPEG) 로만 받는다. 터치·클릭을 보내지 않는다.
+  · 모바일 390px 기준 16:9. 폰에서 폭을 꽉 채우고, 남는 화면은 위아래 여백으로 둔다.
+-->
+<style>
+  :root { --bg: #08090b; --panel: #12161b; --line: #222a33; --text: #e9eef4; --dim: #93a1b0; --ok: #35d07f; --warn: #ffb020; --bad: #ff5c5c; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+    overscroll-behavior: none; }
+  body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+
+  header { display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+    padding-top: max(9px, env(safe-area-inset-top)); background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header h1 small { display: block; font-size: 10.5px; font-weight: 500; color: var(--dim); margin-top: 1px; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700;
+    padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+  .chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .85; }
+  .chip.ok { color: var(--ok); border-color: rgba(53,208,127,.45); background: rgba(53,208,127,.1); }
+  .chip.warn { color: var(--warn); border-color: rgba(255,176,32,.45); background: rgba(255,176,32,.1); }
+  .chip.bad { color: var(--bad); border-color: rgba(255,92,92,.45); background: rgba(255,92,92,.1); }
+  .ro { font-size: 10px; font-weight: 800; letter-spacing: .4px; color: #9fb4c9;
+    border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; background: #171d24; }
+
+  /* 16:9 무대 — 모바일 390px 기준으로 폭을 꽉 채우고, 화면이 크면 높이에 맞춰 줄인다. */
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0; }
+  .stage { position: relative; width: min(100vw, 100%); aspect-ratio: 16 / 9; max-height: 100vh;
+    background: #000; overflow: hidden; }
+  @media (min-width: 560px) {
+    .stage { width: min(92vw, 1100px); border-radius: 10px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+    main { padding: 14px; }
+  }
+  #screen { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #screen.off { opacity: 0; }
+
+  #waiting { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 8px;
+    align-items: center; justify-content: center; text-align: center; padding: 12px; background: #000; }
+  #waiting[hidden] { display: none; }
+  #waiting .icon { font-size: 26px; }
+  #waiting .title { font-size: 13.5px; font-weight: 700; }
+  #waiting .desc { font-size: 11.5px; line-height: 1.5; color: var(--dim); max-width: 300px; white-space: pre-line; }
+
+  footer { padding: 7px 12px; padding-bottom: max(7px, env(safe-area-inset-bottom));
+    background: var(--panel); border-top: 1px solid var(--line); }
+  #meta { display: flex; gap: 10px; flex-wrap: wrap; font-size: 10.5px; color: var(--dim); }
+  #meta b { color: var(--text); font-weight: 600; }
+  #toast { position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%);
+    background: rgba(0,0,0,.8); border: 1px solid var(--line); font-size: 11.5px; padding: 6px 11px;
+    border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>밝히는 CCTV <small>2번 창 · 6-3F</small></h1>
+  <span class="ro">읽기 전용</span>
+  <span class="chip" id="chip">확인 중</span>
+</header>
+
+<main>
+  <div class="stage">
+    <img id="screen" class="off" alt="밝히는 CCTV 화면" draggable="false">
+    <div id="waiting">
+      <div class="icon">📹</div>
+      <div class="title">CCTV 화면을 기다리고 있습니다</div>
+      <div class="desc" id="waitDesc">프런트 PC 의 2번 창(밝히는 CCTV)을 불러오는 중입니다.</div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div id="meta">
+    <span>창 <b id="metaTitle">-</b></span>
+    <span>해상도 <b id="metaSize">-</b></span>
+    <span>프레임 <b id="metaTime">-</b></span>
+  </div>
+</footer>
+<div id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+  // 2번 창은 읽기 전용 — 이 화면은 제어 요청을 **보내지 않는다**(서버도 403 으로 거부한다).
+  var SLOT = 'cctv';
+  var URL_STATUS = '/api/front-viewer/status';
+  var URL_STREAM = '/api/front-viewer/stream/' + SLOT;
+
+  var img = document.getElementById('screen');
+  var waiting = document.getElementById('waiting');
+  var waitDesc = document.getElementById('waitDesc');
+  var chip = document.getElementById('chip');
+  var metaTitle = document.getElementById('metaTitle');
+  var metaSize = document.getElementById('metaSize');
+  var metaTime = document.getElementById('metaTime');
+  var toastEl = document.getElementById('toast');
+
+  var streaming = false;
+  var retryTimer = null;
+  var lastStatus = null;
+  var lastLive = false;
+  var badCount = 0;
+
+  function setChip(kind, text) { chip.className = 'chip' + (kind ? ' ' + kind : ''); chip.textContent = text; }
+  function toast(text) {
+    if (!text) return;
+    toastEl.textContent = text;
+    toastEl.classList.add('on');
+    setTimeout(function () { toastEl.classList.remove('on'); }, 1800);
+  }
+  function showWaiting(desc) { waiting.hidden = false; img.classList.add('off'); if (desc) waitDesc.textContent = desc; }
+  function hideWaiting() { waiting.hidden = true; img.classList.remove('off'); }
+
+  function startStream() {
+    if (streaming) return;
+    streaming = true;
+    img.classList.remove('off');
+    img.src = URL_STREAM + '?t=' + Date.now();
+  }
+  function stopStream() {
+    streaming = false;
+    img.classList.add('off');
+    img.removeAttribute('src');
+  }
+  img.addEventListener('error', function () {
+    streaming = false;
+    img.classList.add('off');
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(function () { if (lastLive) startStream(); }, 1500);
+  });
+  // 터치·클릭은 아무 것도 보내지 않는다(읽기 전용). 길게 눌러도 그대로.
+  ['click', 'dblclick', 'contextmenu'].forEach(function (t) {
+    document.querySelector('.stage').addEventListener(t, function (ev) {
+      ev.preventDefault();
+      if (t === 'dblclick') toast('이 화면은 보기 전용입니다.');
+    });
+  });
+
+  function applyStatus(st) {
+    lastStatus = st;
+    var slot = (st && st.slots && st.slots[SLOT]) || null;
+    if (!st || !st.connected) {
+      lastLive = false;
+      setChip('bad', '프런트 PC 끊김');
+      stopStream();
+      showWaiting('프런트 PC 뷰어가 연결되어 있지 않습니다.\n프런트 PC 에서 HaemilViewer.exe 를 실행해 주세요.');
+    } else if (!slot || !slot.selected) {
+      lastLive = false;
+      setChip('warn', '창을 기다리는 중');
+      stopStream();
+      showWaiting((slot && slot.note) || '프런트 PC 에서 2번 창(밝히는 CCTV)을 아직 고르지 않았습니다.\nHaemilViewer.exe 창에서 [2번 창 선택] 을 눌러 주세요.');
+    } else if (!slot.live) {
+      lastLive = false;
+      setChip('warn', '화면 잠깐 멈춤');
+      if (!streaming) showWaiting('CCTV 화면이 잠시 멈췄습니다. 곧 다시 이어집니다.');
+    } else {
+      lastLive = true;
+      setChip('ok', '실시간');
+      hideWaiting();
+      startStream();
+    }
+    metaTitle.textContent = slot && slot.title ? slot.title : '-';
+    metaSize.textContent = slot && slot.width ? (slot.width + '×' + slot.height) : '-';
+    metaTime.textContent = slot && slot.atKst ? (slot.atKst + (slot.fps ? ' · ' + slot.fps + 'fps' : '')) : '-';
+  }
+
+  function poll() {
+    fetch(URL_STATUS, { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (st) { badCount = 0; applyStatus(st); })
+      .catch(function () {
+        badCount += 1;
+        if (badCount >= 2 || !lastStatus) {
+          lastLive = false;
+          setChip('bad', '서버 연결 안 됨');
+          stopStream();
+          showWaiting('StayOps 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도합니다.');
+        }
+      });
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') poll();
+  });
+
+  poll();
+  var pollTimer = setInterval(poll, 2500);
+  window.addEventListener('beforeunload', function () { clearInterval(pollTimer); clearTimeout(retryTimer); });
+})();
+</script>
+</body>
+</html>

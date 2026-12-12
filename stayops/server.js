@@ -359,6 +359,8 @@ const manualLogin = require('./lib/channels/manual-login');
 // 집 PC 원격 CDP 역터널 — 집 PC 에이전트가 아웃바운드 WSS 로 붙어 오면 그 크롬을 쓴다.
 const homeAgent = require('./lib/home-agent/hub');
 const homeAgentWs = require('./lib/home-agent/ws');
+// 프런트 PC '객실 화면 보기' 역터널 — 1번 창(SMP, 보기+터치)·2번 창(CCTV, 읽기 전용).
+const frontViewer = require('./lib/front-viewer/hub');
 const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 
 // ---- 직접 로그인(noVNC 원격 화면) ------------------------------------------
@@ -527,6 +529,74 @@ function rewriteDevtoolsUrls(bodyText) {
   } catch (_) {
     return text;
   }
+}
+
+// ---- 프런트 PC 객실 화면(1번 창)·밝히는 CCTV(2번 창) 역터널 -------------------
+//  프런트 PC 의 HaemilViewer.exe 가 붙어 있으면 두 창의 화면을 이 서버가 내보낸다.
+//   · /front-viewer/  — 1번 창(SMP 객실 현황판): 보기 + 터치(클릭·더블클릭·스크롤)
+//   · /cctv/bright/   — 2번 창(JWC CMS '6-3F' 밝히는 CCTV): 보기 전용(제어는 403)
+//  토큰(STAYOPS_FRONT_VIEWER_TOKEN)이 없으면 터널을 열지 않는다 — 공개 중계가 되면 안 된다.
+const frontViewerHub = frontViewer.createHub({
+  token: process.env.STAYOPS_FRONT_VIEWER_TOKEN || '',
+  // 유휴 연결 감시 주기(기본 20초) — 프런트 PC 가 절전·네트워크 끊김으로 죽은 연결을 빨리 치운다.
+  heartbeatMs: Number(process.env.STAYOPS_FRONT_VIEWER_HEARTBEAT_MS) > 0 ? Number(process.env.STAYOPS_FRONT_VIEWER_HEARTBEAT_MS) : 20000,
+  log: (m) => console.log(`[stayops][front-viewer]${m}`),
+});
+function frontViewerView() {
+  const st = frontViewerHub.status();
+  return {
+    enabled: st.tokenConfigured,
+    connected: st.connected,
+    connectedAt: st.connectedAt,
+    lastSeenAt: st.lastSeenAt,
+    agent: st.agent,
+    slots: st.slots,
+    connections: st.connections,
+    rejectedFrames: st.rejectedFrames,
+    label: st.label,
+    paths: { smp: '/front-viewer/', cctv: '/cctv/bright/' },
+    note: '1번 창은 보기+터치, 2번 창(밝히는 CCTV)은 보기 전용입니다.',
+  };
+}
+function broadcastFrontViewer() {
+  const payload = sseFrame('front-viewer', { type: 'front-viewer', at: new Date().toISOString(), ...frontViewerView() });
+  for (const client of [...sseClients]) sseWrite(client, payload);
+}
+// 연결·끊김·창 선택을 화면에 바로 알린다(SSE).
+frontViewerHub.on('change', () => { try { broadcastFrontViewer(); } catch (_) { /* 알림 실패는 무시 */ } });
+
+// 실시간 화면 — MJPEG(multipart/x-mixed-replace). 브라우저 <img> 가 그대로 그린다.
+const frontViewerStreams = new Set();
+const FRONT_VIEWER_BOUNDARY = 'stayopsframe';
+function streamFrontViewer(req, res, slotId) {
+  res.writeHead(200, {
+    'Content-Type': `multipart/x-mixed-replace; boundary=${FRONT_VIEWER_BOUNDARY}`,
+    'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+    Pragma: 'no-cache',
+    Connection: 'close',
+    'X-Accel-Buffering': 'no',
+  });
+  const writeFrame = (jpeg) => {
+    if (!jpeg || res.writableEnded || res.destroyed) return;
+    try {
+      res.write(`--${FRONT_VIEWER_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`);
+      res.write(jpeg);
+      res.write('\r\n');
+    } catch (_) { /* 끊긴 연결 */ }
+  };
+  const onFrame = (f) => { if (f.slot === slotId) writeFrame(f.jpeg); };
+  frontViewerHub.on('frame', onFrame);
+  const entry = { res, onFrame, slot: slotId };
+  frontViewerStreams.add(entry);
+  const current = frontViewerHub.snapshot(slotId);
+  if (current) writeFrame(current.jpeg);
+  const cleanup = () => {
+    frontViewerHub.removeListener('frame', onFrame);
+    frontViewerStreams.delete(entry);
+  };
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('error', cleanup);
 }
 
 // ---- Helpers ---------------------------------------------------------------
@@ -2045,6 +2115,66 @@ const server = http.createServer(async (req, res) => {
           error: '집 PC 크롬에 전달하지 못했습니다. 에이전트 창을 확인해 주세요.',
         });
       }
+    }
+    // ---- 프런트 PC 객실 화면(1번 창)·밝히는 CCTV(2번 창) ---------------------
+    // GET /api/front-viewer/status — 연결 여부·두 창의 제목/해상도/프레임 시각.
+    if (p === '/api/front-viewer/status' && req.method === 'GET') {
+      return send(res, 200, { ok: true, ...frontViewerView() });
+    }
+    // 화면 두 개: 1번 창(보기+터치) / 2번 창(읽기 전용). 폴더 주소로도 열린다.
+    if ((p === '/front-viewer' || p === '/front-viewer/' || p === '/cctv/bright' || p === '/cctv/bright/') && req.method === 'GET') {
+      const page = p.indexOf('/cctv') === 0
+        ? path.join(PUBLIC, 'cctv', 'bright', 'index.html')
+        : path.join(PUBLIC, 'front-viewer', 'index.html');
+      return fs.readFile(page, (err, data) => {
+        if (err) return send(res, 404, { error: '화면 파일을 찾지 못했습니다.' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, must-revalidate' });
+        res.end(data);
+      });
+    }
+    // 실시간 화면(MJPEG) — 연결해 두면 계속 프레임이 흐른다.
+    if ((p === '/api/front-viewer/stream/smp' || p === '/api/front-viewer/stream/cctv') && req.method === 'GET') {
+      return streamFrontViewer(req, res, p.slice('/api/front-viewer/stream/'.length));
+    }
+    // 한 장 스냅숏(JPEG) — 점검·미리보기용.
+    if (/^\/api\/front-viewer\/frame\/(smp|cctv)\.jpg$/.test(p) && req.method === 'GET') {
+      const slotId = p.slice('/api/front-viewer/frame/'.length, -'.jpg'.length);
+      const snap = frontViewerHub.snapshot(slotId);
+      if (!snap) {
+        return send(res, 409, {
+          ok: false, code: 'no_frame',
+          error: '아직 화면이 없습니다. 프런트 PC 뷰어가 창을 고르고 화면을 보내야 합니다.',
+        });
+      }
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': snap.jpeg.length, 'Cache-Control': 'no-store' });
+      return res.end(snap.jpeg);
+    }
+    // 1번 창 제어 — 터치·클릭·더블클릭·스크롤. 2번 창(cctv)은 403 으로 거부한다.
+    if (p === '/api/front-viewer/control' && req.method === 'POST') {
+      let body = {};
+      try { body = await readJson(req); } catch (_) {
+        return send(res, 400, { ok: false, code: 'bad_json', error: '요청 형식이 올바르지 않습니다.' });
+      }
+      const out = frontViewerHub.control(body && body.slot, body || {});
+      return send(res, out.status || 400, out);
+    }
+    // 창 다시 고르기 — 프런트 PC 화면에 선택 창을 띄운다(제어가 아니라 어느 창이든 허용).
+    if (p === '/api/front-viewer/select' && req.method === 'POST') {
+      let body = {};
+      try { body = await readJson(req); } catch (_) {
+        return send(res, 400, { ok: false, code: 'bad_json', error: '요청 형식이 올바르지 않습니다.' });
+      }
+      const slotId = String((body && body.slot) || '');
+      if (!frontViewer.SLOTS[slotId]) {
+        return send(res, 400, { ok: false, code: 'bad_slot', error: 'slot 은 smp(1번 창) 또는 cctv(2번 창) 입니다.' });
+      }
+      if (!frontViewerHub.status().connected) {
+        return send(res, 409, { ok: false, code: 'front_viewer_offline', error: '프런트 PC 뷰어가 연결되어 있지 않습니다. 프런트 PC 에서 HaemilViewer.exe 를 실행해 주세요.' });
+      }
+      const sent = frontViewerHub.requestSelect(slotId);
+      return send(res, sent ? 200 : 502, sent
+        ? { ok: true, slot: slotId, note: '프런트 PC 화면에서 창을 골라 주세요.' }
+        : { ok: false, code: 'select_failed', error: '프런트 PC 로 요청을 보내지 못했습니다.' });
     }
     // ---- 5개 예약처 실시간 현황(읽기 연동 결과) -------------------------------
     // 태경 님 요청(#41623·#41632): "각 예약처별 몇 개 열려있는지 얼마에 열려있는지",
@@ -3824,6 +3954,12 @@ const server = http.createServer(async (req, res) => {
 
 // 서버가 닿으면 열려 있는 SSE 소켓을 모두 닫는다 — 테스트·재시작에서 프로세스가 매달리지 않는다.
 server.on('close', sseCloseAll);
+// 프런트 화면 스트림도 함께 닫는다 — 남아 있으면 테스트·재시작이 매달린다.
+server.on('close', () => {
+  for (const entry of [...frontViewerStreams]) { try { entry.res.end(); } catch (_) { /* 무시 */ } }
+  frontViewerStreams.clear();
+  frontViewerHub.close();
+});
 // ---- WebSocket 업그레이드: 집 PC 터널 + 집 PC CDP 중계 ---------------------
 //  · /api/home-agent/ws            : 집 PC 에이전트가 붙는 아웃바운드 터널(토큰 필수, Caddy Basic Auth 예외)
 //  · /api/home-agent/devtools/...  : 실행기(cdp.attachRemote)가 집 PC 크롬의 탭을 쓰는 중계 통로
@@ -3861,6 +3997,11 @@ server.on('upgrade', (req, socket, head) => {
     });
     return;
   }
+  // 프런트 PC 뷰어가 붙는 아웃바운드 터널(토큰 필수, Caddy Basic Auth 예외).
+  if (pathname === '/api/front-viewer/ws') {
+    frontViewerHub.handleUpgrade(req, socket, head);
+    return;
+  }
   try { socket.destroy(); } catch (_) { /* 무시 */ }
 });
 
@@ -3879,4 +4020,4 @@ if (require.main === module) {
   flushDueCalendarWrites().catch(() => {});
 }
 
-module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, broadcastStateChanged, sseClients, sseCloseAll, runChannelKeepAlive, startChannelKeepAlive, channelKeepAliveInfo, homeAgentHub, homeAgentView };
+module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, broadcastStateChanged, sseClients, sseCloseAll, runChannelKeepAlive, startChannelKeepAlive, channelKeepAliveInfo, homeAgentHub, homeAgentView, frontViewerHub, frontViewerView };

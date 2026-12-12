@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0b0f14">
+<title>객실 화면 (1번 창) — 해밀 프런트</title>
+<!--
+  1번 창(SMP 객실 현황판) 실시간 뷰어 — 보기 + 터치.
+  · 화면은 /api/front-viewer/stream/smp (MJPEG) 로 받고, 터치·클릭·스크롤은
+    /api/front-viewer/control 로 보낸다(좌표는 0~1 비율 — 폰 화면 크기와 무관).
+  · 2번 창(밝히는 CCTV)은 /cctv/bright/ — 그쪽은 보기 전용이다.
+-->
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #131a22; --line: #23303d;
+    --text: #e8eef5; --dim: #8fa3b6; --ok: #35d07f; --warn: #ffb020; --bad: #ff5c5c;
+    --touch: #2f81f7;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+  body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+
+  header { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+    padding-top: max(10px, env(safe-area-inset-top)); border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { flex: 1; margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
+  header h1 small { display: block; font-size: 11px; font-weight: 500; color: var(--dim); margin-top: 2px; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700;
+    padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+  .chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .8; }
+  .chip.ok { color: var(--ok); border-color: rgba(53,208,127,.45); background: rgba(53,208,127,.1); }
+  .chip.warn { color: var(--warn); border-color: rgba(255,176,32,.45); background: rgba(255,176,32,.1); }
+  .chip.bad { color: var(--bad); border-color: rgba(255,92,92,.45); background: rgba(255,92,92,.1); }
+
+  main { position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
+    background: #05080b; overflow: hidden; touch-action: none; }
+  #screen { display: block; width: 100%; height: 100%; object-fit: contain; background: #05080b;
+    image-rendering: auto; user-select: none; -webkit-user-drag: none; }
+  #screen.off { visibility: hidden; }
+
+  #waiting { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 10px;
+    align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  #waiting[hidden] { display: none; }
+  #waiting .icon { font-size: 34px; line-height: 1; }
+  #waiting .title { font-size: 15px; font-weight: 700; }
+  #waiting .desc { font-size: 13px; line-height: 1.55; color: var(--dim); max-width: 330px; white-space: pre-line; }
+  #waiting .steps { font-size: 12px; line-height: 1.7; color: var(--dim); text-align: left;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; max-width: 340px; }
+  #waiting .steps b { color: var(--text); font-weight: 700; }
+
+  #ripple { position: absolute; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%;
+    border: 2px solid var(--touch); background: rgba(47,129,247,.25); pointer-events: none; opacity: 0; }
+  #ripple.on { animation: ping .42s ease-out; }
+  @keyframes ping { 0% { opacity: .95; transform: scale(.35); } 100% { opacity: 0; transform: scale(1.5); } }
+
+  #toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+    background: rgba(0,0,0,.78); border: 1px solid var(--line); color: var(--text);
+    font-size: 12px; padding: 7px 12px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 88%; }
+  #toast.on { opacity: 1; }
+
+  footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 10px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 7px; }
+  #metaLine { font-size: 11px; color: var(--dim); display: flex; gap: 10px; flex-wrap: wrap; }
+  #metaLine b { color: var(--text); font-weight: 600; }
+  .bar { display: flex; gap: 7px; }
+  .bar button { flex: 1; min-height: 40px; border-radius: 10px; border: 1px solid var(--line);
+    background: #1a232d; color: var(--text); font-size: 13px; font-weight: 600; font-family: inherit; }
+  .bar button:active { transform: scale(.98); }
+  .bar button.on { background: rgba(47,129,247,.22); border-color: var(--touch); color: #cfe2ff; }
+  .bar button.link { flex: 0 0 auto; padding: 0 12px; text-decoration: none; display: flex;
+    align-items: center; color: var(--dim); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>객실 화면 <small>1번 창 · 보기 + 터치</small></h1>
+  <span class="chip" id="chip">확인 중</span>
+</header>
+
+<main id="stage">
+  <img id="screen" class="off" alt="객실 화면" draggable="false">
+  <div id="waiting">
+    <div class="icon">🖥️</div>
+    <div class="title">화면을 기다리고 있습니다</div>
+    <div class="desc" id="waitDesc">프런트 PC 의 객실 화면(1번 창)을 불러오는 중입니다.</div>
+    <div class="steps">
+      <b>프런트 PC 에서</b><br>
+      1. HaemilViewer.exe 를 실행합니다.<br>
+      2. [1번 창 선택] 을 눌러 객실 현황판 창을 고릅니다.<br>
+      3. 연결되면 이 화면이 바로 나타납니다.
+    </div>
+  </div>
+  <div id="ripple"></div>
+  <div id="toast"></div>
+</main>
+
+<footer>
+  <div id="metaLine">
+    <span>창 <b id="metaTitle">-</b></span>
+    <span>해상도 <b id="metaSize">-</b></span>
+    <span>프레임 <b id="metaTime">-</b></span>
+  </div>
+  <div class="bar">
+    <button id="btnTouch" class="on" type="button">터치 켜짐</button>
+    <button id="btnReload" type="button">화면 새로고침</button>
+    <button id="btnPick" type="button">1번 창 다시 고르기</button>
+  </div>
+  <div class="bar">
+    <a class="link" href="/cctv/bright/" style="flex:1;justify-content:center;min-height:36px;">2번 창 · 밝히는 CCTV 보기 →</a>
+  </div>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+  var SLOT = 'smp';
+  var URL_STATUS = '/api/front-viewer/status';
+  var URL_STREAM = '/api/front-viewer/stream/' + SLOT;
+  var URL_CONTROL = '/api/front-viewer/control';
+  var URL_SELECT = '/api/front-viewer/select';
+
+  var img = document.getElementById('screen');
+  var waiting = document.getElementById('waiting');
+  var waitDesc = document.getElementById('waitDesc');
+  var chip = document.getElementById('chip');
+  var toastEl = document.getElementById('toast');
+  var ripple = document.getElementById('ripple');
+  var btnTouch = document.getElementById('btnTouch');
+  var btnReload = document.getElementById('btnReload');
+  var btnPick = document.getElementById('btnPick');
+  var metaTitle = document.getElementById('metaTitle');
+  var metaSize = document.getElementById('metaSize');
+  var metaTime = document.getElementById('metaTime');
+
+  var touchOn = true;
+  var streaming = false;
+  var retryTimer = null;
+  var pollTimer = null;
+  var lastStatus = null;
+  var toastTimer = null;
+
+  function toast(text) {
+    if (!text) return;
+    toastEl.textContent = text;
+    toastEl.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('on'); }, 2200);
+  }
+
+  function setChip(kind, text) {
+    chip.className = 'chip' + (kind ? ' ' + kind : '');
+    chip.textContent = text;
+  }
+
+  function showWaiting(desc) {
+    waiting.hidden = false;
+    if (desc) waitDesc.textContent = desc;
+  }
+  function hideWaiting() { waiting.hidden = true; }
+
+  function startStream() {
+    if (streaming) return;
+    streaming = true;
+    img.classList.remove('off');
+    // 캐시를 피하려고 시각을 붙인다 — MJPEG 연결은 열어 두면 계속 프레임이 온다.
+    img.src = URL_STREAM + '?t=' + Date.now();
+  }
+  function stopStream() {
+    streaming = false;
+    img.classList.add('off');
+    img.removeAttribute('src');
+  }
+  img.addEventListener('error', function () {
+    // 프런트 PC 가 끊기면 MJPEG 연결도 끝난다 — 1.5초 뒤 다시 시도한다.
+    streaming = false;
+    img.classList.add('off');
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(function () { if (lastStatus && lastStatus.live) startStream(); }, 1500);
+  });
+
+  function applyStatus(st) {
+    lastStatus = st;
+    var slot = (st && st.slots && st.slots[SLOT]) || null;
+    if (!st || !st.connected) {
+      setChip('bad', '프런트 PC 끊김');
+      stopStream();
+      showWaiting('프런트 PC 뷰어가 연결되어 있지 않습니다.\n프런트 PC 에서 HaemilViewer.exe 를 실행해 주세요.');
+      metaTitle.textContent = '-';
+      metaSize.textContent = '-';
+      metaTime.textContent = '-';
+      return;
+    }
+    if (!slot || !slot.selected) {
+      setChip('warn', '창을 기다리는 중');
+      stopStream();
+      showWaiting((slot && slot.note) || '프런트 PC 에서 1번 창(객실 현황판)을 아직 고르지 않았습니다.\n프런트 PC 의 HaemilViewer.exe 창에서 [1번 창 선택] 을 눌러 주세요.');
+    } else if (!slot.live) {
+      setChip('warn', '화면 잠깐 멈춤');
+      if (!streaming) showWaiting('1번 창 화면이 잠시 멈췄습니다. 곧 다시 이어집니다.');
+    } else {
+      setChip('ok', '실시간');
+      hideWaiting();
+      startStream();
+    }
+    metaTitle.textContent = slot && slot.title ? slot.title : '-';
+    metaSize.textContent = slot && slot.width ? (slot.width + '×' + slot.height) : '-';
+    metaTime.textContent = slot && slot.atKst ? (slot.atKst + (slot.fps ? ' · ' + slot.fps + 'fps' : '')) : '-';
+  }
+
+  function poll() {
+    fetch(URL_STATUS, { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(applyStatus)
+      .catch(function () {
+        setChip('bad', '서버 연결 안 됨');
+        stopStream();
+        showWaiting('StayOps 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도합니다.');
+      });
+  }
+
+  // ---- 터치 → 1번 창 제어 -------------------------------------------------
+  function sendControl(body) {
+    if (!touchOn) return;
+    var payload = { slot: SLOT, action: body.action, x: body.x, y: body.y };
+    if (body.dy != null) payload.dy = body.dy;
+    if (body.dx != null) payload.dx = body.dx;
+    fetch(URL_CONTROL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(function (r) { return r.json().catch(function () { return {}; }); })
+      .then(function (j) { if (!j.ok) toast(j.error || '제어를 보내지 못했습니다.'); })
+      .catch(function () { toast('제어를 보내지 못했습니다(서버 연결).'); });
+  }
+
+  // 화면에 실제로 그려진 그림의 사각형 — object-fit: contain 의 여백을 빼고 비율 좌표를 낸다.
+  function pictureRect() {
+    var box = img.getBoundingClientRect();
+    var nw = img.naturalWidth || (lastStatus && lastStatus.slots && lastStatus.slots[SLOT] && lastStatus.slots[SLOT].width) || 16;
+    var nh = img.naturalHeight || (lastStatus && lastStatus.slots && lastStatus.slots[SLOT] && lastStatus.slots[SLOT].height) || 9;
+    var scale = Math.min(box.width / nw, box.height / nh);
+    var w = nw * scale;
+    var h = nh * scale;
+    return { left: box.left + (box.width - w) / 2, top: box.top + (box.height - h) / 2, w: w, h: h };
+  }
+  function pointOf(ev) {
+    var r = pictureRect();
+    if (!r.w || !r.h) return null;
+    return {
+      x: Math.min(1, Math.max(0, (ev.clientX - r.left) / r.w)),
+      y: Math.min(1, Math.max(0, (ev.clientY - r.top) / r.h)),
+    };
+  }
+
+  var down = null;      // {x,y,t,moved,scroll}
+  var lastTap = null;   // {t,x,y}
+  var clickTimer = null;
+
+  var stage = document.getElementById('stage');
+  stage.addEventListener('pointerdown', function (ev) {
+    if (ev.button != null && ev.button !== 0) return;
+    var p = pointOf(ev);
+    if (!p) return;
+    down = { x: ev.clientX, y: ev.clientY, px: p.x, py: p.y, t: Date.now(), moved: false, scroll: 0 };
+    lastPoint = p;
+  });
+  var lastPoint = null;
+  stage.addEventListener('pointermove', function (ev) {
+    if (!down) return;
+    var dy = ev.clientY - down.y;
+    var dx = ev.clientX - down.x;
+    if (Math.abs(dy) > 14 || Math.abs(dx) > 14) down.moved = true;
+    if (down.moved) {
+      down.scroll += dy;
+      down.y = ev.clientY;   // 마지막 이동만 스크롤 양으로 누적
+      down.x = ev.clientX;
+    }
+  });
+  stage.addEventListener('pointerup', function (ev) {
+    if (!down) return;
+    var d = down;
+    down = null;
+    var p = pointOf(ev) || { x: d.px, y: d.py };
+    if (d.moved) {
+      // 세로로 끌면 스크롤(한 칸 = 60px).
+      var notches = -d.scroll / 60;
+      if (Math.abs(notches) >= 0.25) sendControl({ action: 'scroll', x: p.x, y: p.y, dy: notches });
+      return;
+    }
+    if (Date.now() - d.t > 900) return;   // 길게 누름은 무시(오터치 방지)
+    var now = Date.now();
+    if (lastTap && now - lastTap.t < 320 && Math.abs(p.x - lastTap.x) < 0.06 && Math.abs(p.y - lastTap.y) < 0.06) {
+      clearTimeout(clickTimer);
+      lastTap = null;
+      ping(ev);
+      sendControl({ action: 'dblclick', x: p.x, y: p.y });
+      return;
+    }
+    lastTap = { t: now, x: p.x, y: p.y };
+    // 한 번 탭은 260ms 기다린다 — 그 사이 두 번째 탭이 오면 더블클릭이 된다.
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(function () {
+      lastTap = null;
+      ping(ev);
+      sendControl({ action: 'click', x: p.x, y: p.y });
+    }, 260);
+  });
+  stage.addEventListener('pointercancel', function () { down = null; });
+
+  // 마우스 휠 → 스크롤(한 칸 = deltaY 100 기준).
+  stage.addEventListener('wheel', function (ev) {
+    if (!lastPoint) return;
+    ev.preventDefault();
+    var notches = -ev.deltaY / 100;
+    if (Math.abs(notches) < 0.1) return;
+    sendControl({ action: 'scroll', x: lastPoint.x, y: lastPoint.y, dy: notches });
+  }, { passive: false });
+
+  function ping(ev) {
+    var r = stage.getBoundingClientRect();
+    ripple.style.left = (ev.clientX - r.left) + 'px';
+    ripple.style.top = (ev.clientY - r.top) + 'px';
+    ripple.classList.remove('on');
+    void ripple.offsetWidth;
+    ripple.classList.add('on');
+  }
+
+  // ---- 버튼 ---------------------------------------------------------------
+  btnTouch.addEventListener('click', function () {
+    touchOn = !touchOn;
+    btnTouch.textContent = touchOn ? '터치 켜짐' : '터치 꺼짐';
+    btnTouch.classList.toggle('on', touchOn);
+  });
+  btnReload.addEventListener('click', function () {
+    stopStream();
+    poll();
+    setTimeout(function () { if (lastStatus && lastStatus.slots && lastStatus.slots[SLOT] && lastStatus.slots[SLOT].live) startStream(); }, 300);
+    toast('화면을 다시 불러옵니다.');
+  });
+  btnPick.addEventListener('click', function () {
+    fetch(URL_SELECT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot: SLOT }),
+    }).then(function (r) { return r.json().catch(function () { return {}; }); })
+      .then(function (j) {
+        if (j.ok) toast('프런트 PC 화면에서 1번 창을 골라 주세요.');
+        else toast(j.error || '창 다시 고르기를 보내지 못했습니다.');
+      })
+      .catch(function () { toast('창 다시 고르기를 보내지 못했습니다.'); });
+  });
+
+  // 화면이 돌아오면 바로 다시 확인한다(폰 잠금 해제·탭 복귀).
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') { poll(); }
+  });
+
+  poll();
+  pollTimer = setInterval(poll, 2500);
+  window.addEventListener('beforeunload', function () {
+    clearInterval(pollTimer);
+    clearTimeout(retryTimer);
+  });
+})();
+</script>
+</body>
+</html>
