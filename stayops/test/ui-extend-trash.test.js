@@ -31,12 +31,13 @@ test('연장 3개는 1줄 3등분 — 칸 안은 2줄(시간 / (시:분))', () =
   assert.deepEqual(chips.map(c => c[3]), ['(12:30)', '(14:00)', '(16:00)']);
 });
 
-test('연장취소·입실취소는 바로 아래 좌우 네모 버튼', () => {
+test('연장취소·입실취소·퇴실은 바로 아래 네모 버튼 3개', () => {
   const manage = html.slice(html.indexOf('extend-row extend-row-manage'), html.indexOf('id="extendHint"'));
   assert.match(manage, /class="ext-chip cancel" data-ext="cancel" draggable="true"/);
   assert.match(manage, /class="ext-chip vacate" data-ext="vacate"/);
-  assert.match(manage, /연장 취소[\s\S]*입실 취소/, '좌: 연장 취소 · 우: 입실 취소');
-  assert.match(rule('.extend-row-manage'), /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(manage, /class="ext-chip checkout" data-ext="checkout"/);
+  assert.match(manage, /연장 취소[\s\S]*입실 취소[\s\S]*퇴실/, '좌: 연장 취소 · 가운데: 입실 취소 · 우: 퇴실');
+  assert.match(rule('.extend-row-manage'), /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   // 둥근 칩이 아니라 각진 네모 버튼 — 좌우 두 칸이 같은 폭
   const sq = rule('.extend-row-manage .ext-chip');
   assert.match(sq, /border-radius:9px/, '취소 버튼이 아직 둥근 칩 모양');

@@ -794,11 +794,12 @@ function dailyRowHtml(r) {
   const kindLabel = r.kind === 'unassigned' ? '미배정' : (r.kind === 'dayuse' && r.typeLabel !== '대실' ? '대실' : '');
   const ext = r.extensionText
     ? `<div class="dv-ext${r.extensionPaid ? ' paid' : ''}">${escHtml(r.extensionText)}</div>` : '';
-  return `<article class="dv-row ${r.kind}${r.extensionText ? ' ext' : ''}" data-booking="${escHtml(r.id)}">
+  return `<article class="dv-row ${r.kind}${r.extensionText ? ' ext' : ''}${r.checkedOut ? ' out' : ''}" data-booking="${escHtml(r.id)}">
     <div class="dv-line">
       <span class="dv-room${r.kind === 'unassigned' ? ' un' : ''}">${escHtml(r.roomLabel)}</span>
       ${r.typeLabel ? `<span class="dv-type k-${escHtml(r.typeKind || 'x')}">${escHtml(r.typeLabel)}</span>` : ''}
       ${kindLabel ? `<span class="dv-kind">${kindLabel}</span>` : ''}
+      ${r.checkedOut ? '<span class="dv-kind out">퇴실</span>' : ''}
       <span class="dv-ch ${chBadgeClass(r.channelId)}" title="${escHtml(r.channelName)}">${escHtml(r.channelName)}</span>
       <span class="dv-when">${escHtml(r.when)}</span>
     </div>
@@ -894,9 +895,10 @@ function typeFits(bookingTypeId, roomTypeId) {
   return r >= b;
 }
 // 해당 미배정 예약 기간에 비어 있는 방 (들어갈 수 있는 크기인 것만; 대실은 아무 방)
+//   조기 퇴실(checkedOut)한 예약은 방을 차지하지 않는다 — 그 방은 새 숙박을 받는다.
 function freeRoomsFor(u) {
   return rooms.filter(r => typeFits(u.typeId, r.typeId) &&
-    (!u.checkIn || !u.checkOut || !bookings.some(b => b.roomId === r.id && b.status === 'confirmed' && b.checkIn < u.checkOut && u.checkIn < b.checkOut)));
+    (!u.checkIn || !u.checkOut || !bookings.some(b => b.roomId === r.id && b.status === 'confirmed' && !b.checkedOut && b.checkIn < u.checkOut && u.checkIn < b.checkOut)));
 }
 function nightsOf(b) {
   if (!b || b.kind === 'dayuse') return 0;
@@ -907,7 +909,7 @@ function nightsOf(b) {
 // 서버가 그 1박 손님을 501~508 빈 방으로 옮겨 주고 연박을 배정한다.
 function chainable(booking, roomId) {
   if (nightsOf(booking) < 2) return false;
-  const hits = bookings.filter(x => x.status === 'confirmed' && x.roomId === roomId && x.id !== booking.id &&
+  const hits = bookings.filter(x => x.status === 'confirmed' && !x.checkedOut && x.roomId === roomId && x.id !== booking.id &&
     x.checkIn < booking.checkOut && booking.checkIn < x.checkOut);
   return hits.length > 0 && hits.every(x => nightsOf(x) === 1);
 }
@@ -1006,13 +1008,15 @@ function showAssignMsg(text, isErr) {
 // 연장은 결제필요/결제완료를 묻는 창이 뜨고, '연장 취소' 칩은 바로 해제한다.
 // '입실 취소' 칩은 그 예약의 호실을 비워 미배정으로 되돌리고 방을 빈 방으로 초기화한다
 // (구글 캘린더 제목에서도 호실 번호를 뗀다 — 실행취소로 되돌릴 수 있다. 태경님 2026-12-12).
-let selectedExtend = null;   // null | 90 | 180 | 300 | 'cancel' | 'vacate'
+let selectedExtend = null;   // null | 90 | 180 | 300 | 'cancel' | 'vacate' | 'checkout'
 let pendingExtension = null; // { bookingId, minutes }
 function extendSelText(sel) {
-  if (!sel || sel === 'cancel') return '';
+  if (!sel || sel === 'cancel' || sel === 'vacate' || sel === 'checkout') return '';
   const m = Number(sel);
   return BoardMeta && BoardMeta.extensionLabel ? BoardMeta.extensionLabel(m) : m + '분';
 }
+// 칩 모드: 'cancel'(연장 취소) · 'vacate'(입실 취소 — 미배정으로) · 'checkout'(퇴실 — 카드는 흐리게 남고 방은 빈다)
+function isActionChip(sel) { return sel === 'cancel' || sel === 'vacate' || sel === 'checkout'; }
 function setExtendSelection(sel) {
   selectedExtend = sel || null;
   document.querySelectorAll('#extendBar .ext-chip').forEach(ch => {
@@ -1021,8 +1025,9 @@ function setExtendSelection(sel) {
   });
   const board = $('#roomBoard');
   if (board) {
-    board.classList.toggle('extend-mode', !!selectedExtend && selectedExtend !== 'cancel' && selectedExtend !== 'vacate');
+    board.classList.toggle('extend-mode', !!selectedExtend && !isActionChip(selectedExtend));
     board.classList.toggle('vacate-mode', selectedExtend === 'vacate');
+    board.classList.toggle('checkout-mode', selectedExtend === 'checkout');
   }
   const hint = $('#extendHint');
   if (hint) {
@@ -1030,13 +1035,16 @@ function setExtendSelection(sel) {
       ? '연장 취소 — 취소할 호실 카드를 누르세요.'
       : selectedExtend === 'vacate'
         ? '입실 취소 — 비울 호실 카드를 누르세요. (방이 빈 방으로 돌아가고 손님은 미배정으로 갑니다)'
-        : `${extendSelText(selectedExtend)} 연장 — 연장할 호실 카드를 누르세요.`);
+        : selectedExtend === 'checkout'
+          ? '퇴실 — 조기 퇴실할 호실 카드를 누르세요. (카드는 흐린 아래칸에 남고, 그 방에 새 숙박을 바로 넣을 수 있어요 · 다시 누르면 퇴실 취소)'
+          : `${extendSelText(selectedExtend)} 연장 — 연장할 호실 카드를 누르세요.`);
   }
 }
 // 드랍·짧은 탭 모두 여기로 들어온다. 결제 선택이 필요한 연장이면 확인 창을 띄운다.
 function applyExtension(bookingId, sel) {
   const b = bookings.find(x => x.id === bookingId);
   if (!b) return showAssignMsg('연장할 예약을 찾을 수 없어요.', true);
+  if (sel === 'checkout') return toggleCheckout(bookingId);
   if (sel === 'vacate') return unassignBooking(bookingId);
   if (!b.roomId) return showAssignMsg('미배정 예약은 연장할 수 없어요. 먼저 호실을 배정해 주세요.', true);
   if (sel === 'cancel') { postExtension(bookingId, { cancel: true }); return; }
@@ -1126,6 +1134,46 @@ async function unassignBooking(bookingId) {
   justMovedIds = [];
   await loadAll();
 }
+// 조기 퇴실([퇴실]) 토글 — POST /api/bookings/:id/checkout
+//   - 누를 때마다 퇴실 ↔ 퇴실 취소(checkedOut:false)로 바뀐다.
+//   - 퇴실하면 예약은 status='confirmed' 그대로 남고 카드만 흐린 아래칸으로 내려간다.
+//     방은 빈 방이 되어 같은 방에 새 숙박·대실을 바로 넣을 수 있다.
+//   - 실행취소(↶)로도 되돌릴 수 있다.
+async function toggleCheckout(bookingId) {
+  const b = bookings.find(x => x.id === bookingId);
+  if (!b) return showAssignMsg('퇴실할 예약을 찾을 수 없어요.', true);
+  if (!b.roomId) return showAssignMsg('미배정 예약은 퇴실할 수 없어요. 먼저 호실을 배정해 주세요.', true);
+  if (b.status !== 'confirmed') return showAssignMsg('취소된 예약은 퇴실할 수 없어요.', true);
+  const next = !b.checkedOut;
+  const label = `${roomNo(b.roomId)} ${guestDisplay(b.guestName) || b.guestName || bookingId}`;
+  // 0초 즉시 반영 — 카드를 바로 흐리게/되살린다. 실패하면 스냅샷으로 되돌린다.
+  const snap = beginOptimistic();
+  bookings = bookings.map(x => x.id === bookingId
+    ? {
+      ...x, checkedOut: next,
+      checkedOutAt: next ? new Date().toISOString() : null,
+      checkedOutDate: next ? (todayStr || todayLocal()) : null,
+    }
+    : x);
+  paintBoardInstant();
+  try {
+    await api('/api/bookings/' + bookingId + '/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ checkedOut: next }),
+    });
+  } catch (err) {
+    rollbackOptimistic(snap);
+    showAssignMsg((next ? '퇴실 실패: ' : '퇴실 취소 실패: ') + err.message, true);
+    return;
+  }
+  setExtendSelection(null);
+  showAssignMsg(next
+    ? `퇴실: ${label} — 카드는 흐린 아래칸에 남고, 이 방에 새 숙박을 바로 넣을 수 있어요 (↶ 실행취소로 되돌릴 수 있어요)`
+    : `퇴실 취소: ${label} — 다시 묵는 중으로 돌아왔어요`);
+  justMovedIds = [];
+  await loadAll();
+}
 function initExtendBar() {
   const bar = $('#extendBar');
   if (!bar || bar.dataset.bound) return;
@@ -1134,9 +1182,9 @@ function initExtendBar() {
     chip.onclick = (e) => {
       e.preventDefault();
       if (Date.now() < suppressClickUntil) return;
-      // 'cancel'(연장 취소)·'vacate'(입실 취소)는 글자 그대로, 연장 시간(90/180/300)만 숫자로
+      // 'cancel'(연장 취소)·'vacate'(입실 취소)·'checkout'(퇴실)은 글자 그대로, 연장 시간(90/180/300)만 숫자로
       const raw = chip.dataset.ext;
-      const v = (raw === 'cancel' || raw === 'vacate') ? raw : Number(raw);
+      const v = (raw === 'cancel' || raw === 'vacate' || raw === 'checkout') ? raw : Number(raw);
       setExtendSelection(String(selectedExtend) === String(v) ? null : v);
     };
     // PC 마우스: 칩을 끌어서 투숙 카드에 놓기
@@ -1221,10 +1269,11 @@ async function assignRoom(id, roomId, opts = {}) {
 // 같은 호실에 2팀이 겹치면 "방 이동"으로만 표시한다. 진짜 "오버부킹"은
 // 해당 날짜 숙박(대실 제외) 총합이 16실을 초과할 때만 표시한다.
 function occupiesOn(b, d) {
-  return b.status === 'confirmed' && (b.kind === 'dayuse' ? b.checkIn === d : (b.checkIn <= d && d < b.checkOut));
+  // 조기 퇴실([퇴실])한 예약은 그 방을 차지하지 않는다 — 투숙·빈 방 계산에서 빠진다.
+  return b.status === 'confirmed' && !b.checkedOut && (b.kind === 'dayuse' ? b.checkIn === d : (b.checkIn <= d && d < b.checkOut));
 }
 function overnightCount(d) {
-  return bookings.filter(b => b.status === 'confirmed' && b.kind !== 'dayuse' && b.checkIn <= d && d < b.checkOut).length;
+  return bookings.filter(b => b.status === 'confirmed' && !b.checkedOut && b.kind !== 'dayuse' && b.checkIn <= d && d < b.checkOut).length;
 }
 function overbookedDates(dates) {
   return new Set(dates.filter(d => overnightCount(d) > 16));
@@ -1869,18 +1918,22 @@ function occupiedCellHtml(p) {
     ? RoomCard.guestNameWithAmount(b, guestDisplay)
     : { name: guestDisplay(b.guestName) || b.calendarTitle || '', amountText: '' };
   const name = escHtml(label.name);
+  // 조기 퇴실([퇴실]) 카드 — 흐리게(opacity .46) + 작은 '퇴실' 배지. 끌어서 옮기지 않는다(이미 나간 손님).
+  const out = !!p.checkedOut;
+  const outTime = out && b.checkedOutAt ? String(b.checkedOutAt).slice(11, 16) : '';
   const cls = ['room-card', 'occupied', 'draggable-card', 'droptarget',
     isDay ? 'dayuse' : '', p.move ? 'move' : '', p.extText ? 'extended' : '',
-    tone === 'long' ? 'tone-long' : '', p.moved ? 'just-moved' : ''].filter(Boolean).join(' ');
+    tone === 'long' ? 'tone-long' : '', p.moved ? 'just-moved' : '', out ? 'checked-out' : ''].filter(Boolean).join(' ');
   const tipParts = [`${room.number}호`, chName(b.channel), guestDisplay(b.guestName)];
   if (type) tipParts.push(type.title);
   if (dayTime) tipParts.push('대실 ' + dayTime);
   if (p.extText) tipParts.push(p.extText);
+  if (out) tipParts.push('퇴실' + (outTime ? ' ' + outTime : ''));
   if (p.move) tipParts.push('방 이동 필요');
   const tip = escHtml(tipParts.filter(Boolean).join(' · '));
-  return `<div class="${cls}" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="true" data-booking-id="${escHtml(b.id)}" data-room="${room.id}" data-date="${p.date}">
+  return `<div class="${cls}" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="${out ? 'false' : 'true'}" data-booking-id="${escHtml(b.id)}" data-room="${room.id}" data-date="${p.date}">
       <div class="rc-top"><span class="rc-head">${p.showRoomNo ? `<span class="rc-no">${room.number}</span>` : ''}${typeTag}</span><span class="rc-ch ${chBadgeClass(b.channel)}" title="${escHtml(chName(b.channel))}">${escHtml(chFull(b.channel))}</span></div>
-      <div class="rc-line"><span class="rc-name">${name}</span>${label.amountText ? `<span class="rc-amt">${escHtml(label.amountText)}</span>` : ''}${dayTime ? `<span class="rc-time">${escHtml(dayTime)}</span>` : ''}${p.move ? '<span class="rc-tag move">이동</span>' : ''}</div>
+      <div class="rc-line"><span class="rc-name">${name}</span>${label.amountText ? `<span class="rc-amt">${escHtml(label.amountText)}</span>` : ''}${dayTime ? `<span class="rc-time">${escHtml(dayTime)}</span>` : ''}${out ? `<span class="rc-tag out" title="조기 퇴실${outTime ? ' · ' + escHtml(outTime) : ''}">퇴실</span>` : ''}${p.move ? '<span class="rc-tag move">이동</span>' : ''}</div>
       ${p.extText ? `<div class="rc-ext${p.extPaid ? ' paid' : ''}">${escHtml(p.extText)}</div>` : ''}
     </div>`;
 }
@@ -1900,7 +1953,7 @@ function renderBoard() {
         // 개별 칸 구성·방 이동 판정은 room-card.js 한 곳에서만(브라우저·테스트 공통).
         // 계약: 숙박이 있으면 아래 칸=숙박 손님, 위 칸=대실(들). 숙박+대실은 경고 없음.
         const card = RoomCard
-          ? RoomCard.buildCard({ room: r, hits, formatName: guestDisplay })
+          ? RoomCard.buildCard({ room: r, hits, formatName: guestDisplay, date: baseDate })
           : null;
         const cells = (card && card.cells && card.cells.length)
           ? card.cells
@@ -1921,7 +1974,9 @@ function renderBoard() {
             room: r,
             date: baseDate,
             showRoomNo: true, // 위(대실)·아래(숙박) 칸이 각자 자기 호실 번호를 보여 준다 (태경님 2026-12-12)
-            move: !!(move && !cell.isDayuse),
+            move: !!(move && !cell.isDayuse && !cell.checkedOut),
+            // 조기 퇴실 카드는 흐리게(아래칸) — 새 숙박이 위칸에 선다(태경님 2026-12-12)
+            checkedOut: !!cell.checkedOut,
             extText: (ext && BoardMeta) ? BoardMeta.extensionText(ext) : '',
             extPaid: !!(ext && ext.payment === 'paid'),
             moved: justMovedIds.includes(cell.booking.id),
@@ -1937,8 +1992,9 @@ function renderBoard() {
   $('#roomBoard').innerHTML = html;
   justMovedIds = [];
   $('#roomBoard').classList.toggle('assigning', !!selectedUnassignedId);
-  $('#roomBoard').classList.toggle('extend-mode', !!selectedExtend && selectedExtend !== 'cancel' && selectedExtend !== 'vacate');
+  $('#roomBoard').classList.toggle('extend-mode', !!selectedExtend && !isActionChip(selectedExtend));
   $('#roomBoard').classList.toggle('vacate-mode', selectedExtend === 'vacate');
+  $('#roomBoard').classList.toggle('checkout-mode', selectedExtend === 'checkout');
   const occAll = rooms.filter(r => bookings.some(b => b.roomId === r.id && occupiesOn(b, baseDate))).length;
   const bs = $('#boardSub');
   if (bs) bs.textContent = `${baseDate.slice(5, 7)}/${baseDate.slice(8)} (${weekdayOf(baseDate)})${baseDate === todayStr ? ' · 오늘' : ''} · 빈 방 ${rooms.length - occAll}`;
@@ -1972,10 +2028,17 @@ function renderBoard() {
       if (id) handleDropOn(cell, kind, id);
     };
     // 터치: 연장 칩을 누른 뒤 투숙 칸·빈 방을 눌러 적용 / 미배정 손님을 누른 뒤 빈 방을 눌러 배정
-    cell.onclick = () => {
+    cell.onclick = (e) => {
+      if (e && e.stopPropagation) e.stopPropagation(); // 칸 클릭이 방 묶음 클릭으로 번지지 않게
       if (Date.now() < suppressClickUntil) return;
       const free = cell.classList.contains('free');
       if (selectedExtend) {
+        // 퇴실은 숙박 칸에도 대실 칸에도 놓을 수 있다 — 누를 때마다 퇴실 ↔ 퇴실 취소
+        if (selectedExtend === 'checkout') {
+          const target = extTargetOn(cell, cell.dataset.room || null);
+          if (!target) return showAssignMsg('퇴실은 투숙 중인 예약에만 할 수 있어요.', true);
+          return toggleCheckout(target.id);
+        }
         // 연장은 숙박 칸에만, 입실 취소는 대실 칸에도 놓을 수 있다
         if (cell.classList.contains('dayuse') && selectedExtend !== 'vacate') return;
         handleDropOn(cell, 'ext', selectedExtend === 'cancel' || selectedExtend === 'vacate' ? selectedExtend : String(selectedExtend));
@@ -2157,13 +2220,19 @@ function isDayBooking(b) {
 function roomBookingsOn(roomId) {
   return bookingsOn(baseDate, roomId).filter(x => x.status !== 'cancelled');
 }
+// 그 방에서 아직 '방을 차지하고 있는' 예약 — 조기 퇴실(checkedOut) 카드는 빼고 센다.
+//   퇴실한 방은 빈 방처럼 새 숙박을 받는다(흐린 카드는 아래칸에 남는다, 태경님 2026-12-12).
+function activeRoomBookingsOn(roomId) {
+  return roomBookingsOn(roomId).filter(x => !x.checkedOut);
+}
 function roomStayOn(roomId) {
-  return roomBookingsOn(roomId).find(x => !isDayBooking(x)) || null;
+  return activeRoomBookingsOn(roomId).find(x => !isDayBooking(x)) || null;
 }
 // 맞바꿀 짝 — 같은 종류(숙박↔숙박, 대실↔대실)만. 대실을 숙박과 맞바꾸지 않는다.
+//   조기 퇴실한 카드는 맞바꾸기 상대로 고르지 않는다.
 function swapPartnerFor(roomId, b) {
   const day = isDayBooking(b);
-  return roomBookingsOn(roomId).find(x => x.id !== b.id && isDayBooking(x) === day) || null;
+  return activeRoomBookingsOn(roomId).find(x => x.id !== b.id && isDayBooking(x) === day) || null;
 }
 // 연장·입실 취소 칩이 놓일 대상 예약 — 칸(카드)에 data-booking-id가 있으면 그 예약,
 // 방 묶음에 놓았으면 그 방의 숙박(없으면 대실) 예약.
@@ -2174,7 +2243,11 @@ function extTargetOn(el, roomId) {
     if (hit) return hit;
   }
   const hits = roomBookingsOn(roomId);
-  return hits.find(x => !isDayBooking(x)) || hits[0] || null;
+  // 방 묶음에 놓았으면 아직 묵는 중인 숙박(없으면 숙박 → 대실 → 첫 예약)을 고른다.
+  //   조기 퇴실 카드는 '아직 묵는 중'이 아니므로 뒤로 밀린다.
+  return hits.find(x => !isDayBooking(x) && !x.checkedOut)
+    || hits.find(x => !isDayBooking(x))
+    || hits[0] || null;
 }
 function dropStateFor(el) {
   if (!dragPayload) return 'ok';
@@ -2195,6 +2268,8 @@ function dropStateFor(el) {
   const free = el.classList.contains('free');
   // 입실 취소: 그 방·그 칸에 예약이 있으면 어디든 놓을 수 있다(대실 칸 포함)
   if (dragPayload.kind === 'ext' && String(dragPayload.id) === 'vacate') return extTargetOn(el, roomId) ? 'ext' : 'no';
+  // 퇴실: 아직 묵는 중인 예약이 있는 방·칸에 놓을 수 있다(이미 퇴실한 칸에 다시 놓으면 퇴실 취소)
+  if (dragPayload.kind === 'ext' && String(dragPayload.id) === 'checkout') return extTargetOn(el, roomId) ? 'ext' : 'no';
   // 연장: 숙박이 있는 방에만 놓을 수 있다(대실 칸·빈 방은 'no')
   if (dragPayload.kind === 'ext') return (!free && roomStayOn(roomId)) ? 'ext' : 'no';
   const room = rooms.find(r => r.id === roomId);
@@ -2203,8 +2278,9 @@ function dropStateFor(el) {
     if (!u) return 'no';
     // 객실 타입 제약은 그대로 — 미니룸에 디럭스는 겹쳐 넣을 수도 없다.
     if (!room || !typeFits(u.typeId, room.typeId)) return 'no';
-    // 이미 손님이 있는 방 → 맞바꾸지 않고 그 방에 겹쳐 쌓는다(2단·3단, 태경님 2026-12-12).
-    if (!free) return 'stack';
+    // 그 방에 아직 묵는 중인(퇴실 아님) 예약이 있으면 맞바꾸지 않고 겹쳐 쌓는다(2단·3단, 태경님 2026-12-12).
+    //   조기 퇴실로 흐려진 카드만 있는 방은 빈 방처럼 'ok' — 새 숙박이 위칸에 선다.
+    if (activeRoomBookingsOn(room.id).length) return 'stack';
     if (freeRoomsFor(u).some(r => r.id === room.id)) return 'ok';
     // 그 기간에 겨치는 예약이 전부 1박이면 서버가 501~508로 옮겨 주고 연박을 넣는다
     if (chainable(u, room.id)) return 'chain';
@@ -2216,7 +2292,7 @@ function dropStateFor(el) {
   if (b.roomId === roomId) return 'no'; // 제자리
   if (!typeFits(b.typeId, room.typeId)) return 'no';
   if (swapPartnerFor(roomId, b)) return 'swap'; // 같은 종류의 예약이 있으면 두 방 맞바꾸기
-  const clash = bookings.some(x => x.id !== b.id && x.status === 'confirmed' && x.roomId === room.id && x.checkIn < b.checkOut && b.checkIn < x.checkOut);
+  const clash = bookings.some(x => x.id !== b.id && x.status === 'confirmed' && !x.checkedOut && x.roomId === room.id && x.checkIn < b.checkOut && b.checkIn < x.checkOut);
   if (!clash) return 'ok';
   // 겹치는 예약이 모두 1박이면 서버가 그 1박들을 위층 방으로 밀어 주고 이 예약을 넣는다
   // (미배정 카드와 같은 판정 — moveBooking도 chainable이면 옮긴다).
@@ -2241,6 +2317,11 @@ function handleDropOn(el, kind, id) {
   const roomId = el.dataset.room || null;
   if (!roomId) return;
   if (kind === 'ext') {
+    if (id === 'checkout') {
+      const target = extTargetOn(el, roomId);
+      if (!target) return showAssignMsg('퇴실은 투숙 중인 예약에만 할 수 있어요.', true);
+      return toggleCheckout(target.id);
+    }
     if (id === 'vacate') {
       const target = extTargetOn(el, roomId);
       if (!target) return showAssignMsg('입실 취소는 투숙 중인 예약에만 놓을 수 있어요.', true);
@@ -2251,8 +2332,9 @@ function handleDropOn(el, kind, id) {
     return applyExtension(stay.id, id);
   }
   if (kind === 'u') {
-    // 빈 방이면 배정, 이미 손님이 있는 방이면 그 방에 겹쳐 쌓는다(2단·3단)
-    if (el.classList.contains('free')) return assignRoom(id, roomId);
+    // 아직 묵는 중인 예약이 없는 방(빈 방·퇴실 카드만 있는 방)이면 일반 배정,
+    // 이미 손님이 있는 방이면 그 방에 겹쳐 쌓는다(2단·3단)
+    if (el.classList.contains('free') || !activeRoomBookingsOn(roomId).length) return assignRoom(id, roomId);
     const room = rooms.find(r => r.id === roomId);
     const u = unassigned.find(x => x.id === id);
     if (!u) return showAssignMsg('배정할 미배정 예약을 찾을 수 없어요.', true);
@@ -2282,13 +2364,16 @@ function applyDropHints(el, opts) {
   const preview = !!(opts && opts.preview);
   // 입실 취소 칩은 같은 'ext' 판정을 쓰지만 색·라벨을 빨간색으로 달리 보여 준다
   const vacating = st === 'ext' && dragPayload && String(dragPayload.id) === 'vacate';
+  // 퇴실 칩도 같은 'ext' 판정을 쓴다 — 회색 라벨로 따로 보여 준다.
+  const checkingOut = st === 'ext' && dragPayload && String(dragPayload.id) === 'checkout';
   el.classList.toggle('drop-ok', st === 'ok');
   el.classList.toggle('drop-swap', st === 'swap');
   el.classList.toggle('drop-chain', st === 'chain');
   el.classList.toggle('drop-no', !preview && st === 'no');
   el.classList.toggle('drop-stack', st === 'stack');
-  el.classList.toggle('drop-ext', st === 'ext' && !vacating);
+  el.classList.toggle('drop-ext', st === 'ext' && !vacating && !checkingOut);
   el.classList.toggle('drop-vacate', vacating);
+  el.classList.toggle('drop-checkout', checkingOut);
   return st;
 }
 // 드래그가 시작되는 **즉시** — 놓을 수 있는 모든 방(빈 방 · 맞바꾸기 · 1박 밀어내기)에
@@ -2615,7 +2700,7 @@ async function deleteMemo(id) {
 
 function renderBookings() {
   const tb = document.querySelector('#bookingTable tbody');
-  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (b.timeRange ? ' ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시' : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
+  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (b.timeRange ? ' ' + b.timeRange.startHour + '-' + b.timeRange.endHour + '시' : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}${b.checkedOut ? ' · 퇴실' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
   tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });
 }
 
@@ -3974,8 +4059,11 @@ function resetDragArtifacts() {
 function draggableCardFrom(target) {
   if (!target || !target.closest) return null;
   const el = target.closest('.un-card, #roomBoard .room-card.occupied, #extendBar .ext-chip');
-  // [입실 취소] 칩은 끌지 않는다 — 길게 눌러도 드래그가 시작되지 않고 그냥 탭(선택)으로 끝난다.
+  // [입실 취소]·[퇴실] 칩은 끌지 않는다 — 길게 눌러도 드래그가 시작되지 않고 그냥 탭(선택)으로 끝난다.
   if (el && el.classList.contains('ext-chip') && el.dataset.ext === 'vacate') return null;
+  if (el && el.classList.contains('ext-chip') && el.dataset.ext === 'checkout') return null;
+  // 조기 퇴실로 흐려진 카드도 끌지 않는다(이미 나간 손님 — 방 이동·맞바꾸기 대상이 아니다).
+  if (el && el.classList.contains('checked-out')) return null;
   return el;
 }
 function cancelPress() {

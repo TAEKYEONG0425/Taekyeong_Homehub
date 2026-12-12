@@ -166,6 +166,48 @@ test('취소된 예약은 칸도 만들지 않는다', () => {
   assert.equal(card.cellCount, 1);
 });
 
+// ---- 조기 퇴실([퇴실]) 카드 (태경님 2026-12-12) ----------------------------------
+//   퇴실한 카드는 흐리게 아래칸 — 같은 방에 새 숙박이 들어오면 새 숙박이 위칸에 선다.
+//   퇴실한 날보다 앞선 날짜를 보면 그때는 아직 묵던 중이라 흐리게 그리지 않는다.
+const outStay = (over) => stay(Object.assign({
+  id: 'B9', guestName: '나간손님', checkIn: '2026-12-10', checkOut: '2026-12-13',
+  checkedOut: true, checkedOutAt: '2026-12-12T05:10:00.000Z', checkedOutDate: '2026-12-12',
+}, over || {}));
+
+const newStay = stay({ id: 'B10', guestName: '새손님', checkIn: '2026-12-12', checkOut: '2026-12-14' });
+
+test('퇴실 카드 + 새 숙박: 새 숙박이 위칸, 흐린 퇴실 카드는 아래칸', () => {
+  const card = R.buildCard({ room: ROOM, hits: [outStay(), newStay], date: '2026-12-12' });
+  assert.equal(card.cellCount, 2);
+  assert.deepEqual(card.cells.map(c => c.bookingId), ['B10', 'B9'], '위칸=새 숙박, 아래칸=퇴실 카드');
+  assert.deepEqual(card.cells.map(c => c.checkedOut), [false, true]);
+  assert.equal(card.checkedOutCount, 1);
+  assert.equal(card.move, false, '퇴실 카드는 숙박 겹침 경고에서 빠진다');
+  // 주인공(아랫단 기준)은 아직 묵는 중인 새 숙박
+  assert.equal(card.main.id, 'B10');
+});
+
+test('퇴실 카드만 있는 방: 칸 한 장이 흐린 퇴실 카드', () => {
+  const card = R.buildCard({ room: ROOM, hits: [outStay()], date: '2026-12-12' });
+  assert.equal(card.cellCount, 1);
+  assert.equal(card.cells[0].checkedOut, true);
+  assert.equal(card.move, false);
+});
+
+test('퇴실한 날보다 앞선 날짜에는 흐리게 그리지 않는다 (그때는 묵던 중)', () => {
+  const past = R.buildCard({ room: ROOM, hits: [outStay()], date: '2026-12-10' });
+  assert.equal(past.cells[0].checkedOut, false);
+  assert.equal(R.checkedOutOn(outStay(), '2026-12-10'), false);
+  assert.equal(R.checkedOutOn(outStay(), '2026-12-12'), true);
+  assert.equal(R.checkedOutOn(outStay(), '2026-12-13'), true);
+  assert.equal(R.checkedOutOn(newStay, '2026-12-12'), false, '퇴실 안 한 예약은 늘 false');
+});
+
+test('퇴실 카드는 방 이동 경고 판정에서 빠진다', () => {
+  assert.equal(R.moveConflict([outStay(), newStay, stay({ id: 'B11' })]), true, '남은 숙박끼리 겹치면 그대로 경고');
+  assert.equal(R.moveConflict([outStay(), newStay]), false);
+});
+
 // ---- 칸 배경 색 (태경님 2026-12-12 최종 색상 규칙) ------------------------------
 //   연장(노랑) 최우선 > 대실(연한 파랑) > 연박 2박 이상(연한 연두) > 일반 1박(기본)
 test('칸 색상: 연장이 가장 먼저, 그다음 대실, 그다음 연박(2박 이상), 나머지는 1박', () => {

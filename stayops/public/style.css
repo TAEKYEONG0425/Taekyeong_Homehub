@@ -580,6 +580,9 @@ body.dragging-active{user-select:none}
 .dv-type.k-mini,.dv-type.k-mini-up{background:#e9f8f0;color:#0d7a4b}
 .dv-type.k-day{background:var(--purple-bg);color:#4b46c9}
 .dv-kind{flex:none;font-size:9.5px;font-weight:900;border-radius:5px;padding:0 4px;line-height:1.5;background:#fff1d6;color:#a5550d;white-space:nowrap}
+/* 조기 퇴실([퇴실]) — 오늘 일정에서도 흐린 '퇴실' 배지로 구분한다 */
+.dv-kind.out{background:#E7E9ED;color:#2C3239;border:1px solid #B9BEC6}
+.dv-row.out{opacity:.62}
 .dv-ch{flex:none;font-size:9.5px;font-weight:900;line-height:1.5;padding:0 5px;border-radius:5px;color:#fff;letter-spacing:-.02em;box-shadow:inset 0 1px 0 rgba(255,255,255,.28);white-space:nowrap}
 .dv-ch.ch-nol{background:#1E88E5}
 .dv-ch.ch-yeogi{background:#E53935}
@@ -615,7 +618,7 @@ body.dragging-active{user-select:none}
 .extend-row{display:grid;gap:6px;align-items:stretch}
 /* 연장 시간 3칸은 폰 폭이 좀다고 절대 2줄로 내려가지 않는다 — 한 줄 3열 고정 (태경님 2026-12-12) */
 .extend-row-time{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-flow:row;flex-wrap:nowrap}
-.extend-row-manage{grid-template-columns:repeat(2,minmax(0,1fr))}
+.extend-row-manage{grid-template-columns:repeat(3,minmax(0,1fr))}
 /* 바로 아래 좌우 네모 버튼 — 둥근 칩이 아니라 누르기 쉬운 각진 사각형 (태경님 2026-12-12) */
 .extend-row-manage .ext-chip{border-radius:9px;min-height:38px;padding:8px 8px;font-size:13px;letter-spacing:-.03em}
 .extend-row-manage .ext-lbl{white-space:nowrap;overflow:visible;text-overflow:clip}
@@ -637,6 +640,10 @@ body.dragging-active{user-select:none}
 .ext-chip.vacate{border-color:#B23A3A;background:#F3B8B8;color:#5C1010;cursor:pointer;touch-action:manipulation}
 .ext-chip.vacate:hover{background:#EDA2A2}
 .ext-chip.vacate.selected{background:#E48484;border-color:#9A1414;box-shadow:0 0 0 2px rgba(178,58,58,.45)}
+/* 퇴실 — 조기 퇴실(태경님 2026-12-12). 입실 취소(빨강)와 구분되는 회색 계열, 끌기가 아니라 '누르기' 전용 */
+.ext-chip.checkout{border-color:#8A8F98;background:#E7E9ED;color:#2C3239;cursor:pointer;touch-action:manipulation}
+.ext-chip.checkout:hover{background:#D8DBE1}
+.ext-chip.checkout.selected{background:#C3C8D0;border-color:#5A616B;box-shadow:0 0 0 2px rgba(90,97,107,.35)}
 .extend-hint{grid-column:1/-1;font-size:11.5px;font-weight:800;color:#7A5B12;line-height:1.35}
 .extend-hint:empty{display:none}
 /* 연장이 걸린 호실 카드 — 따뜻한 머스타드 '바탕'만. 테두리는 예약처(채널) 색 그대로 */
@@ -658,6 +665,19 @@ body.dragging-active{user-select:none}
 #roomBoard .room-card.drop-vacate::after{content:'입실 취소';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#8E1B1B}
 #roomBoard.vacate-mode .room-card.occupied{cursor:pointer;border-color:#D98A8A}
 #roomBoard.vacate-mode .room-card.occupied::after{content:'입실 취소';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#8E1B1B}
+/* 퇴실 칩을 끌고 왔을 때 / 퇴실 모드(칩을 먼저 누름) — 회색 라벨로 따로 보인다 */
+#roomBoard .room-card.drop-checkout{border-color:#8A8F98;box-shadow:0 0 0 3px rgba(138,143,152,.35);background:#F2F3F5}
+#roomBoard .room-card.drop-checkout::after{content:'퇴실';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#3A4048}
+#roomBoard.checkout-mode .room-card.occupied{cursor:pointer;border-color:#A9AEB6}
+#roomBoard.checkout-mode .room-card.occupied::after{content:'퇴실';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#3A4048}
+/* 이미 퇴실한 카드는 같은 모드에서 '퇴실 취소' — 다시 누르면 되돌린다 */
+#roomBoard.checkout-mode .room-card.occupied.checked-out::after{content:'퇴실 취소';color:#5C1010}
+/* ---- 조기 퇴실 카드 (태경님 2026-12-12) ----------------------------------------
+   퇴실한 카드는 흐리게(opacity .46) 아래칸에 남고, 그 방에 새 숙박을 넣으면 새 숙박이 위칸에 선다.
+   끌어서 옮기지 않는다(draggable=false) — 이미 나간 손님이니 방 이동·맞바꾸기 대상이 아니다. */
+#roomBoard .room-card.occupied.checked-out{opacity:.46;filter:saturate(.55);cursor:default}
+#roomBoard .room-card.occupied.checked-out .rc-tag.out{background:#E7E9ED;color:#2C3239;border:1px solid #B9BEC6}
+.rc-tag.out{background:#E7E9ED;color:#2C3239;font-weight:900}
 
 .un-block{margin-top:9px;border-top:1px dashed var(--line);padding-top:8px;min-width:0;max-width:100%;position:relative}
 /* 드래그 중 미배정 칸(태경님 2026-12-12) — 호실 카드를 여기로 끌어다 놓으면 그 방에서 빠진다.

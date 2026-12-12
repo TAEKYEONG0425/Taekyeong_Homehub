@@ -96,7 +96,7 @@ test('연장 시간 칩 3개는 한 줄(3열 고정), 칸 안은 1시간 30분 /
   assert.deepEqual(chips.map(c => c[2]), ['1시간 30분', '3시간', '5시간']);
   assert.deepEqual(chips.map(c => c[3]), ['(12:30)', '(14:00)', '(16:00)']);
   // 아랫줄 취소 2칸 균등 배치는 그대로
-  assert.match(rule('.extend-row-manage'), /repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(rule('.extend-row-manage'), /repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(html, /class="ext-chip cancel" data-ext="cancel"[\s\S]{0,120}class="ext-chip vacate" data-ext="vacate"/);
   // 한 칸 안 두 줄 — 접히거나 넘치지 않게
   const chip = rule('.ext-chip');
