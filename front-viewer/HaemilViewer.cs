@@ -1124,25 +1124,77 @@ internal sealed class ViewerClient
         await SendAsync(b.ToString());
     }
 
+    // 전송 한 건의 상한(ms). 서버가 프레임을 읽어 가지 않으면 SendAsync 가 끝나지 않아
+    // 캡처 루프가 통째로 멈추고 재연결도 돌지 못한다 — 5초에서 끊고 소켓을 버린다.
+    public const int SendTimeoutMs = 5000;
+
     public async Task<bool> SendAsync(string json)
+    {
+        return await SendAsync(json, CancellationToken.None);
+    }
+
+    public async Task<bool> SendAsync(string json, CancellationToken ct)
     {
         ClientWebSocket ws = Current();
         if (ws == null || ws.State != WebSocketState.Open) return false;
         byte[] bytes = Encoding.UTF8.GetBytes(json);
-        await _sendLock.WaitAsync();
+        bool held = false;
         try
         {
-            await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
+            try
+            {
+                // 앞 전송이 매달려 잠금을 쥐고 있으면 여기서도 5초에서 포기한다.
+                held = await _sendLock.WaitAsync(SendTimeoutMs, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;   // 창을 닫는 중.
+            }
+            if (!held)
+            {
+                WriteLog("보내기 대기 " + SendTimeoutMs.ToString(CultureInfo.InvariantCulture) + "ms 초과 — 연결을 다시 엽니다.");
+                Abort(ws);
+                return false;
+            }
+            // 5000ms 타임아웃 + 바깥 취소(창 닫기) 링크.
+            using (CancellationTokenSource timeout = new CancellationTokenSource(SendTimeoutMs))
+            using (CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token))
+            {
+                await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, linked.Token);
+            }
             return true;
         }
-        catch (Exception)
+        catch (OperationCanceledException)
         {
+            if (!ct.IsCancellationRequested)
+            {
+                WriteLog("보내기 " + SendTimeoutMs.ToString(CultureInfo.InvariantCulture) + "ms 타임아웃 — 연결을 끊고 다시 붙습니다.");
+                Abort(ws);
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            WriteLog("보내기 실패: " + ex.Message + " — 연결을 끊고 다시 붙습니다.");
+            Abort(ws);
             return false;
         }
         finally
         {
-            _sendLock.Release();
+            // 반드시 푼다 — 여기서 새면 다음 전송이 영원히 기다린다.
+            if (held)
+            {
+                try { _sendLock.Release(); }
+                catch (Exception) { }
+            }
         }
+    }
+
+    // 소켓을 즉시 버린다 — ReceiveLoop 가 깨어나 RunAsync 가 곧바로 재연결한다.
+    private static void Abort(ClientWebSocket ws)
+    {
+        try { if (ws != null) ws.Abort(); }
+        catch (Exception) { }
     }
 
     // 동기 문맥(캡처 루프·이벤트 처리)에서 결과를 기다리지 않고 보낼 때.
@@ -1356,11 +1408,17 @@ internal sealed class SlotRuntime
     public string Title = "";
     public string Process = "";
     public int Seq;
+    public int SentCount;
     public long LastSentMs;
     public byte[] LastSignature;
     public int LastWidth;
     public int LastHeight;
     public string LastNote;
+    // 창 캡처(PrintWindow)가 멈춘 경우를 알아내기 위한 표시 — 한 슬롯이 멈춰도 다른 슬롯과
+    // 루프는 계속 돈다.
+    public volatile bool CaptureBusy;
+    public long CaptureStartedMs;
+    public long CaptureWarnMs;
 }
 
 internal sealed class FormMain : Form
@@ -1663,13 +1721,17 @@ internal sealed class FormMain : Form
     }
 
     // ---- 캡처 루프 -------------------------------------------------------
+    // 화면 한 장 잡는 데 기다릴 수 있는 상한(ms). PrintWindow 는 상대 창이 응답하지 않으면
+    // 끝나지 않을 수 있다 — 이 시간이 지나면 그 슬롯만 건너뛰고 루프는 계속 돈다.
+    private const int CaptureTimeoutMs = 7000;
+
     private async Task CaptureLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                if (_client.Connected) await CaptureOnceAsync();
+                if (_client.Connected) await CaptureOnceAsync(ct);
             }
             catch (OperationCanceledException)
             {
@@ -1677,6 +1739,7 @@ internal sealed class FormMain : Form
             }
             catch (Exception ex)
             {
+                // 한 바퀴가 실패해도 이 루프는 절대 멈추지 않는다(재연결과 별개로 계속 돈다).
                 Log("화면을 보내지 못했습니다: " + ex.Message);
             }
             try
@@ -1690,58 +1753,140 @@ internal sealed class FormMain : Form
         }
     }
 
-    private async Task CaptureOnceAsync()
+    private async Task CaptureOnceAsync(CancellationToken ct)
     {
         long now = NowMs();
         foreach (SlotRuntime rt in _slots.Values)
         {
-            if (rt.Handle == IntPtr.Zero) continue;
-            if (!Win32.IsWindow(rt.Handle))
-            {
-                rt.Handle = IntPtr.Zero;
-                rt.Title = "";
-                SendSlotState(rt, "창이 닫혔습니다. 다시 골라 주세요.");
-                continue;
-            }
-            if (Win32.IsIconic(rt.Handle)) continue;   // 최소화된 창은 검게 나온다 — 건너뛴다.
-            if ((now - rt.LastSentMs) < rt.Config.MinIntervalMs) continue;
-
-            Bitmap bmp = ScreenCapture.Scaled(rt.Handle, rt.Config.Width, rt.Config.Height);
-            if (bmp == null) continue;
+            if (ct.IsCancellationRequested) return;
+            // 슬롯 하나의 탈이 다른 슬롯·루프 전체를 막지 않게 여기서 잡는다.
             try
             {
-                byte[] sig = ScreenCapture.Signature(bmp);
-                bool force = (now - rt.LastSentMs) >= _config.ForceEveryMs;
-                if (!force && !ScreenCapture.Differs(rt.LastSignature, sig, 8)) continue;
-                byte[] jpg = ScreenCapture.Encode(bmp, rt.Config.Quality);
-                if (jpg == null || jpg.Length == 0) continue;
-
-                rt.LastSignature = sig;
-                rt.LastSentMs = now;
-                rt.LastWidth = bmp.Width;
-                rt.LastHeight = bmp.Height;
-                rt.Seq++;
-                rt.LastNote = null;
-
-                if (!_client.Connected) continue;
-                JsonBuilder b = new JsonBuilder();
-                b.Str("type", "frame");
-                b.Str("slot", rt.Id);
-                b.Int("seq", rt.Seq);
-                b.Str("at", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
-                b.Int("width", bmp.Width);
-                b.Int("height", bmp.Height);
-                b.Str("format", "jpeg");
-                b.Int("bytes", jpg.Length);
-                b.Str("title", rt.Title);
-                b.Str("data", Convert.ToBase64String(jpg));
-                await _client.SendAsync(b.ToString());
+                await CaptureSlotAsync(rt, now, ct);
             }
-            finally
+            catch (OperationCanceledException)
             {
-                bmp.Dispose();
+                return;
+            }
+            catch (Exception ex)
+            {
+                Log(rt.Label + ": 화면을 보내지 못했습니다 — " + ex.Message);
             }
         }
+    }
+
+    private async Task CaptureSlotAsync(SlotRuntime rt, long now, CancellationToken ct)
+    {
+        if (rt.Handle == IntPtr.Zero) return;
+        if (!Win32.IsWindow(rt.Handle))
+        {
+            rt.Handle = IntPtr.Zero;
+            rt.Title = "";
+            SendSlotState(rt, "창이 닫혔습니다. 다시 골라 주세요.");
+            return;
+        }
+        if (Win32.IsIconic(rt.Handle)) return;   // 최소화된 창은 검게 나온다 — 건너뛴다.
+        if ((now - rt.LastSentMs) < rt.Config.MinIntervalMs) return;
+
+        // 직전 캡처가 아직 안 끝났으면(PrintWindow 가 매달린 경우) 이 슬롯만 건너뛴다.
+        if (rt.CaptureBusy)
+        {
+            long stuck = now - rt.CaptureStartedMs;
+            if (stuck >= CaptureTimeoutMs && (now - rt.CaptureWarnMs) >= 30000)
+            {
+                rt.CaptureWarnMs = now;
+                Log(rt.Label + ": 화면 캡처가 " + (stuck / 1000).ToString(CultureInfo.InvariantCulture) + "초째 끝나지 않습니다 — 이 창은 건너뜁니다.");
+            }
+            return;
+        }
+
+        Bitmap bmp = await CaptureWindowAsync(rt, ct);
+        if (bmp == null) return;
+        try
+        {
+            byte[] sig = ScreenCapture.Signature(bmp);
+            bool force = (now - rt.LastSentMs) >= _config.ForceEveryMs;
+            if (!force && !ScreenCapture.Differs(rt.LastSignature, sig, 8)) return;
+            byte[] jpg = ScreenCapture.Encode(bmp, rt.Config.Quality);
+            if (jpg == null || jpg.Length == 0) return;
+
+            rt.LastSignature = sig;
+            rt.LastSentMs = now;
+            rt.LastWidth = bmp.Width;
+            rt.LastHeight = bmp.Height;
+            rt.Seq++;
+            rt.LastNote = null;
+
+            if (!_client.Connected) return;
+            JsonBuilder b = new JsonBuilder();
+            b.Str("type", "frame");
+            b.Str("slot", rt.Id);
+            b.Int("seq", rt.Seq);
+            b.Str("at", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
+            b.Int("width", bmp.Width);
+            b.Int("height", bmp.Height);
+            b.Str("format", "jpeg");
+            b.Int("bytes", jpg.Length);
+            b.Str("title", rt.Title);
+            b.Str("data", Convert.ToBase64String(jpg));
+            if (await _client.SendAsync(b.ToString(), ct))
+            {
+                rt.SentCount++;
+                // 50프레임마다 한 줄 — 화면이 실제로 올라가고 있는지 로그 창에서 바로 보이게.
+                if ((rt.SentCount % 50) == 0)
+                {
+                    Log(rt.Label + ": " + rt.SentCount.ToString(CultureInfo.InvariantCulture) + "프레임 보냄 (" +
+                        jpg.Length.ToString(CultureInfo.InvariantCulture) + "바이트, " +
+                        bmp.Width.ToString(CultureInfo.InvariantCulture) + "×" + bmp.Height.ToString(CultureInfo.InvariantCulture) + ")");
+                }
+            }
+        }
+        finally
+        {
+            bmp.Dispose();
+        }
+    }
+
+    // 캡처를 별도 스레드에서 돌리고 상한 시간만 기다린다 — PrintWindow 가 멈춰도
+    // 캡처 루프가 영원히 붙잡히지 않는다.
+    private async Task<Bitmap> CaptureWindowAsync(SlotRuntime rt, CancellationToken ct)
+    {
+        IntPtr handle = rt.Handle;
+        int width = rt.Config.Width;
+        int height = rt.Config.Height;
+        Task<Bitmap> job;
+        rt.CaptureBusy = true;
+        rt.CaptureStartedMs = NowMs();
+        try
+        {
+            job = Task.Run(delegate
+            {
+                try { return ScreenCapture.Scaled(handle, width, height); }
+                catch (Exception) { return null; }
+                finally { rt.CaptureBusy = false; }
+            });
+        }
+        catch (Exception)
+        {
+            rt.CaptureBusy = false;
+            return null;
+        }
+        Task done = await Task.WhenAny(job, Task.Delay(CaptureTimeoutMs, ct));
+        if (done != job)
+        {
+            // 늦게 끝난 그림은 아무도 쓰지 않으므로 버린다(스레드만 남기지 않게).
+            Task late = job.ContinueWith(delegate(Task<Bitmap> t)
+            {
+                try { Bitmap shot = t.Result; if (shot != null) shot.Dispose(); }
+                catch (Exception) { }
+            });
+            if (!ct.IsCancellationRequested)
+            {
+                Log(rt.Label + ": 화면 캡처가 " + (CaptureTimeoutMs / 1000).ToString(CultureInfo.InvariantCulture) + "초 안에 끝나지 않아 건너뜁니다.");
+            }
+            return null;
+        }
+        return job.Result;
     }
 
     // ---- 서버 메시지 -----------------------------------------------------
@@ -1755,6 +1900,14 @@ internal sealed class FormMain : Form
         RefreshStatus();
         if (_client.Connected)
         {
+            // 다시 붙었으면 캡처 기준을 새로 잡는다 — 이전 지문과 같다는 이유로 새 프레임을
+            // 건너뛰면 재연결 뒤에도 화면이 멈춘 것처럼 보인다.
+            foreach (SlotRuntime rt in _slots.Values)
+            {
+                rt.LastSignature = null;
+                rt.LastSentMs = 0;
+            }
+            Log("연결됨 — 두 창의 화면을 새로 보냅니다.");
             foreach (SlotRuntime rt in _slots.Values) SendSlotState(rt, rt.Handle == IntPtr.Zero ? rt.LastNote : null);
         }
     }

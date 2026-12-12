@@ -282,6 +282,12 @@ test('프런트 화면: /front-viewer/ 는 1번 창(보기+터치) 화면을 연
   assert.match(String(body), /터치/);
   // 폰 화면(모바일) 대응 — viewport 메타가 있어야 한다.
   assert.match(String(body), /name="viewport"/);
+  // 하단 큰 버튼 바는 없앴다 — 터치 제어는 기본으로 켜져 있고 버튼은 [↻ 새로고침] 하나만 남긴다.
+  const slim = String(body);
+  assert.match(slim, /id="btnReload"/);
+  assert.equal(slim.includes('btnTouch'), false, '터치 켜기/끄기 버튼은 없앤다');
+  assert.equal(slim.includes('btnPick'), false, '1번 창 다시 고르기 버튼은 없앤다');
+  assert.equal(/href="\/cctv\/bright\//.test(slim), false, '2번 창 링크는 1번 창 화면에서 없앤다');
 });
 
 test('프런트 화면: /cctv/bright/ 는 2번 창 16:9 읽기 전용 화면을 연다', async () => {
