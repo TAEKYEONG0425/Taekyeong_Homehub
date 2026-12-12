@@ -1370,6 +1370,9 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .chv2-step{display:inline-flex;align-items:center;border-radius:10px;background:#F5F2EC;overflow:hidden}
 .chv2-step button{width:33px;height:32px;border:0;background:transparent;font-size:16px;font-weight:700;color:#3A342C;cursor:pointer;line-height:1;padding:0}
 .chv2-step .chv2-plus{border-left:1px solid #E7E1D5}
+/* [-] 2 [+] — 사장이 열어 둔 실수를 버튼 사이에 숫자로 보여 준다(눌렀을 때 바로 눈에 들어오게) */
+.chv2-stepnum{min-width:27px;text-align:center;border-left:1px solid #E7E1D5;font-size:13px;font-weight:800;color:#3A342C;font-variant-numeric:tabular-nums;line-height:32px}
+.chv2-stepnum.fresh{color:#8A5A12;background:#FBF3E2}
 .chv2-price{border:1px solid #EAE4DA;background:#FCFAF6;border-radius:10px;padding:0 11px;height:32px;font-size:12px;font-weight:700;color:#2A2620;cursor:pointer;white-space:nowrap}
 .chv2-pricebox{min-width:0}
 .chv2-chfoot{padding:0 0 9px;font-size:10.5px;line-height:1.4;color:#9B968C}
@@ -1402,6 +1405,7 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 @media (max-width:370px){
   .chv2-row{grid-template-columns:46px minmax(0,1fr) auto auto;gap:6px}
   .chv2-step button{width:28px}
+  .chv2-stepnum{min-width:22px;font-size:12px}
   .chv2-price{padding:0 7px;font-size:11.5px}
   .chv2-brand{padding:5px 8px;font-size:11.5px}
   .chv2-state{font-size:11.5px}
