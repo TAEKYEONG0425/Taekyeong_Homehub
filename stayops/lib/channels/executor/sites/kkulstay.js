@@ -31,30 +31,44 @@ const TYPE_ALIASES = {
   dayuse: ['대실', '시간'],
 };
 
+// 판매캘린더 칸 긁기 — 2026-12-12 실서버 화면(일반 월간 달력 표) 기준.
+//
+// 왜 다시 썼나: 예전 코드는 `[data-date]` 요소 7개만 먼저 잡고(요일 헤더·하단 버튼 줄),
+//   거기서 out 이 비지 않아 달력 표를 보는 두 번째 길로 내려가지 않았다. 그래서
+//   detail:"cells=7" 로 ui_changed 가 났다(실서버 테스트).
+// 이제는 **날짜 숫자 줄 + 객실 이름 + 판매/잔여/마감 글자**가 함께 있는 가장 안쪽 덩어리를
+//   날짜 칸으로 본다: 요일 헤더 7칸, 하단 [숙박 판매]/[숙박 마감] 버튼 줄, 범례는 이 조건에서 빠진다.
 const SCRAPE = `(() => {
-  const out = [];
-  const seen = new Set();
-  const push = (el, dateAttr) => {
-    if (!el || !__s.isVisible(el)) return;
-    const lines = __s.leafLines(el);
-    const t = (lines || []).join(' ');
-    if (!/잔여|판매|마감|매진/.test(t)) return;
-    const key = (dateAttr || '') + '|' + t.slice(0, 80);
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ date: dateAttr || null, lines });
+  const ROOM = /디럭스|미니룸|미니|객실|호실|스탠다드|트윈|더블|대실/;
+  const MARK = /잔여|판매|마감|매진|원/;
+  const DATE_LINE = /^([0-9]{1,2})(?:[.]([0-9]{1,2}))?(?:일)?$/;
+  const WEEKDAY = /^(일|월|화|수|목|금|토)(요일)?$|^(sun|mon|tue|wed|thu|fri|sat)$/i;
+  const daysFor = (el) => String(el.innerText || '').split(/[\\r\\n]+/).map(__s.norm).filter(Boolean);
+  const dateIn = (lines) => {
+    for (const t of lines.slice(0, 3)) {
+      if (WEEKDAY.test(t)) return null;
+      if (DATE_LINE.test(t)) return t;
+    }
+    return null;
   };
-  [...document.querySelectorAll('[data-date]')].forEach((el) => push(el, el.getAttribute('data-date')));
-  if (!out.length) {
-    [...document.querySelectorAll('table td,div,li')].forEach((el) => {
-      const t = el.innerText || '';
-      if (!/잔여|판매|마감/.test(t)) return;
-      const kids = [...el.children].filter((c) => /잔여|판매|마감/.test(c.innerText || ''));
-      if (kids.length) return; // 더 안쪽 덩어리만
-      push(el, null);
-    });
+  const all = [...document.querySelectorAll('table td,[role="gridcell"],div,li')].filter((el) => {
+    const t = el.innerText || '';
+    return t.length < 1600 && __s.isVisible(el) && ROOM.test(t) && MARK.test(t);
+  });
+  const picked = [];
+  for (const el of all) {
+    const lines = daysFor(el);
+    const dateLine = dateIn(lines);
+    if (!dateLine) continue;
+    const attrEl = (el.closest && el.closest('[data-date]')) || el;
+    const attr = attrEl.getAttribute ? attrEl.getAttribute('data-date') : null;
+    picked.push({ el, lines, date: attr || null });
   }
-  return { url: location.href, title: document.title, cells: out };
+  // 같은 칸을 겉·속으로 여러 번 잡지 않도록 '더 안쪽 덩어리'만 남긴다.
+  const cells = picked
+    .filter((c) => !picked.some((o) => o !== c && c.el.contains(o.el)))
+    .map((c) => ({ date: c.date, lines: c.lines }));
+  return { url: location.href, title: document.title, cells };
 })()`;
 
 const LOGIN_CHECK = `(() => {
@@ -120,7 +134,12 @@ async function readMonth(page, { month } = {}) {
     const products = parsers.parseKkulstayCell(cell.lines);
     if (!products.length) continue;
     if (!days[date]) days[date] = { products: [] };
-    days[date].products.push(...products);
+    // 같은 칸을 두 번 잡아 같은 상품이 겹치지 않게(잔여 합산이 두 배가 되는 것 방지).
+    for (const p of products) {
+      const key = JSON.stringify(p);
+      if (days[date].products.some((x) => JSON.stringify(x) === key)) continue;
+      days[date].products.push(p);
+    }
     count += 1;
   }
   if (!count) {
@@ -148,9 +167,15 @@ async function selectDates(page, dates, month) {
 }
 
 // 숙박/대실 탭 고르기 — '숙박 마감' 같은 버튼 글자에 속지 않도록 정확히 같은 글자만 누른다.
+// 화면에 따라 탭이 버튼이 아니라 글자·라디오일 수 있어 글자 토글도 한 번 더 시도한다.
 async function chooseTab(page, label) {
   const r = await helpers.clickByText(page, [label], { exact: true });
   if (r && r.clicked) {
+    try { await page.waitFor('true', { timeoutMs: 1200 }); } catch (_) { /* 무시 */ }
+    return true;
+  }
+  const t = await helpers.chooseToggle(page, [label], { scope: null });
+  if (t && t.chosen) {
     try { await page.waitFor('true', { timeoutMs: 1200 }); } catch (_) { /* 무시 */ }
     return true;
   }
@@ -158,14 +183,41 @@ async function chooseTab(page, label) {
 }
 
 // 객실 수·금액 입력 창(구조 미확정, beta) — 찾으면 채우고, 못 찾으면 needs_check.
-async function applyNumbers(page, { rules, types }) {
-  const opened = await helpers.clickByText(page, ['객실 설정', '객실설정', '판매 설정', '판매설정', '수량 설정', '객실 수 설정', '수정'], { exact: false });
-  if (!opened || !opened.clicked) {
-    return {
-      ok: false, code: 'needs_check',
-      error: `꿀스테이에서 객실 수·금액을 넣는 창을 찾지 못했습니다(${helpers.evidenceLine(await helpers.evidence(page))}).`,
-      hint: '달력에서 날짜를 고른 뒤 열리는 설정 창 이름을 알려 주시면 셀렉터를 맞춰 바로 켜겠습니다.',
-    };
+// 2026-12-12: 날짜 칸 안의 [변경] 버튼으로 그 날짜의 설정 창이 열리는 화면이 확인되어,
+//   먼저 고른 칸 안의 [변경]을 누르고 창을 찾는다(페이지 전체의 첫 '변경'을 누르면 다른 날짜를 고친다).
+async function applyNumbers(page, { rules, types, dates, month }) {
+  let via = null;
+  // 대실만 바꾸는 경우에는 [대실] 탭으로 먼저 옴긴다(탭을 바꾸면 달력이 다시 그려져 선택도 다시 한다).
+  if (Array.isArray(types) && types.length === 1 && types[0] === 'dayuse') {
+    await chooseTab(page, '대실');
+    if (Array.isArray(dates) && dates.length) {
+      try { await helpers.selectDays(page, dates, month, { requireText: '잔여|판매|마감' }); } catch (_) { /* 아래에서 다시 고른다 */ }
+    }
+  }
+  if (Array.isArray(dates) && dates.length) {
+    const inCell = await helpers.clickInDay(page, { dates, month, labels: ['변경'] });
+    if (inCell && inCell.clicked) {
+      via = `셀 안 [변경] (${inCell.day}일)`;
+      try { await page.waitFor('!!__s.dialog()', { timeoutMs: 5000 }); } catch (_) { /* 아래에서 다시 찾는다 */ }
+    } else {
+      return {
+        ok: false, code: 'needs_check',
+        error: `꿀스테이 달력 칸에서 [변경] 버튼을 찾지 못했습니다(고른 날짜: ${dates.join(', ')}).`,
+        hint: '달력 칸을 누른 뒤 화면 아래에 나타나는 버튼 이름을 알려 주시면 셀렉터를 맞추겠습니다.',
+      };
+    }
+  }
+  // 셀 안 [변경]으로 창이 열렸으면 다른 버튼을 더 누르지 않는다(창 안의 '수정' 오클릭 방지).
+  let opened = null;
+  if (via == null) {
+    opened = await helpers.clickByText(page, ['객실 설정', '객실설정', '판매 설정', '판매설정', '수량 설정', '객실 수 설정', '수정'], { exact: false });
+    if (!opened || !opened.clicked) {
+      return {
+        ok: false, code: 'needs_check',
+        error: `꿀스테이에서 객실 수·금액을 넣는 창을 찾지 못했습니다(${helpers.evidenceLine(await helpers.evidence(page))}).`,
+        hint: '달력에서 날짜를 고른 뒤 열리는 설정 창 이름을 알려 주시면 셀렉터를 맞춰 바로 켜겠습니다.',
+      };
+    }
   }
   try { await page.waitFor('!!__s.dialog()', { timeoutMs: 6000 }); } catch (_) { /* 창이 없을 수도 */ }
   const changes = [];
@@ -192,11 +244,13 @@ async function applyNumbers(page, { rules, types }) {
     return { ok: false, code: 'ui_changed', error: `꿀스테이 설정 저장 버튼을 찾지 못했습니다(${helpers.evidenceLine(await helpers.evidence(page))}).` };
   }
   await helpers.confirmDialog(page);
-  return { ok: true, changes, used: opened.label };
+  return { ok: true, changes, used: via || (opened && opened.label) || null };
 }
 
 // 열기/닫기 — 탭(숙박/대실)을 고르고 그 탭의 날짜를 고른 뒤 [숙박 마감]/[숙박 판매] 버튼.
 // 탭을 바꾸면 달력이 다시 그려지므로, 날짜 선택은 탭마다 새로 한다.
+// 버튼 글자는 **정확히 같은 글자**만 누른다: '숙박 판매'로 찾을 때 '숙박 판매설정'을 누르면
+//   설정 창이 열려 개폐가 되지 않는다(avoid: '설정').
 async function applyOpenClose(page, { tabs, open, dates, month }) {
   const suffix = open ? '판매' : '마감';
   const used = [];
@@ -212,7 +266,8 @@ async function applyOpenClose(page, { tabs, open, dates, month }) {
     const labels = tab === 'dayuse'
       ? [`대실 ${suffix}`, `대실${suffix}`, suffix]
       : [`숙박 ${suffix}`, `숙박${suffix}`, suffix];
-    const clicked = await helpers.clickByText(page, labels);
+    let clicked = await helpers.clickByText(page, labels, { exact: true });
+    if (!clicked || !clicked.clicked) clicked = await helpers.clickByText(page, labels, { exact: false, avoid: ['설정', '변경'] });
     if (!clicked || !clicked.clicked) {
       return {
         ok: false, code: 'ui_changed',
@@ -271,7 +326,7 @@ async function apply(page, { dates, rules, allowWrite, month } = {}) {
   const needsNumbers = types.some((t) => rules[t].allotment != null || rules[t].price != null);
   let done = null;
   if (needsNumbers) {
-    done = await applyNumbers(page, { rules, types });
+    done = await applyNumbers(page, { rules, types, dates, month: monthOf });
     if (!done.ok) return { ...done, partial: { selected: sel.hits, selectedVia: sel.via } };
   } else {
     done = await applyOpenClose(page, { tabs, open: closes === 0, dates, month: monthOf });

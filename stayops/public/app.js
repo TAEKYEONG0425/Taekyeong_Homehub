@@ -3051,6 +3051,7 @@ let chvPlan = null;        // GET /api/channels/calendar?month=… 응답(StayOp
 let chvBlocks = [];        // GET /api/channels/blocks — 15실 자동 마감 기록
 let chvStatus = null;      // GET /api/channels/status?date= — 실행기가 실제로 적용한 마감 여부(todayClosed)
 let chvBusy = false;       // 저장 중복 클릭 방지
+const chvRefreshBusy = {};  // [↻ 다시 로그인/새로고침] 진행 중인 채널(카드 1곳만)
 let chvPriceTarget = null; // 금액 수정 중인 { ch, type }
 let chvPickMonth = null;   // [달력] 모달이 보는 달 'YYYY-MM'
 let chvNote = '';          // 카드 위 안내 문구
@@ -3259,6 +3260,52 @@ function chvStateText(open, hasAny) {
   return `<span class="chv2-state un">${hasAny ? '확인 중' : '미연결'}</span>`;
 }
 
+// ---- 카드 상태 문구(2026-12-12 태경 님 #5) -----------------------------------
+// 서버가 실행기 코드(session.code)를 한글 원인으로 바꿔 stateLabel / stateAction / retryLabel 로 내려준다.
+// 여기서는 그 값을 그대로 그리고, 옛 응답(stateLabel 없음)일 때만 같은 규칙으로 되짚는다.
+const CHV_STATE_FALLBACK = {
+  bad_credentials: ['비밀번호가 일치하지 않습니다 (설정 탭에서 재입력 필요)', 'relogin'],
+  account_locked: ['계정이 잠겼습니다 (파트너센터에서 잠금 해제 후 다시 로그인)', 'relogin'],
+  otp_required: ['2차 인증(새 기기 승인/보안문자) 필요', 'relogin'],
+  captcha_required: ['2차 인증(새 기기 승인/보안문자) 필요', 'relogin'],
+  bot_challenge: ['봇 차단(Cloudflare) — PC에서 로그인 쿠키 반입 필요', 'relogin'],
+  login_timeout: ['로그인 세션 만료 (다시 로그인 버튼으로 재시도)', 'relogin'],
+  session_expired: ['로그인 세션 만료 (다시 로그인 버튼으로 재시도)', 'relogin'],
+  manual_login_required: ['직접 로그인이 필요합니다 (다시 로그인 버튼으로 재시도)', 'relogin'],
+  login_failed: ['로그인에 실패했습니다 (다시 로그인 버튼으로 재시도)', 'relogin'],
+  public_stale: ['마지막 조회가 오래됨 (새로고침 필요)', 'refresh'],
+  stale: ['마지막 조회가 오래됨 (새로고침 필요)', 'refresh'],
+  read_failed: ['현황을 읽지 못했습니다 (새로고침 필요)', 'refresh'],
+  ui_changed: ['예약처 화면이 바뀌어 읽지 못했습니다 (새로고침 후 확인)', 'refresh'],
+  select_failed: ['예약처 달력에서 날짜 칸을 찾지 못했습니다 (새로고침 후 확인)', 'refresh'],
+  needs_check: ['예약처 화면 확인이 필요합니다 (새로고침 후 확인)', 'refresh'],
+};
+function chvStateOf(liveCh) {
+  const fallback = { label: '연결 상태 확인 필요 (새로고침 필요)', action: 'refresh', tone: 'warn' };
+  if (!liveCh) return fallback;
+  // 서버가 stateLabel 을 **실어 보냈으면** 그 값을 그대로 따른다(null 이면 경고 없음 = 정상).
+  if (Object.prototype.hasOwnProperty.call(liveCh, 'stateLabel')) {
+    if (!liveCh.stateLabel) return { label: null, action: 'refresh', tone: 'ok', code: liveCh.stateCode || null };
+    return {
+      label: liveCh.stateLabel,
+      action: liveCh.stateAction || 'refresh',
+      tone: liveCh.stateTone || (liveCh.stateAction === 'relogin' ? 'err' : 'warn'),
+      code: liveCh.stateCode || null,
+    };
+  }
+  const code = liveCh.stateCode || (liveCh.session && liveCh.session.code) || null;
+  const hit = code ? CHV_STATE_FALLBACK[code] : null;
+  if (hit) return { label: hit[0], action: hit[1], tone: hit[1] === 'relogin' ? 'err' : 'warn', code };
+  if (liveCh.error) return { label: String(liveCh.error).slice(0, 80), action: 'relogin', tone: 'err', code };
+  if (liveCh.status === 'stale') return { label: '마지막 조회가 오래됨 (새로고침 필요)', action: 'refresh', tone: 'warn', code };
+  return fallback;
+}
+// 카드 버튼: 인증·세션 문제면 [↻ 다시 로그인], 값이 낡았으면 [↻ 새로고침].
+function chvRetryLabel(ch, state) {
+  if (chvRefreshBusy[ch]) return '조회 중…';
+  return state && state.action === 'refresh' ? '↻ 새로고침' : '↻ 다시 로그인';
+}
+
 function renderChvCards() {
   const wrap = $('#chv2Cards');
   if (!wrap) return;
@@ -3302,16 +3349,20 @@ function renderChvCards() {
     if (caps && caps.open === false && caps.close === false) {
       foot.push('<span class="chv2-src">마감·열기 자동 반영은 아직 미지원 — 계획만 저장</span>');
     }
-    if (liveCh && liveCh.error) foot.push(`<span class="chv2-warn">${String(liveCh.error).slice(0, 40)}</span>`);
-    else if (liveCh && liveCh.status === 'stale') foot.push('<span class="chv2-src">읽은 값이 조금 지났어요</span>');
-    else if (open === null) foot.push('<span class="chv2-src">연결 상태 확인 필요</span>');
+    // 상태 문구 — '세션 만료'로 뭉개지 않고 원인(비밀번호·2차 인증·봇 차단·오래됨)을 구분해 적는다.
+    const st = chvStateOf(liveCh);
+    if (st.label) foot.push(`<span class="chv2-warn${st.tone === 'warn' ? ' warn' : ''}">${st.label}</span>`);
+    // 카드 1곳만 다시 로그인·새로고침하는 버튼(5곳 전체 동기화 대신).
+    const retryText = chvRetryLabel(ch, st);
+    const retryAria = `${meta.name} ${st.action === 'refresh' ? '현황 새로고침' : '다시 로그인'}`;
+    const retryBtn = `<button type="button" class="chv2-retry${chvRefreshBusy[ch] ? ' busy' : ''}" data-refresh="${ch}"${chvRefreshBusy[ch] ? ' disabled aria-busy="true"' : ''} aria-label="${retryAria}" title="${retryAria}">${retryText}</button>`;
     return `<article class="chv2-ch" data-ch="${ch}">`
       + `<div class="chv2-chhead">`
       + `<span class="chv2-brand" style="background:${meta.color};color:${meta.fg}">${meta.name}</span>`
       + chvStateText(open, Boolean(liveCh))
       + chvSwitchHtml(ch, open)
       + `</div><div class="chv2-rows">${rows}</div>`
-      + (foot.length ? `<div class="chv2-chfoot">${foot.join('')}</div>` : '')
+      + `<div class="chv2-chfoot">${foot.join('')}${retryBtn}</div>`
       + `</article>`;
   }).join('');
   wrap.innerHTML = html;
@@ -3451,6 +3502,58 @@ function chvOpenPrice(ch, typeId) {
 }
 function chvClosePrice() { if ($('#chvPriceModal')) $('#chvPriceModal').style.display = 'none'; }
 
+// ---- [↻ 다시 로그인]/[↻ 새로고침] — 카드 1곳만 ------------------------------
+// 5곳 전체를 한 번에 돌리지 않고 그 채널만 sync 작업을 넣는다(서버 계약: { channels: [id] }).
+// 저장된 아이디/비밀번호로 실행기가 다시 로그인하고 파트너센터를 읽으면, 브리지 완료 보고가
+// SSE(state-changed) → loadAll → loadChannelLive 로 화면 값을 바로 바꾼다.
+// SSE가 끊긴 폰(WebView)을 위해 3초 간격 폴링으로도 같은 변화를 기다린다.
+function chvLiveSignal(ch) {
+  const c = chvLiveChannel(ch);
+  if (!c) return '';
+  return [c.at || '', c.error || '', c.stateCode || '', c.sessionCode || '', c.status || ''].join('|');
+}
+async function chvWaitLive(ch, before, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    try { await loadChannelLive(); } catch (_) { /* 다음 차례에 다시 */ }
+    if (chvLiveSignal(ch) !== before) return true;
+  }
+  return false;
+}
+async function chvRefreshChannel(ch) {
+  if (!CHV_META[ch] || chvBusy || chvRefreshBusy[ch]) return;
+  const meta = CHV_META[ch];
+  const state = chvStateOf(chvLiveChannel(ch));
+  chvRefreshBusy[ch] = true;
+  renderChvCards();
+  chvMsg(`${meta.name} ${state.action === 'refresh' ? '현황을 새로 읽는' : '다시 로그인하는'} 중…`);
+  const before = chvLiveSignal(ch);
+  try {
+    const r = await api('/api/channels/live-status/refresh', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        date: chvDate || chvToday(), channels: [ch], requestedBy: 'ui',
+        note: `${chvDate || chvToday()} ${meta.name} 카드 ${state.action === 'refresh' ? '새로고침' : '다시 로그인'}`,
+      }),
+    });
+    const n = r && Array.isArray(r.jobs) ? r.jobs.length : 0;
+    await loadChannelLive();
+    chvMsg(n
+      ? `${meta.name} ${state.action === 'refresh' ? '현황 조회' : '다시 로그인'}를 실행기에 넣었어요. 끝나면 이 카드가 바로 바뀝니다.`
+      : `${meta.name}: 이미 대기 중인 조회가 있어 그 결과를 기다립니다.`);
+    const changed = await chvWaitLive(ch, before, 90000);
+    const now = chvStateOf(chvLiveChannel(ch));
+    if (changed) chvMsg(now.label ? `${meta.name}: ${now.label}` : `${meta.name} 현황을 다시 읽었습니다.`, now.tone === 'err');
+    else chvMsg(`${meta.name}: 아직 결과가 오지 않았습니다. 실행기(브리지) 연결을 확인해 주세요 — 잠시 뒤 새로고침해 주세요.`, true);
+  } catch (err) {
+    chvMsg(`${meta.name} 다시 로그인 실패: ${err.message}`, true);
+  } finally {
+    chvRefreshBusy[ch] = false;
+    renderChvCards();
+  }
+}
+
 // ---- 7일 스트립·버튼 연결 -----------------------------------------------------
 function chvBindOnce() {
   const days = $('#chv2Days');
@@ -3471,6 +3574,8 @@ function chvBindOnce() {
       if (sw) { chvToggleChannel(sw.dataset.switch); return; }
       const pr = e.target.closest('button[data-price-ch]');
       if (pr) { chvOpenPrice(pr.dataset.priceCh, pr.dataset.priceType); return; }
+      const rf = e.target.closest('button[data-refresh]');
+      if (rf) { chvRefreshChannel(rf.dataset.refresh); return; }
     });
   }
 }
@@ -3482,6 +3587,8 @@ if (typeof window !== 'undefined') {
     get plan() { return chvPlan; },
     get live() { return chvLive; },
     get note() { return chvNote; },
+    get refreshBusy() { return { ...chvRefreshBusy }; },
+    stateOf: chvStateOf,
   };
 }
 if ($('#chv2Prev')) $('#chv2Prev').onclick = () => chvShiftWeek(-1);

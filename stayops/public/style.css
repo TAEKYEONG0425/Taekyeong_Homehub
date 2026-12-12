@@ -1375,8 +1375,15 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .chv2-stepnum.fresh{color:#8A5A12;background:#FBF3E2}
 .chv2-price{border:1px solid #EAE4DA;background:#FCFAF6;border-radius:10px;padding:0 9px;height:32px;font-size:12px;font-weight:700;color:#2A2620;cursor:pointer;white-space:nowrap}
 .chv2-pricebox{min-width:0}
-.chv2-chfoot{padding:0 0 9px;font-size:10.5px;line-height:1.4;color:#9B968C}
+.chv2-chfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 0 9px;font-size:10.5px;line-height:1.4;color:#9B968C}
+.chv2-chfoot .chv2-warn{flex:1 1 auto;min-width:0}
 .chv2-warn{color:#B3261E;font-weight:700}
+.chv2-warn.warn{color:#8A5A12}
+/* 카드 1곳만 다시 로그인·새로고침하는 작은 버튼 (2026-12-12 태경 님 #6) */
+.chv2-retry{flex:none;margin-left:auto;border:1px solid #E4DED2;background:#FCFAF6;border-radius:999px;padding:0 10px;height:26px;font-size:11px;font-weight:800;color:#574C3C;cursor:pointer;white-space:nowrap}
+.chv2-retry:active{background:#F3EFE8}
+.chv2-retry.busy{color:#9B968C;background:#F3EFE8;cursor:progress}
+.chv2-retry:disabled{opacity:.75;cursor:progress}
 .chv2-note{font-size:11px;color:#8E8A82;line-height:1.6;padding:12px 4px 0;margin:0}
 
 /* 시트(모달) — 폰에서는 아래에서 올라오는 시트, 넓은 화면에서는 가운데 상자 */

@@ -123,34 +123,67 @@ function parseNolCell(lines) {
 }
 
 // ---------- 꿀스테이 (pms.coolstay.co.kr /motel-biz-pc/calendar) -------------
-// 칸 글자 예상: [날짜] → 객실별 [객실명][판매 N][잔여 M][금액] 또는 [마감] …
-// 표기가 확정되지 않아 '이름 + 판매/잔여/금액/마감' 이 한 덩어리로 보이는 경우만 해석한다.
+// 2026-12-12 실서버 화면(일반 월간 달력 표)을 그대로 옮긴 칸 글자 순서:
+//   12 / 변경 / 마감 / 디럭스 / 판매1 / 잔여0 / 92,000 원 / 17시 ~ 익일 11시
+//              / 마감 / 미니룸 / 판매0 / 잔여1 / 80,000 원 / 17시 ~ 익일 11시
+// → **상태 배지(마감/판매/매진)가 객실 이름 앞에 온다.** 그래서 배지를 보관했다가
+//   바로 뒤에 오는 객실 이름에 붙인다(이름 뒤에 오는 표기도 함께 받는다).
+//   '판매1'·'잔여0'처럼 숫자가 붙은 표기와 '판매 1' 두 칸 표기를 모두 읽는다.
+//   '변경'·'17시 ~ 익일 11시' 같은 조작 버튼·시간 글자는 수치가 아니므로 건너뛴다.
 const KKUL_ROOMS = [
   { match: /미니/, type: 'mini' },
-  { match: /디럭스|스탠다드|객실|호실|트윈|더블/, type: 'deluxe' },
+  { match: /디럭스|스탠다드|객실|호실|트윈|더블|슈페리어/, type: 'deluxe' },
   { match: /대실|시간/, type: 'dayuse' },
 ];
+const KKUL_STATES = new Set(STATES);
+// 버튼·탭 글자('숙박 판매설정', '객실 설정', '변경')를 객실 이름으로 오인하지 않는다.
+const KKUL_NOT_NAME = /설정|변경|판매|마감|매진|숙박|대실\s*$|^\d/;
 function kkulRoomOf(token) {
-  for (const r of KKUL_ROOMS) if (r.match.test(token)) return r.type;
+  const tok = String(token == null ? '' : token).trim();
+  if (!tok || tok.length > 14 || KKUL_NOT_NAME.test(tok)) return null;
+  for (const r of KKUL_ROOMS) if (r.match.test(tok)) return r.type;
   return null;
 }
 function parseKkulstayCell(lines) {
   const tokens = normLines(lines);
   const products = [];
   let current = null;
+  let pendingState = null; // 객실 이름 앞에 온 상태 배지
+  const counted = (kind, value) => {
+    if (!current) return;
+    const n = toNumber(value);
+    if (n == null) return;
+    if (kind === '잔여' || kind === '재고') current.remaining = n;
+    else current.sold = n;
+  };
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
     const type = kkulRoomOf(tok);
-    if (type && tok.length <= 14) {
-      current = { name: tok, type, state: null, open: null, price: null, remaining: null, sold: null };
+    if (type) {
+      current = { name: tok, type, state: pendingState, open: null, price: null, remaining: null, sold: null };
+      pendingState = null;
       products.push(current);
       continue;
     }
+    // '판매1' / '잔여0' (숫자 붙은 표기)
+    const compact = /^(판매|잔여|재고|예약)\s*([0-9]+)$/.exec(tok);
+    if (compact) { counted(compact[1], compact[2]); continue; }
+    // '판매 1' / '잔여 0' (두 칸 표기)
+    if (/^(판매|잔여|재고|예약)$/.test(tok) && /^[0-9]{1,3}$/.test(tokens[i + 1] || '')) {
+      counted(tok, tokens[i + 1]);
+      i += 1;
+      continue;
+    }
+    if (KKUL_STATES.has(tok)) {
+      if (current && current.state == null) current.state = tok;
+      else pendingState = tok;
+      continue;
+    }
     if (!current) continue;
-    if (STATES.includes(tok)) { current.state = tok; current.open = stateOpen(tok); continue; }
-    const sold = /판매\s*(\d+)/.exec(tok); if (sold) { current.sold = toNumber(sold[1]); continue; }
-    const rem = /잔여\s*(\d+)/.exec(tok); if (rem) { current.remaining = toNumber(rem[1]); continue; }
-    const p = priceOf(tok); if (p != null && current.price == null) { current.price = p; }
+    if (current.price == null) {
+      const p = priceOf(tok);
+      if (p != null) current.price = p;
+    }
   }
   return products.map((p) => ({ ...p, open: p.open == null ? stateOpen(p.state) : p.open }));
 }
@@ -214,7 +247,7 @@ function dayOf(lines, { month } = {}) {
   const tokens = normLines(lines);
   for (const tok of tokens.slice(0, 6)) {
     const cleaned = tok.replace(/\s*\(.*\)\s*$/, '').trim();
-    const m = /^(\d{1,2})(?:\.(\d{1,2}))?$/.exec(cleaned);
+    const m = /^(\d{1,2})(?:\.(\d{1,2}))?(?:일)?$/.exec(cleaned);
     if (m) {
       const d = Number(m[2] || m[1]);
       if (d >= 1 && d <= 31) return d;
