@@ -135,6 +135,11 @@ function normalize(state) {
   if (typeof state.nextMemo !== 'number') state.nextMemo = 1;
   if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
   if (!state.bridge.channels) state.bridge.channels = {};
+  // 채널 파트너센터 '직접 로그인'(noVNC 원격 화면) 상태 — 창이 열려 있는 동안 브리지는 쉰다.
+  if (!state.manualLogin || typeof state.manualLogin !== 'object' || Array.isArray(state.manualLogin)) {
+    state.manualLogin = { active: false, channelId: null, startedAt: null, pid: null, url: null, endedAt: null };
+  }
+  if (typeof state.bridgePaused !== 'boolean') state.bridgePaused = state.manualLogin.active === true;
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;
   if (typeof state.version !== 'number' || state.version < 7) state.version = 7;
   for (const b of state.bookings) {

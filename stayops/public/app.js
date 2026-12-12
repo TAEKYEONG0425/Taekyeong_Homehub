@@ -162,7 +162,17 @@ function renderPartnerAccounts() {
   if (!wrap) return;
   const byId = Object.fromEntries(((partnerStatus && partnerStatus.channels) || []).map(c => [c.id, c]));
   const bridgeOn = Boolean(partnerStatus && partnerStatus.bridge && partnerStatus.bridge.connected);
-  wrap.innerHTML = PARTNER_CHANNELS.map(p => {
+  // 직접 로그인(원격 화면) 창이 열려 있으면 맨 위에 진행 중 안내를 둔다 — 브리지가 쉬고 있다는 사실을 숨기지 않는다.
+  const ml = (partnerStatus && partnerStatus.manualLogin) || null;
+  const mlBanner = ml && ml.active ? `<div class="ml-banner" data-manual-banner="1">
+      <b>🔑 ${manualLoginName(ml.channelId)} 직접 로그인 진행 중</b>
+      <span>${ml.startedAt ? '열린 시각 ' + String(ml.startedAt).replace('T', ' ').slice(5, 16) + ' · ' : ''}브리지 일시 중지</span>
+      <span class="ml-banner-actions">
+        <button type="button" class="btn-ghost" data-manual-open="1">화면 다시 열기</button>
+        <button type="button" class="btn-gold" data-manual-done="1">로그인 완료 · 닫기</button>
+      </span>
+    </div>` : '';
+  wrap.innerHTML = mlBanner + PARTNER_CHANNELS.map(p => {
     const c = byId[p.id] || {};
     const cred = channelCreds[p.id] || {};
     const loginId = cred.loginId || p.loginId || '';
@@ -182,6 +192,7 @@ function renderPartnerAccounts() {
         <button type="button" class="btn-ghost" data-save="${p.id}">저장</button>
         <button type="button" class="btn-ghost" data-check="${p.id}">연결 확인</button>
         <button type="button" class="btn-ghost" data-sync="${p.id}">동기화</button>
+        <button type="button" class="btn-ghost manual-login-btn" data-manual="${p.id}" title="원격 화면에서 직접 로그인 — 브리지와 같은 크롬 프로필에 세션을 남깁니다">🔑 직접 로그인</button>
       </div>
     </div>`;
   }).join('') + `<p class="hint">브리지 상태: ${bridgeOn ? '연결됨' : '끊김'} · 아이디+비밀번호는 <b>haemil 서버 data/channel-secrets.json(권한 600)</b>에만 저장되고 GitHub에는 올라가지 않습니다. 배포 시 data/ 폴더는 제외되어 덮어써지지 않습니다.</p>`;
@@ -246,12 +257,121 @@ function renderPartnerAccounts() {
       } finally { btn.disabled = false; }
     };
   });
+  // 🔑 직접 로그인 — noVNC 원격 화면을 띄우고, 로그인하는 동안 브리지를 멈춘다
+  wrap.querySelectorAll('[data-manual]').forEach(btn => {
+    btn.onclick = () => openManualLogin(btn.dataset.manual);
+  });
+  wrap.querySelectorAll('[data-manual-done]').forEach(btn => {
+    btn.onclick = () => finishManualLogin();
+  });
+  wrap.querySelectorAll('[data-manual-open]').forEach(btn => {
+    btn.onclick = () => showManualLoginModal(ml, ml && ml.channelId);
+  });
 }
 function showSettingsMsg(text, isErr) {
   const el = $('#settingsMsg');
   if (!el) return;
   el.textContent = text;
   el.style.color = isErr ? '#c62828' : '#0d7a4b';
+}
+
+// ---- 채널 직접 로그인(noVNC 원격 화면) ---------------------------------------
+// 왜 필요한가: 놀·네이버·여기어때는 데이터센터 IP·자동 브라우저에 봇 검사(Cloudflare)나 2차 인증을
+// 띄워 저장된 아이디/비밀번호로는 로그인이 막힌다. 사장님이 원격 화면에서 직접 로그인하면 그 세션(쿠키)이
+// 브리지와 **같은 크롬 프로필**에 남아, 이후 실행기 작업이 그 세션을 그대로 쓴다.
+// 창이 열려 있는 동안 서버는 브리지를 멈춘다(state.bridgePaused) — 같은 프로필을 두 크롬이 쓰면 깨진다.
+const MANUAL_LOGIN_VNC = '/vnc/vnc.html?autoconnect=1&resize=scale';
+let manualLoginViewState = null;
+function manualLoginName(id) {
+  if (!id) return '채널';
+  const p = PARTNER_CHANNELS.find(x => x.id === id);
+  if (p) return p.name;
+  return (typeof CHV_META !== 'undefined' && CHV_META[id] && CHV_META[id].name) || id;
+}
+function manualLoginNotify(text, isErr) {
+  showSettingsMsg(text, isErr);
+  if (typeof chvMsg === 'function' && $('#chv2Cards')) chvMsg(text, isErr);
+}
+function showManualLoginModal(view, channelId) {
+  const modal = $('#manualLoginModal');
+  if (!modal) return;
+  manualLoginViewState = view || manualLoginViewState;
+  const id = channelId || (view && view.channelId) || null;
+  const name = manualLoginName(id);
+  const title = $('#manualLoginTitle');
+  if (title) title.textContent = `${name} 직접 로그인`;
+  const started = view && view.startedAt ? String(view.startedAt).replace('T', ' ').slice(5, 16) : '';
+  const hint = $('#manualLoginHint');
+  if (hint) hint.textContent = `원격 화면에서 ${name} 파트너센터에 로그인해 주세요${started ? ` (창 연 시각 ${started})` : ''}. 로그인하는 동안 브리지는 새 작업을 가져가지 않습니다. [로그인 완료 · 닫기]를 누르면 창을 닫고 세션을 1회 확인합니다.`;
+  const url = (view && view.vncUrl ? view.vncUrl.split('?')[0] : MANUAL_LOGIN_VNC.split('?')[0]) + '?autoconnect=1&resize=scale';
+  const frame = $('#manualLoginFrame');
+  if (frame && frame.getAttribute('src') !== url) frame.src = url;
+  const tab = $('#manualLoginOpenTab');
+  if (tab) tab.href = url;
+  const msg = $('#manualLoginMsg');
+  if (msg) msg.textContent = '화면이 안 보이면 서버의 원격 화면(Xvfb :99 + noVNC)이 켜져 있는지 확인해 주세요.';
+  modal.style.display = 'flex';
+}
+function hideManualLoginModal() {
+  const modal = $('#manualLoginModal');
+  if (modal) modal.style.display = 'none';
+  const frame = $('#manualLoginFrame');
+  if (frame) frame.src = 'about:blank';
+}
+async function openManualLogin(channelId) {
+  if (!channelId) return;
+  const name = manualLoginName(channelId);
+  const btn = document.querySelector(`[data-manual="${channelId}"]`);
+  if (btn) btn.disabled = true;
+  manualLoginNotify(`${name}: 직접 로그인 화면을 여는 중…`);
+  try {
+    const r = await api('/api/channels/manual-login/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channelId }),
+    });
+    showManualLoginModal(r, r.channelId || channelId);
+    manualLoginNotify(r.note || `${name}: 직접 로그인 화면을 열었습니다.`);
+    await loadPartnerAccounts();
+  } catch (err) {
+    hideManualLoginModal();
+    manualLoginNotify(`${name}: 직접 로그인 화면을 열지 못했습니다 — ${err.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+// [로그인 완료 · 닫기] — 창을 정상 종료(쿠키 저장)하고 브리지를 재개한 뒤 그 채널을 1회 동기화한다.
+// keep=true 면 화면(모달)만 닫고 창은 열어 둔다 — 브리지는 계속 멈춘 상태로 남는다.
+async function finishManualLogin({ keep = false } = {}) {
+  const view = manualLoginViewState || {};
+  const name = manualLoginName(view.channelId);
+  if (keep) {
+    hideManualLoginModal();
+    manualLoginNotify(`${name}: 창은 열어 둡니다. 브리지는 계속 멈춰 있으니 로그인을 마치면 [로그인 완료 · 닫기]를 눌러 주세요.`);
+    return;
+  }
+  const btn = $('#manualLoginDoneBtn');
+  if (btn) btn.disabled = true;
+  const msg = $('#manualLoginMsg');
+  if (msg) msg.textContent = '창을 닫고 쿠키를 저장하는 중…';
+  try {
+    const r = await api('/api/channels/manual-login/stop', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sync: true }),
+    });
+    hideManualLoginModal();
+    manualLoginViewState = null;
+    const queued = r.sync && r.sync.queued ? ` · 세션 확인 ${r.sync.queued}건 큐에 넣음` : '';
+    manualLoginNotify(`${name}: 직접 로그인 창을 닫았습니다${queued}. 브리지를 다시 재개합니다.`);
+    await loadPartnerAccounts();
+    if (typeof loadChannelLive === 'function') loadChannelLive().catch(() => {});
+  } catch (err) {
+    manualLoginNotify(`${name}: 직접 로그인 창을 닫지 못했습니다 — ${err.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+if ($('#manualLoginDoneBtn')) $('#manualLoginDoneBtn').onclick = () => finishManualLogin();
+if ($('#manualLoginKeepBtn')) $('#manualLoginKeepBtn').onclick = () => finishManualLogin({ keep: true });
+if ($('#manualLoginModal')) {
+  $('#manualLoginModal').onclick = (e) => { if (e.target.id === 'manualLoginModal') finishManualLogin({ keep: true }); };
 }
 function renderBridgeStatus(bridge) {
   const el = $('#bridgeStatus');
@@ -3474,13 +3594,15 @@ function renderChvCards() {
     const retryText = chvRetryLabel(ch, st);
     const retryAria = `${meta.name} ${st.action === 'refresh' ? '현황 새로고침' : '다시 로그인'}`;
     const retryBtn = `<button type="button" class="chv2-retry${chvRefreshBusy[ch] ? ' busy' : ''}" data-refresh="${ch}"${chvRefreshBusy[ch] ? ' disabled aria-busy="true"' : ''} aria-label="${retryAria}" title="${retryAria}">${retryText}</button>`;
+    // 🔑 카드에서 바로 원격 화면을 열어 직접 로그인 — 자동 로그인이 봇 검사·2차 인증에 막힌 때.
+    const manualBtn = `<button type="button" class="chv2-manual" data-manual-login="${ch}" aria-label="${meta.name} 직접 로그인 화면 열기" title="원격 화면에서 직접 로그인(브리지와 같은 크롬 프로필)">🔑 직접 로그인</button>`;
     return `<article class="chv2-ch" data-ch="${ch}">`
       + `<div class="chv2-chhead">`
       + `<span class="chv2-brand" style="background:${meta.color};color:${meta.fg}">${meta.name}</span>`
       + chvStateText(open, Boolean(liveCh))
       + chvSwitchHtml(ch, open)
       + `</div><div class="chv2-rows">${rows}</div>`
-      + `<div class="chv2-chfoot">${foot.join('')}${retryBtn}</div>`
+      + `<div class="chv2-chfoot">${foot.join('')}${manualBtn}${retryBtn}</div>`
       + `</article>`;
   }).join('');
   wrap.innerHTML = html;
@@ -3694,6 +3816,8 @@ function chvBindOnce() {
       if (pr) { chvOpenPrice(pr.dataset.priceCh, pr.dataset.priceType); return; }
       const rf = e.target.closest('button[data-refresh]');
       if (rf) { chvRefreshChannel(rf.dataset.refresh); return; }
+      const mlin = e.target.closest('button[data-manual-login]');
+      if (mlin) { openManualLogin(mlin.dataset.manualLogin); return; }
     });
   }
 }

@@ -223,6 +223,7 @@ function persist() {
   // 저장이 끝났으니 다른 화면에 알린다 — SSE가 없거나 실패해도 저장은 그대로 성공이다.
   try { broadcastStateChanged(); } catch (_) { /* 알림 실패는 무시 */ }
 }
+
 // ---- 구글 캘린더 일반 일정(예약이 아닌 일정) ---------------------------------
 // lib/calevents.js 가 골라 담은 일정을 state.generalEvents 에 저장하고,
 // 선택한 날짜에 걸리는 것만 API·화면에 돌려준다.
@@ -351,7 +352,75 @@ const channelSites = require('./lib/channels/executor/sites');
 const channelStatusText = require('./lib/channels/status-text');
 // 자동 세션 유지(keep-alive) — 정상 세션 채널만 주기적으로 sync 해 만료를 막는다.
 const channelKeepAlive = require('./lib/channels/keepalive');
+// 채널 파트너센터 '직접 로그인' 창(원격 화면 noVNC) — 브리지와 같은 크롬 프로필을 쓴다.
+const manualLogin = require('./lib/channels/manual-login');
 const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
+
+// ---- 직접 로그인(noVNC 원격 화면) ------------------------------------------
+// 브리지와 '같은' 크롬 프로필(data/browser/<채널>)에 사장님이 직접 로그인하는 창을 띄운다.
+// 창이 열려 있는 동안에는 state.bridgePaused 로 브리지가 새 작업을 claim하지 못하게 한다
+// (같은 프로필을 두 크롬이 동시에 쓰면 Chromium 잠금 때문에 깨진다).
+function newManualLoginState(extra = {}) {
+  return { active: false, channelId: null, startedAt: null, pid: null, url: null, endedAt: null, ...extra };
+}
+if (!state.manualLogin || typeof state.manualLogin !== 'object') state.manualLogin = newManualLoginState();
+if (typeof state.bridgePaused !== 'boolean') state.bridgePaused = state.manualLogin.active === true;
+const manualLoginManager = manualLogin.createManager({
+  dataDir: process.env.STAYOPS_DATA_DIR ? path.resolve(process.env.STAYOPS_DATA_DIR) : path.join(__dirname, 'data'),
+  // 테스트·크롬 없는 환경: STAYOPS_MANUAL_LOGIN_FAKE=1 이면 가짜 프로세스로 API만 검증한다.
+  spawn: process.env.STAYOPS_MANUAL_LOGIN_FAKE === '1' ? manualLogin.createFakeSpawn() : undefined,
+  log: (m) => console.log(`[stayops][manual-login]${m}`),
+});
+// 서버를 다시 켰을 때: state.json 의 pid 가 아직 그 채널 프로필의 크롬이면 이어서 관리하고,
+// 아니면(창이 이미 닫혔거나 pid 가 재사용됨) 상태를 내려 브리지를 다시 재개한다.
+(function reconcileManualLoginAtBoot() {
+  const saved = state.manualLogin || {};
+  if (!saved.active) return;
+  const adopted = manualLoginManager.adopt(saved);
+  if (adopted.active) return;
+  state.manualLogin = newManualLoginState({
+    endedAt: new Date().toISOString(),
+    endedReason: adopted.reason || 'gone',
+    note: '서버를 다시 켰을 때 직접 로그인 창이 없어 정리했습니다.',
+  });
+  state.bridgePaused = false;
+  persist();
+})();
+// 상태를 읽을 때 실제 프로세스와 state.json 을 맞춘다 — 창이 스스로 닫혔으면 1회 저장하고 브리지를 재개한다.
+function syncManualLogin() {
+  const run = manualLoginManager.status();
+  if (run.active) return run;
+  const saved = state.manualLogin || {};
+  if (saved.active) {
+    state.manualLogin = newManualLoginState({
+      endedAt: new Date().toISOString(),
+      endedReason: 'window_closed',
+      note: '직접 로그인 창이 닫혀 브리지를 다시 재개했습니다.',
+    });
+    state.bridgePaused = false;
+    persist();
+  }
+  return run;
+}
+function manualLoginView(run = null) {
+  const r = run || syncManualLogin();
+  const active = Boolean(r.active);
+  return {
+    active,
+    channelId: active ? r.channelId : null,
+    label: active ? r.label : null,
+    url: active ? r.url : null,
+    vncUrl: r.vncUrl || manualLogin.VNC_URL,
+    startedAt: active ? r.startedAt : null,
+    pid: active ? r.pid : null,
+    display: r.display || null,
+    // 크롬에 넘긴 X 인증 파일 — 화면이 검게 나올 때 원인을 찾는 데 쓴다.
+    xauthority: active ? (r.xauthority || null) : null,
+    profile: active ? r.profile : null,
+    bridgePaused: active,
+    lastExit: r.lastExit || null,
+  };
+}
 
 // ---- Helpers ---------------------------------------------------------------
 // 날짜 계산은 lib/dates.js로 통일한다(로컬 성분 기반, KST 안전).
@@ -1597,10 +1666,14 @@ const server = http.createServer(async (req, res) => {
     });
     if (p === '/api/channels/status' && req.method === 'GET') {
       const today = url.searchParams.get('date') || businessToday();
+      // 직접 로그인 창이 열려 있으면 브리지는 쉬는 중이다 — 화면이 그 사실을 보여 줄 수 있게 함께 준다.
+      const manual = manualLoginView();
       return send(res, 200, {
         ok: true,
         today,
         autoCloseChannels: Boolean(settings.autoCloseChannels),
+        bridgePaused: manual.active,
+        manualLogin: manual,
         bridge: {
           bridgeId: state.bridge.bridgeId,
           lastSeenAt: state.bridge.lastSeenAt,
@@ -1617,6 +1690,119 @@ const server = http.createServer(async (req, res) => {
             ...st,
           };
         }),
+      });
+    }
+    // ---- 채널 파트너센터 '직접 로그인' (noVNC 원격 화면) -------------------------
+    // 봇 검사·2차 인증 때문에 자동 로그인이 막힐 때, 사장님이 원격 화면을 보며 직접 로그인한다.
+    // 창은 브리지와 같은 크롬 프로필(data/browser/<채널>)을 쓰므로, 로그인 뒤 쿠키를 브리지가 이어받는다.
+    // 창이 열려 있는 동안 state.bridgePaused=true → 브리지(worker)는 새 작업을 claim하지 않는다.
+    if (p === '/api/channels/manual-login/status' && req.method === 'GET') {
+      return send(res, 200, {
+        ok: true,
+        ...manualLoginView(),
+        channels: manualLogin.CHANNEL_IDS.map((id) => ({ id, name: manualLogin.LABELS[id], url: manualLogin.LOGIN_URLS[id] })),
+        note: '직접 로그인 창이 열려 있는 동안 브리지는 새 작업을 가져가지 않습니다. [로그인 완료 · 닫기]를 누르면 창을 닫고 그 채널을 1회 동기화합니다.',
+      });
+    }
+    if (p === '/api/channels/manual-login/start' && req.method === 'POST') {
+      const body = await readJson(req);
+      const channelId = String(body.channelId || '').trim();
+      if (!manualLogin.CHANNEL_IDS.includes(channelId)) {
+        return send(res, 400, {
+          ok: false, code: 'bad_channel',
+          error: `직접 로그인을 열 수 없는 채널입니다: ${channelId || '(없음)'}`,
+          channels: manualLogin.CHANNEL_IDS.map((id) => ({ id, name: manualLogin.LABELS[id] })),
+        });
+      }
+      // 1) 먼저 브리지를 세운다 — 실행 중인 작업이 프로필을 놓을 시간을 주려는 것.
+      const wasActive = Boolean((state.manualLogin || {}).active);
+      const prev = state.manualLogin || null;
+      state.bridgePaused = true;
+      state.manualLogin = newManualLoginState({ active: true, channelId, startedAt: new Date().toISOString(), url: manualLogin.LOGIN_URLS[channelId] });
+      persist();
+      let result;
+      try {
+        result = await manualLoginManager.start({ channelId, waitMs: body.waitMs });
+      } catch (err) {
+        result = { ok: false, code: 'start_failed', error: `직접 로그인 창을 열지 못했습니다: ${err.message}` };
+      }
+      if (!result.ok) {
+        // 창을 못 열었으면 브리지를 다시 재개한다(멈춘 채로 두지 않는다).
+        state.manualLogin = newManualLoginState({
+          active: wasActive && prev ? true : false,
+          channelId: wasActive && prev ? prev.channelId : null,
+          startedAt: wasActive && prev ? prev.startedAt : null,
+          pid: wasActive && prev ? prev.pid : null,
+          endedAt: wasActive ? null : new Date().toISOString(),
+          error: result.error || null,
+        });
+        state.bridgePaused = Boolean(state.manualLogin.active);
+        persist();
+        const code = result.code === 'profile_locked' ? 409 : (result.code === 'bad_channel' ? 400 : 500);
+        return send(res, code, {
+          ok: false, code: result.code || 'start_failed', error: result.error,
+          hint: result.hint || (result.code === 'profile_locked' ? '브리지가 그 채널 프로필로 작업 중입니다. 20초쯤 뒤 다시 눌러 주세요.' : null),
+          chromePath: manualLoginManager.chromePath, display: manualLoginManager.display,
+          profile: result.profile || null, lock: result.lock || null, xauthority: result.xauthority || null,
+          ...manualLoginView(),
+        });
+      }
+      state.manualLogin = newManualLoginState({
+        active: true, channelId, startedAt: result.startedAt, pid: result.pid, url: result.url,
+      });
+      state.bridgePaused = true;
+      persist();
+      return send(res, 200, {
+        ok: true, reused: Boolean(result.reused),
+        ...manualLoginView(),
+        note: result.reused
+          ? `${manualLogin.LABELS[channelId]} 직접 로그인 창이 이미 열려 있습니다. 화면에서 로그인한 뒤 [로그인 완료 · 닫기]를 눌러 주세요.`
+          : `${manualLogin.LABELS[channelId]} 직접 로그인 창을 열었습니다. 원격 화면에서 로그인한 뒤 [로그인 완료 · 닫기]를 누르면 쿠키가 브리지 프로필에 저장됩니다.`,
+      });
+    }
+    if (p === '/api/channels/manual-login/stop' && req.method === 'POST') {
+      const body = await readJson(req);
+      // 기본은 '로그인 완료'로 본다 — 창을 닫고 그 채널을 1회 동기화해 새 세션을 확인한다.
+      // body.sync === false 로 끄면 닫기만 한다.
+      const wantSync = body.sync !== false;
+      const before = state.manualLogin || {};
+      let stopped;
+      try {
+        stopped = await manualLoginManager.stop({ waitMs: body.waitMs, reason: 'user' });
+      } catch (err) {
+        stopped = { ok: false, error: err.message };
+      }
+      const channelId = stopped.channelId || before.channelId || null;
+      state.manualLogin = newManualLoginState({
+        channelId,
+        endedAt: new Date().toISOString(),
+        endedReason: 'user',
+        last: { pid: stopped.pid || null, flushed: stopped.flushed !== false, forced: stopped.forced === true },
+      });
+      state.bridgePaused = false;
+      persist();
+      // 창을 닫았으니 그 채널을 한 번 읽어 새 세션이 실제로 잡혔는지 확인한다.
+      let syncOut = null;
+      if (wantSync && channelId) {
+        const adapter = channels.byId(channelId);
+        if (adapter) {
+          const r = queue.createJobs(state, {
+            channels: [adapter], action: 'sync', date: businessToday(), approved: true,
+            requestedBy: 'manual-login', note: '직접 로그인 완료 후 세션 확인',
+          });
+          persist();
+          syncOut = { queued: r.created.length, jobs: r.created, skipped: r.skipped };
+        }
+      }
+      return send(res, 200, {
+        ok: stopped.ok !== false,
+        error: stopped.error || null,
+        ...manualLoginView(),
+        stopped: { channelId, pid: stopped.pid || null, flushed: stopped.flushed !== false, forced: stopped.forced === true, alreadyStopped: Boolean(stopped.alreadyStopped) },
+        sync: syncOut,
+        note: stopped.alreadyStopped
+          ? '직접 로그인 창이 이미 닫혀 있었습니다. 브리지를 다시 재개했습니다.'
+          : `${channelId ? manualLogin.LABELS[channelId] + ' ' : ''}직접 로그인 창을 닫았습니다${syncOut && syncOut.queued ? ' · 세션 확인을 큐에 넣었습니다' : ''}. 브리지를 다시 재개합니다.`,
       });
     }
     // ---- 5개 예약처 실시간 현황(읽기 연동 결과) -------------------------------
@@ -1974,6 +2160,15 @@ const server = http.createServer(async (req, res) => {
     // 브리지: 작업 가져가기 → heartbeat → complete
     if (p.startsWith('/api/channels/jobs/') && p.endsWith('/claim') && req.method === 'POST') {
       if (!bridgeAuthed()) return needBridge();
+      // 직접 로그인 창이 브리지와 같은 크롬 프로필을 쓰고 있다 — 창을 닫을 때까지 claim을 막는다.
+      const pause = manualLoginView();
+      if (pause.active) {
+        return send(res, 409, {
+          ok: false, code: 'bridge_paused',
+          error: `${pause.label || pause.channelId} 직접 로그인 중입니다. 로그인 창을 닫은 뒤 다시 시도하세요.`,
+          manualLogin: pause,
+        });
+      }
       const id = p.split('/')[4];
       const body = await readJson(req);
       try {
