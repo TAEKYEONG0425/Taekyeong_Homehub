@@ -1,0 +1,7 @@
+# 빌드 결과물 — Actions Artifact 로만 나눠 줍니다.
+HaemilViewer.exe
+dist/
+
+# 프런트 PC 에서만 쓰는 설정·기억 파일 (토큰이 들어 있으므로 절대 커밋하지 않습니다)
+viewer.json
+window.json

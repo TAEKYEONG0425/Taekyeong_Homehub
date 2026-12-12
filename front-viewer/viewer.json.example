@@ -1,0 +1,9 @@
+{
+  "serverWsUrl": "wss://stayops.193-123-164-212.sslip.io/api/front-viewer/ws",
+  "token": "여기에-서버-토큰-STAYOPS_FRONT_VIEWER_TOKEN-과-같은-값",
+  "forceEveryMs": 2500,
+  "slots": {
+    "smp": { "titleMatch": "SMP", "width": 720, "height": 450, "maxFps": 4, "quality": 62 },
+    "cctv": { "titleMatch": "6-3F", "width": 640, "height": 360, "maxFps": 3, "quality": 56 }
+  }
+}
