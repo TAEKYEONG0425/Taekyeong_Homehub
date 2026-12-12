@@ -154,11 +154,24 @@ test('16개 초과: 17번째 예약은 오버부킹 표시 (초과분만)', asyn
 });
 
 test('조기 퇴실: 퇴실하면 닫혔던 채널 다시 열기', async () => {
-  const today = new Date().toISOString().slice(0, 10);
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-  // 시드에 오늘(2026-12-11) 예약 2건이 있어 13건만 더 채우면 15개가 된다
-  const made = await fillRooms(today, tomorrow, 13, 0);
-  assert.equal(made.length, 13);
+  // 영업일 '오늘'과 그날 이미 잡혀 있는 예약 수를 서버에서 받아, 15실이 되도록만 채운다.
+  // (예전에는 UTC 날짜 + 고정 13건이라 실행 시각·시드에 따라 16실이 되어 실패했다.)
+  const st = await api('/api/status');
+  const today = st.body.today;
+  const tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10);
+  const all = await api('/api/bookings');
+  const occupied = (all.body || []).filter((b) => b.status === 'confirmed' && b.kind !== 'dayuse' && b.checkIn <= today && b.checkOut > today);
+  let freeDlx = 14 - occupied.filter((b) => b.typeId === 'DLX').length;
+  let freeMini = 2 - occupied.filter((b) => b.typeId === 'MINI').length;
+  const made = [];
+  while (occupied.length + made.length < 15 && (freeDlx > 0 || freeMini > 0)) {
+    const useDlx = freeDlx > 0;
+    const one = await fillRooms(today, tomorrow, useDlx ? 1 : 0, useDlx ? 0 : 1);
+    if (useDlx) freeDlx -= 1; else freeMini -= 1;
+    made.push(...one);
+  }
+  assert.equal(occupied.length + made.length, 15, '오늘 15실을 채운다');
+  assert.equal(made.length, 15 - occupied.length);
   const blocks = await api('/api/channels/blocks?date=' + today);
   assert.equal(blocks.body.active.length, 1, '오늘 예약 15개면 차단돼야 함');
   // 한 방 입실 후 조기 퇴실

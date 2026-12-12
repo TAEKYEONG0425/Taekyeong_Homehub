@@ -43,7 +43,9 @@ const bridgeGet = (p) => api(p, { headers: { 'x-stayops-bridge': TOKEN } });
 before(async () => { await startServer(); });
 after(async () => { await stopServer(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
-const TODAY = '2026-12-11';
+// 영업일 기준 '오늘' — 11시에 날짜가 넘어가므로 실행 시각에 따라 달라진다.
+// (예전에는 '2026-12-11' 고정이라 12-12 11시가 지나자 서버의 오늘과 어긋나 실패했다.)
+const TODAY = require('../public/business-day').businessToday();
 
 test('채널 상태: 5개 채널이 순서대로 오고 모두 기본 미연결', async () => {
   const { status, body } = await api('/api/channels/status');
