@@ -2673,8 +2673,7 @@ function fmtCollectedAt(iso) {
 function fmtNextAutoRun(s) {
   if (!s || !s.nextRunAt) return '';
   return fmtCollectedAt(s.nextRunAt);
-}
-function renderCompMeta() {
+}function renderCompMeta() {
   const el = $('#compMeta');
   if (!el) return;
   const m = compSummaryData && compSummaryData.meta;
@@ -2689,9 +2688,9 @@ function renderCompMeta() {
     `평일 ${m.dates.weekday} · 금 ${m.dates.friday} · 토 ${m.dates.saturday} · 당일 ${m.dates.sameDay}`,
     `반경 ${compSummaryData.radiusKm}km 경쟁 ${compSummaryData.inRadiusCount}곳`,
   ];
-  // 매일 17:00 KST 자동 수집 — 다음에 언제 긁어오는지 함께 보여 준다.
+  // 매일 17:00 KST 자동 수집 — 오늘 17:00이면 군더더기 없이, 다른 날이면 '다음 …'을 붙인다.
   const nextAuto = fmtNextAutoRun(compSchedule);
-  parts.push(nextAuto ? `매일 17:00 자동 수집 (다음 ${nextAuto})` : '매일 17:00 자동 수집');
+  parts.push(nextAuto && nextAuto !== '오늘 17:00' ? `매일 17:00 자동 수집 (다음 ${nextAuto})` : '매일 17:00 자동 수집');
   const ours = compSummaryData.ourListing;
   if (ours && ours.listingName) parts.push(`우리 매물 ‘${escHtml(ours.listingName)}’ (여기어때)`);
   if (m.lastError) parts.push(`<span style="color:#c62828">마지막 새로고침 실패: ${escHtml(m.lastError)}</span>`);
