@@ -6,6 +6,8 @@
 //  · 차트는 경쟁 10곳 + 우리(해밀스테이) 한 곳을 한 줄에 나란히 그린다.
 //    우리 막대는 항상 첫 칸(cls: 'ours')이고, 가격이 없으면 디럭스 기본가를 쓴다.
 //  · 탭(평일 / 금·토 주말 / 당일)은 같은 숙소를 다른 날짜 가격으로 본다.
+//  · 표의 당일 칸에는 서버가 준 당일 현황을 붙인다 — 만실은 '만실', 잔여 객실 숫자가
+//    있으면 'N실 남음' 배지(활성 탭과 상관없이 당일 기준). 숫자가 없으면 아무것도 안 붙인다.
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -27,6 +29,15 @@
     const m = distanceM(c);
     if (m == null) return '—';
     return m < 1000 ? m + 'm' : (m / 1000).toFixed(2) + 'km';
+  }
+  // 오늘 현황 배지: 만실(예약 불가) → '만실', 잔여 객실 숫자가 있으면 'N실 남음', 아니면 null.
+  //  · 서버가 준 todaySoldOut / todayRemainCount 만 본다 — 숫자를 지어내지 않는다.
+  function todayBadge(c) {
+    if (!c) return null;
+    if (c.todaySoldOut === true) return { kind: 'soldout', text: '만실' };
+    const n = c.todayRemainCount;
+    if (typeof n === 'number' && Number.isFinite(n) && n >= 1) return { kind: 'remain', text: n + '실 남음' };
+    return null;
   }
   // 막대 이름은 '동성로 '·'대구 ' 접두어를 떼어 짧게 (전체 이름은 title에)
   function shortName(name) {
@@ -70,7 +81,25 @@
     });
     for (const c of rows) {
       const p = priceOf(c, mode);
-      if (p == null) continue; // 가격 미확인 숙소는 막대를 만들지 않는다(— 만 남는다)
+      if (p == null) {
+        // 당일 탭에서 오늘 만실인 곳은 '만실' 막대로 자리를 남긴다(숫자 없음 — 지어내지 않는다).
+        if (mode === 'sameDay' && c.todaySoldOut === true) {
+          bars.push({
+            kind: 'competitor',
+            id: c.id,
+            name: c.name,
+            label: shortName(c.name),
+            sub: distanceText(c),
+            price: null,
+            soldOut: true,
+            note: '만실',
+            pct: 0,
+            cls: 'soldout',
+          });
+        }
+        continue; // 가격 미확인 숙소는 막대를 만들지 않는다(— 만 남는다)
+      }
+      const badge = todayBadge(c);
       bars.push({
         kind: 'competitor',
         id: c.id,
@@ -78,6 +107,8 @@
         label: shortName(c.name),
         sub: distanceText(c),
         price: p,
+        // 당일 탭에서만 오늘 현황(만실/잔여)을 막대에 적는다 — 다른 탭 가격과 섞이지 않게.
+        note: mode === 'sameDay' && badge && badge.kind === 'remain' ? badge.text : null,
         cls: c.inRadius === false ? 'out' : '',
       });
     }
@@ -86,6 +117,7 @@
     return { bars, max, avg: stats && stats.avg != null ? stats.avg : null, ours };
   }
   // 표 모델: 모든 경쟁 숙소(가격이 없어도 행은 남긴다). diff는 활성 탭 가격 − 우리 가격.
+  //  todayBadge: 당일 칸에 붙일 '만실'/'N실 남음' 배지(활성 탭과 무관 — 당일 현황이라서).
   function tableModel(comps, { mode = 'weekday', ourListing = null, fallbackPrice = null } = {}) {
     const ours = ourPrice(ourListing, mode, fallbackPrice);
     return sortByDistance(comps).map((c) => {
@@ -100,12 +132,15 @@
         sameDay: priceOf(c, 'sameDay'),
         active: price,
         diff: price == null || ours == null ? null : price - ours,
+        todaySoldOut: c.todaySoldOut === true,
+        todayRemainCount: typeof c.todayRemainCount === 'number' ? c.todayRemainCount : null,
+        todayBadge: todayBadge(c),
         outOfRadius: c.inRadius === false,
       };
     });
   }
   return {
     MODES, MODE_LABEL, priceOf, distanceM, distanceText, shortName, sortByDistance,
-    statCards, ourPrice, chartModel, tableModel,
+    statCards, ourPrice, chartModel, tableModel, todayBadge,
   };
 });

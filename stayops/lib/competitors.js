@@ -7,8 +7,14 @@
 //     숙박 판매가와 좌표를 받아 온다.
 //   · 거리는 해밀스테이 실제 좌표(카카오 지오코딩, 35.857182, 128.597381)와
 //     여기어때가 준 숙소 좌표 사이의 haversine 직선거리로 계산한다(단위 m).
-//   · 가격을 못 받은 숙소는 후보에서 빼고, 4개 날짜 가격이 모두 있는
+//   · 가격을 못 받은 숙소는 후보에서 빼고, 평일·금·토 3개 날짜 가격이 있는
 //     가장 가까운 모텔·호텔 10곳을 경쟁 숙소로 쓴다 — 빈 칸(—)을 만들지 않는다.
+//   · 당일(sameDay)만 만실인 곳도 후보로 남긴다(가까운 경쟁 숙소가 오늘 예약 불가
+//     인 것도 영업 판단에 중요하다). 당일 가격은 null, todaySoldOut: true로 두고
+//     화면에는 '만실' 배지로 보인다. 만실 판정은 숙박 상품이 판매 중(SALE)이고
+//     가격이 있는지로 본다 — isReservation:false 만으로 단정하지 않는다(아래 주석 참고).
+//     잔여 객실 문구('이 가격으로 남은 객실 2개')의 숫자는 todayRemainCount로 꺼내
+//     '2실 남음' 배지로 쓴다(숫자가 없으면 null).
 //   · 해밀스테이 자기 매물(같은 좌표의 '동성로 해밀스테이')도 같은 API에서 찾아
 //     '우리 가격'으로 쓴다. 못 찾으면 디럭스 기본가(CONFIG)를 기준선으로 쓴다.
 //   · 수집이 실패하면 저장돼 있던 마지막 실데이터를 그대로 유지한다
@@ -109,12 +115,30 @@ function parseSearchPayload(json) {
   };
 }
 
+// '이 가격으로 남은 객실 2개' → 2. 숫자가 없으면 null(여유 있음·비공개 — 지어내지 않는다).
+function parseRemainCount(text) {
+  if (text == null) return null;
+  const s = String(text);
+  const m = /(\d+)\s*(?:개|실)/.exec(s) || /(\d+)/.exec(s);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 // 숙소 한 건 → 수집 항목. 숙박(1박) 판매가만 쓴다(대실 가격은 비교 대상이 아니다).
+// soldOut: 그 날짜에 숙박 판매가 불가(만실)인지 — 숙박 상품이 없음(대실만), 가격이 없음,
+//          판매 상태가 SALE이 아님(NONE/CLOSED) 중 하나.
+//  · isReservation === false 만으로 만실이라고 하지 않는다: 실제 응답에 isReservation:false
+//    인데 숙박 가격과 잔여 객실이 살아 있는 매물이 있다(2026-12-12 '동성로 멜로우' —
+//    대실 status NONE, 숙박 99,000원 · 1실 남음). 그런 곳은 판매 중으로 본다.
+//    isReservation 값도 그대로 담아 둔다(만실로 단정하지 않기 위한 근거).
 function mapItemToRecord(it) {
   const meta = (it && it.meta) || {};
   const loc = meta.location || {};
   const stay = (it.room && it.room.stay) || null;
   const price = stay && stay.price ? stay.price : null;
+  const status = stay && typeof stay.status === 'string' ? stay.status : null;
+  const soldOut = !stay || !price || (status != null && status !== 'SALE');
   const sale = price ? (Number(price.discountPrice) || Number(price.totalPrice) || null) : null;
   const list = price ? (Number(price.totalPrice) || null) : null;
   return {
@@ -128,6 +152,9 @@ function mapItemToRecord(it) {
     review: meta.review && typeof meta.review.rate === 'number' ? { rate: meta.review.rate, count: meta.review.count || 0 } : null,
     roomName: stay && stay.name ? stay.name : null,
     remain: stay && stay.label && stay.label.remain ? stay.label.remain : null,
+    remainCount: parseRemainCount(stay && stay.label && stay.label.remain),
+    isReservation: it && typeof it.isReservation === 'boolean' ? it.isReservation : null,
+    soldOut,
     salePrice: sale,
     listPrice: list,
   };
@@ -190,14 +217,16 @@ function withDistance(rec) {
   return { ...rec, distanceM: Math.round(km * 1000), distanceKm: Math.round(km * 100) / 100 };
 }
 
-// 4개 날짜 가격이 모두 있고 모텔/호텔인 곳만, 가까운 순서로 maxCompetitors곳.
+// 평일·금·토 가격이 있고 모텔/호텔인 곳만, 가까운 순서로 maxCompetitors곳.
+// 당일 가격은 없어도 된다 — 오늘만 만실인 가까운 숙소도 표에서 '만실' 배지로 보여야 하므로,
+// 당일 판매 불가(todaySoldOut)는 후보에서 빼지 않는다(당일 통계에서는 null로 자연히 빠진다).
 // 같은 건물이 모텔·호텔 두 매물로 중복 등록된 경우(이름 정규화 같음 또는 25m 이내)는 하나만 남긴다.
 function pickCompetitors(records, { radiusKm = COLLECTOR.radiusKm, max = COLLECTOR.maxCompetitors } = {}) {
   const near = records
     .map(withDistance)
     .filter((r) => r.distanceM != null && r.distanceM <= radiusKm * 1000)
     .filter((r) => /모텔|호텔/.test(r.grade || ''))
-    .filter((r) => r.prices.sameDay && r.prices.weekday && r.prices.friday && r.prices.saturday)
+    .filter((r) => r.prices.weekday && r.prices.friday && r.prices.saturday)
     .sort((a, b) => a.distanceM - b.distanceM || a.name.localeCompare(b.name, 'ko'));
   const kept = [];
   for (const r of near) {
@@ -217,14 +246,18 @@ function toCompetitor(r, dates, collectedAt) {
   const weekday = roundWon(r.prices.weekday);
   const friday = roundWon(r.prices.friday);
   const saturday = roundWon(r.prices.saturday);
-  const sameDay = roundWon(r.prices.sameDay);
+  const todaySoldOut = r.todaySoldOut === true;
+  // 만실로 판정된 날은 가격도 null로 둔다 — '만실'과 '99,000원'이 같이 보이면 안 된다.
+  const sameDay = todaySoldOut ? null : roundWon(r.prices.sameDay);
+  const todayRemainCount = !todaySoldOut && typeof r.todayRemainCount === 'number' ? r.todayRemainCount : null;
+  const todayRemainText = todaySoldOut ? null : (r.todayRemainText || null);
   const weekend = friday && saturday ? Math.round((friday + saturday) / 2) : (friday || saturday || null);
   const priceNote = [
     `여기어때 실시간 판매가 — 평일(${dates.weekday.checkIn}) ${weekday ? weekday.toLocaleString('ko-KR') + '원' : '확인 불가'}`,
     `금(${dates.friday.checkIn}) ${friday ? friday.toLocaleString('ko-KR') + '원' : '—'}·토(${dates.saturday.checkIn}) ${saturday ? saturday.toLocaleString('ko-KR') + '원' : '—'} 평균을 주말가로`,
-    `당일(${dates.sameDay.checkIn}) ${sameDay ? sameDay.toLocaleString('ko-KR') + '원' : '—'}`,
+    `당일(${dates.sameDay.checkIn}) ${todaySoldOut ? '만실(당일 예약 불가)' : (sameDay ? sameDay.toLocaleString('ko-KR') + '원' : '—')}`,
+    todayRemainCount != null ? `오늘 남은 객실 ${todayRemainCount}개` : null,
     r.roomName ? `최저가 객실: ${r.roomName}` : null,
-    r.remain || null,
   ].filter(Boolean).join(' · ');
   return {
     id: 'YG' + r.id,
@@ -240,6 +273,10 @@ function toCompetitor(r, dates, collectedAt) {
     distanceMethod: 'haversine',
     distanceNote: `해밀스테이(${HAEMIL.lat.toFixed(6)}, ${HAEMIL.lon.toFixed(6)})와 여기어때 숙소 좌표의 직선거리`,
     prices: { weekday, weekend, sameDay, friday, saturday },
+    // 당일 현황: 만실 여부와 잔여 객실 수(문구에 숫자가 없으면 null — 지어내지 않는다)
+    todaySoldOut,
+    todayRemainCount,
+    todayRemainText,
     priceNote,
     roomName: r.roomName,
     sourceName: COLLECTOR.sourceName,
@@ -268,8 +305,17 @@ async function collectCompetitors(opts = {}) {
     const got = await collectBucket(bucket, opts);
     perDate[key] = { checkIn: bucket.checkIn, checkOut: bucket.checkOut, count: got.size };
     for (const [id, rec] of got) {
-      const acc = priceById.get(id) || { sameDay: null, weekday: null, friday: null, saturday: null };
+      const acc = priceById.get(id) || {
+        sameDay: null, weekday: null, friday: null, saturday: null,
+        sameDaySoldOut: false, sameDayRemainText: null, sameDayRemainCount: null,
+      };
       acc[key] = rec.salePrice;
+      // 당일 만실·잔여 객실은 '당일(sameDay)' 조회에서 본 값만 쓴다.
+      if (key === 'sameDay') {
+        acc.sameDaySoldOut = rec.soldOut === true;
+        acc.sameDayRemainText = rec.remain || null;
+        acc.sameDayRemainCount = rec.remainCount == null ? null : rec.remainCount;
+      }
       priceById.set(id, acc);
       if (!base.has(id) || (!base.get(id).lat && rec.lat)) base.set(id, rec);
     }
@@ -277,7 +323,13 @@ async function collectCompetitors(opts = {}) {
 
   const records = [...base.values()].map((rec) => {
     const p = priceById.get(rec.id) || {};
-    return { ...rec, prices: { sameDay: p.sameDay ?? null, weekday: p.weekday ?? null, friday: p.friday ?? null, saturday: p.saturday ?? null } };
+    return {
+      ...rec,
+      prices: { sameDay: p.sameDay ?? null, weekday: p.weekday ?? null, friday: p.friday ?? null, saturday: p.saturday ?? null },
+      todaySoldOut: p.sameDaySoldOut === true,
+      todayRemainText: p.sameDayRemainText ?? null,
+      todayRemainCount: p.sameDayRemainCount ?? null,
+    };
   });
 
   // 우리 매물: 해밀스테이 좌표와 거의 같은 곳의 '동성로 해밀스테이'
@@ -409,14 +461,23 @@ function competitorSummary(list, radiusKm, opts = {}) {
   const r = Number(radiusKm) || COLLECTOR.radiusKm;
   const enriched = enrichCompetitors(list, r, opts.ours);
   const noPrice = enriched.filter((c) => MODES.every((m) => c.prices?.[m] == null));
+  const inRadius = enriched.filter((c) => c.inRadius === true);
+  // 당일 현황 — 표의 '만실'·'N실 남음' 배지와 같은 기준.
+  const soldOutToday = inRadius.filter((c) => c.todaySoldOut === true);
+  const lowRemain = inRadius.filter((c) => c.todaySoldOut !== true && typeof c.todayRemainCount === 'number');
   const stats = {};
   for (const m of MODES) stats[m] = modeStats(enriched, m, r);
   return {
     count: enriched.length,
-    inRadiusCount: enriched.filter((c) => c.inRadius === true).length,
+    inRadiusCount: inRadius.length,
     unknownDistanceCount: enriched.filter((c) => c.inRadius == null).length,
     noPriceCount: noPrice.length,
     noPriceNames: noPrice.map((c) => c.name),
+    // 오늘 만실/잔여 임박 현황 (반경 안 기준) — 화면 상단 요약에 '오늘 만실 N곳'
+    soldOutTodayCount: soldOutToday.length,
+    soldOutTodayNames: soldOutToday.map((c) => c.name),
+    lowRemainCount: lowRemain.length,
+    lowRemainNames: lowRemain.map((c) => c.name),
     // 예전 필드(평일 기준)도 그대로 둔다 — 다른 화면·테스트가 참조한다.
     suggestedPrice: stats.weekday.recommended,
     radiusKm: r,
@@ -437,6 +498,7 @@ module.exports = {
   buildSearchUrl,
   parseSearchPayload,
   mapItemToRecord,
+  parseRemainCount,
   collectBucket,
   pickCompetitors,
   normalizeName,

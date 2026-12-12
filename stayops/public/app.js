@@ -2754,16 +2754,23 @@ function renderComps() {
     statsEl.innerHTML = cards.map(c => `<div class="comp-stat${c.highlight ? ' hi' : ''}"><b>${c.label}</b><span>${money(c.value)}</span></div>`).join('');
   }
 
-  // 표 — 수집한 경쟁 숙소 전부. 거리·세 날짜 가격·우리와 차이(활성 탭)
+  // 표 — 수집한 경쟁 숙소 전부. 거리·세 날짜 가격·오늘 현황 배지·우리와 차이(활성 탭)
   const tbody = $('#compTable tbody');
   if (tbody) {
     const rows = CompView ? CompView.tableModel(comps, opts) : [];
+    // 당일 칸: 만실이면 '만실'(가격 대신), 아니면 가격 + 'N실 남음' 배지
+    const todayCell = (r) => {
+      const badge = r.todayBadge;
+      if (badge && badge.kind === 'soldout') return `<span class="comp-badge comp-badge-out">${badge.text}</span>`;
+      const tag = badge ? ` <span class="comp-badge comp-badge-remain">${escHtml(badge.text)}</span>` : '';
+      return money(r.sameDay) + tag;
+    };
     tbody.innerHTML = rows.map(r => `<tr class="${r.outOfRadius ? 'comp-out-row' : ''}">`
       + `<td><b>${escHtml(r.name)}</b>${r.outOfRadius ? '<span class="comp-out">반경 밖</span>' : ''}${r.sub ? `<div class="comp-src">${escHtml(r.sub)}</div>` : ''}</td>`
       + `<td>${r.distance}</td>`
       + `<td>${money(r.weekday)}</td>`
       + `<td>${money(r.weekend)}</td>`
-      + `<td>${money(r.sameDay)}</td>`
+      + `<td class="${r.todaySoldOut ? 'comp-today-out' : ''}">${todayCell(r)}</td>`
       + `<td class="${r.diff > 0 ? 'comp-up' : (r.diff < 0 ? 'comp-down' : '')}">${r.diff == null ? '—' : (r.diff > 0 ? '+' : '') + fmt(r.diff)}</td>`
       + '</tr>').join('') || '<tr><td colspan="6">수집된 경쟁 숙소가 없습니다. [지금 가격 새로고침]을 눌러 주세요.</td></tr>';
   }
@@ -2772,10 +2779,10 @@ function renderComps() {
   const chart = $('#compChart');
   if (chart) {
     const model = CompView ? CompView.chartModel(comps, { ...opts, stats }) : { bars: [], avg: null };
-    const barHtml = (b) => `<div class="bar ${b.cls || ''}" title="${escHtml(b.name + ' · ' + COMP_MODE_LABEL[mode] + ' ' + money(b.price))}">`
-      + `<span class="val">${money(b.price)}</span>`
-      + `<div class="barwrap"><i style="height:${b.pct || 3}%"></i></div>`
-      + `<span class="lbl">${escHtml(b.label)}<br><em>${escHtml(b.sub)}</em></span>`
+    const barHtml = (b) => `<div class="bar ${b.cls || ''}" title="${escHtml(b.name + ' · ' + COMP_MODE_LABEL[mode] + ' ' + (b.soldOut ? '만실(예약 불가)' : money(b.price)) + (b.note && !b.soldOut ? ' · ' + b.note : ''))}">`
+      + `<span class="val">${b.soldOut ? '만실' : money(b.price)}</span>`
+      + `<div class="barwrap"><i style="height:${b.soldOut ? 0 : (b.pct || 3)}%"></i></div>`
+      + `<span class="lbl">${escHtml(b.label)}<br><em>${escHtml(b.sub)}</em>${b.note && !b.soldOut ? `<br><b class="comp-badge comp-badge-remain">${escHtml(b.note)}</b>` : ''}</span>`
       + '</div>';
     chart.innerHTML = '<div class="comp-bars" id="compBars">'
       + model.bars.map(barHtml).join('')
@@ -2795,12 +2802,20 @@ function renderComps() {
   }
 
   // 요약 문구 — 가로 스크롤 영역 밖에 둬서 모바일에서 잘리지 않게 한다
+  // 오늘 현황(만실/잔여 임박)도 함께 — 경쟁 숙소 표의 배지와 같은 숫자.
   const sumEl = $('#compSummary');
   if (sumEl) {
+    const soldOutN = compSummaryData && Number.isFinite(compSummaryData.soldOutTodayCount) ? compSummaryData.soldOutTodayCount : 0;
+    const remainN = compSummaryData && Number.isFinite(compSummaryData.lowRemainCount) ? compSummaryData.lowRemainCount : 0;
+    const todayNow = [
+      soldOutN > 0 ? `<b class="comp-today-out-txt">오늘 만실 ${soldOutN}곳</b>` : null,
+      remainN > 0 ? `<b class="comp-remain-txt">잔여 임박 ${remainN}곳</b>` : null,
+    ].filter(Boolean).join(' · ');
     sumEl.innerHTML = `<b>${COMP_MODE_LABEL[mode]}</b> 기준 · 경쟁 ${stats.count}곳`
       + ` · 최저 ${money(stats.min)} · 평균 ${money(stats.avg)} · 최고 ${money(stats.max)}`
       + ` · <b>추천가 ${money(stats.recommended)}</b> (경쟁 평균 — 최종 가격은 사장 결정)`
-      + ` · 우리 ${COMP_MODE_LABEL[mode]} ${money(ours)}`;
+      + ` · 우리 ${COMP_MODE_LABEL[mode]} ${money(ours)}`
+      + (todayNow ? ` · ${todayNow}` : '');
   }
   renderCompMeta();
 }
