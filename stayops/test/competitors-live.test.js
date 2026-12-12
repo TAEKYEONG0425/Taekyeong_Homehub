@@ -16,7 +16,9 @@ test('실제 여기어때 수집: 경쟁 10곳의 거리(m)·평일/금·토/당
   for (const c of snap.competitors) {
     assert.ok(c.distanceM > 0, `${c.name} 거리`);
     assert.ok(c.distanceM <= COLLECTOR.radiusKm * 1000 + 1, `${c.name} 반경 안`);
-    for (const m of MODES) assert.ok(c.prices[m] > 0, `${c.name} ${m} 가격`);
+    for (const m of ['weekday', 'friday', 'saturday']) assert.ok(c.prices[m] > 0, `${c.name} ${m} 가격`);
+    // 당일은 오늘 만실이면 null + todaySoldOut: true — 그 외에는 가격이 있어야 한다
+    assert.ok(c.prices.sameDay > 0 || c.todaySoldOut === true, `${c.name} 당일 가격·만실 둘 다 아님`);
     assert.ok(c.sourceUrl.startsWith('https://www.yeogi.com/domestic-accommodations/'), `${c.name} 출처`);
   }
   // 해밀스테이 자기 매물도 같은 API에서 확인된다
@@ -30,7 +32,7 @@ test('실제 여기어때 수집: 경쟁 10곳의 거리(m)·평일/금·토/당
   }
   console.log(`[live] ${snap.meta.dates.sameDay} / 평일 ${snap.meta.dates.weekday} / 금 ${snap.meta.dates.friday} / 토 ${snap.meta.dates.saturday} · ${snap.meta.durationMs}ms`);
   for (const c of snap.competitors) {
-    console.log(`[live] ${String(c.distanceM).padStart(5)}m ${c.name} · 평일 ${c.prices.weekday} · 주말 ${c.prices.weekend} · 당일 ${c.prices.sameDay}`);
+    console.log(`[live] ${String(c.distanceM).padStart(5)}m ${c.name} · 평일 ${c.prices.weekday} · 주말 ${c.prices.weekend} · 당일 ${c.prices.sameDay}${c.todaySoldOut ? ' (만실)' : ''}${c.todayRemainCount != null ? ` (${c.todayRemainCount}실 남음)` : ''}`);
   }
   console.log(`[live] 우리: ${snap.ours.listingName} 평일 ${snap.ours.prices.weekday} · 주말 ${snap.ours.prices.weekend} · 당일 ${snap.ours.prices.sameDay}`);
   assert.ok(HAEMIL.lat > 35 && HAEMIL.lon > 128);

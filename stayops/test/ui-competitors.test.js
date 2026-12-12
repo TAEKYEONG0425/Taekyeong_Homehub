@@ -27,6 +27,13 @@ const COMPS = Array.from({ length: 10 }, (_, i) => ({
   inRadius: i === 9 ? false : true,
 }));
 const OURS = { listingName: '동성로 해밀스테이', prices: { weekday: 47000, weekend: 71500, sameDay: null } };
+// 오늘 현황이 있는 목록: 1번째는 잔여 2실, 마지막은 오늘 만실(가까운 순서는 거리 기준)
+const COMPS_TODAY = COMPS.map((c) => ({
+  ...c,
+  todaySoldOut: c.id === 'YG9',
+  todayRemainCount: c.id === 'YG1' ? 2 : null,
+  prices: c.id === 'YG9' ? { ...c.prices, sameDay: null } : c.prices,
+}));
 
 test('차트: 경쟁 10곳 + 우리 막대 = 11칸, 우리가 첫 칸(강조)', () => {
   const m = View.chartModel(COMPS, { mode: 'weekday', ourListing: OURS, fallbackPrice: 85000, stats: { avg: 44500 } });
@@ -80,6 +87,47 @@ test('가격 미확인 숙소는 막대를 만들지 않고 표에서는 — 로
   assert.equal(rows[0].diff, null);
 });
 
+test('표: 오늘 만실은 당일 칸에 "만실" 배지, 잔여 객실은 "2실 남음" 배지', () => {
+  const rows = View.tableModel(COMPS_TODAY, { mode: 'weekday', ourListing: OURS, fallbackPrice: 85000 });
+  const remain = rows.find((r) => r.id === 'YG1');
+  assert.equal(remain.todayBadge.kind, 'remain');
+  assert.equal(remain.todayBadge.text, '2실 남음');
+  assert.equal(remain.todaySoldOut, false);
+  assert.equal(remain.sameDay, 60000, '가격은 그대로 남는다');
+  const sold = rows.find((r) => r.id === 'YG9');
+  assert.equal(sold.todaySoldOut, true);
+  assert.equal(sold.sameDay, null);
+  assert.equal(sold.todayBadge.kind, 'soldout');
+  assert.equal(sold.todayBadge.text, '만실');
+  // 나머지는 배지 없음(숫자를 꾸며내지 않는다)
+  assert.equal(rows.filter((r) => r.id !== 'YG1' && r.id !== 'YG9').every((r) => r.todayBadge == null), true);
+  // 배지는 활성 탭과 무관하다 — 당일 현황이니까
+  const rowsWeekend = View.tableModel(COMPS_TODAY, { mode: 'weekend', ourListing: OURS, fallbackPrice: 85000 });
+  assert.equal(rowsWeekend.find((r) => r.id === 'YG9').todayBadge.text, '만실');
+  // 배지 계산은 서버가 준 값만 본다
+  assert.equal(View.todayBadge({ todaySoldOut: true, todayRemainCount: 3 }).kind, 'soldout', '만실이 우선');
+  assert.equal(View.todayBadge({ todaySoldOut: false, todayRemainCount: 0 }), null);
+  assert.equal(View.todayBadge({ todaySoldOut: false, todayRemainCount: '2' }), null, '숫자가 아니면 배지 없음');
+  assert.equal(View.todayBadge(null), null);
+});
+
+test('차트: 당일 탭에서 오늘 만실인 곳은 가격 대신 "만실" 막대로 자리를 지킨다', () => {
+  const m = View.chartModel(COMPS_TODAY, { mode: 'sameDay', ourListing: OURS, fallbackPrice: 85000 });
+  const sold = m.bars.find((b) => b.id === 'YG9');
+  assert.ok(sold, '만실 막대가 있다');
+  assert.equal(sold.soldOut, true);
+  assert.equal(sold.price, null);
+  assert.equal(sold.note, '만실');
+  assert.equal(sold.cls, 'soldout');
+  // 잔여 객실은 막대 라벨에 'N실 남음'
+  assert.equal(m.bars.find((b) => b.id === 'YG1').note, '2실 남음');
+  // 만실은 당일 탭에서만 — 평일 탭은 가격 막대 그대로(만실 막대 없음)
+  const weekday = View.chartModel(COMPS_TODAY, { mode: 'weekday', ourListing: OURS, fallbackPrice: 85000 });
+  assert.equal(weekday.bars.filter((b) => b.soldOut === true).length, 0);
+  assert.equal(weekday.bars.find((b) => b.id === 'YG9').price, 48000);
+  assert.ok(weekday.bars.every((b) => b.price > 0), '평일 탭 막대는 모두 가격이 있다');
+});
+
 test('화면: 평일·금·토 주말·당일 탭 + 지금 가격 새로고침 버튼 + 통계·요약 자리', () => {
   assert.match(html, /id="compTabs"[\s\S]{0,400}data-mode="weekday"[\s\S]{0,120}data-mode="weekend"[\s\S]{0,120}data-mode="sameDay"/);
   assert.match(html, /id="compRefreshBtn"[\s\S]{0,80}지금 가격 새로고침/);
@@ -100,6 +148,27 @@ test('화면: 새로고침은 서버에 실제 수집을 요청하고, 실패해
   assert.match(app, /CompView\.chartModel\(comps/);
   assert.match(app, /CompView\.tableModel\(comps/);
   assert.match(app, /카드|comp-stat/);
+});
+
+test('화면: 표·차트에 만실·잔여 임박 배지를 그리고, 요약에 "오늘 만실 N곳"을 적는다', () => {
+  // 표: 당일 칸에 배지(만실은 가격 대신, 잔여는 가격 옆에)
+  assert.match(app, /r\.todayBadge/);
+  assert.match(app, /comp-badge-out[\s\S]{0,60}만실|badge\.text/);
+  assert.match(app, /comp-badge-remain/);
+  assert.match(app, /todayCell\(r\)/);
+  // 차트: 만실 막대는 '만실' 글자로
+  assert.match(app, /b\.soldOut \? '만실'/);
+  // 요약: 오늘 만실 N곳(1곳 이상) · 잔여 임박 N곳
+  assert.match(app, /soldOutTodayCount/);
+  assert.match(app, /오늘 만실 \$\{soldOutN\}곳/);
+  assert.match(app, /lowRemainCount/);
+  assert.match(app, /잔여 임박 \$\{remainN\}곳/);
+  // 스타일: 만실(빨강) / 잔여(호박) 배지 + 만실 막대
+  assert.match(css, /\.comp-badge\{[^}]*border-radius:999px/);
+  assert.match(css, /\.comp-badge-out\{[^}]*B3261E/);
+  assert.match(css, /\.comp-badge-remain\{[^}]*8A5A00/);
+  assert.match(css, /\.bar\.soldout \.val\{/);
+  assert.match(css, /\.bar\.soldout i\{/);
 });
 
 test('스타일: 차트는 가로 스크롤, 390px에서 통계는 2열', () => {

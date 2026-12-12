@@ -13,7 +13,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   HAEMIL, COLLECTOR, MODES, planDateBuckets, buildSearchUrl, parseSearchPayload,
-  mapItemToRecord, collectCompetitors, pickCompetitors, normalizeName, toCompetitor,
+  mapItemToRecord, parseRemainCount, collectCompetitors, pickCompetitors, normalizeName, toCompetitor,
   haversineKm, withDistance, enrichCompetitors, modeStats, competitorSummary,
   isLegacySample, refreshCompetitors,
 } = require('../lib/competitors');
@@ -41,8 +41,13 @@ const OFFSETS = [
   { id: 11, name: '테스트모텔K', dLat: 0.0110, grade: '모텔', type: 'MOTEL' },
   { id: 12, name: '테스트호텔L', dLat: 0.0120, grade: '모텔', type: 'MOTEL' },
   { id: 13, name: '테스트 게스트하우스', dLat: 0.0005, grade: '게스트하우스', type: 'NON_MOTEL' },
+  // 당일만 만실(isReservation: false)인 가까운 경쟁 모텔 — 후보에서 빠지면 안 된다.
+  { id: 60, name: '동성로 오늘만실모텔', dLat: 0.0006, grade: '모텔', type: 'MOTEL' },
 ];
 const OUR_ID = 99;
+const SOLD_OUT_ID = 60;
+const SAME_NOW = new Date('2026-12-12T03:00:00Z'); // 2026-12-12 12:00 KST (토)
+const SAME_DAY = planDateBuckets(SAME_NOW).sameDay.checkIn; // 2026-12-12
 
 function fakeItem({ id, name, dLat, grade, type }, checkIn) {
   // 날짜별 가격: 평일 40,000 + id*1,000 / 금·토는 1.5배 / 당일(오늘)은 1.2배
@@ -50,6 +55,8 @@ function fakeItem({ id, name, dLat, grade, type }, checkIn) {
   const base = 40000 + id * 1000;
   const mult = dow === 5 || dow === 6 ? 1.5 : 1;
   const price = Math.round(base * mult);
+  // id 1 은 잔여 객실 문구('이 가격으로 남은 객실 2개')가 붙은 매물 — 'N실 남음' 배지 검증용
+  const remain = id === 1 ? '이 가격으로 남은 객실 2개' : null;
   return {
     meta: {
       id, name, grade, category: 1,
@@ -57,24 +64,46 @@ function fakeItem({ id, name, dLat, grade, type }, checkIn) {
       review: { rate: 9.1, count: 100 + id },
       location: { latitude: HAEMIL.lat + dLat, longitude: HAEMIL.lon },
     },
-    room: { type, stay: { name: '스탠다드', label: { remain: null }, price: { discountPrice: price, totalPrice: price + 5000 } } },
+    isReservation: true,
+    room: { type, stay: { name: '스탠다드', label: { remain }, price: { discountPrice: price, totalPrice: price + 5000 }, status: 'SALE' } },
+  };
+}
+
+// 여기어때가 주는 '당일 만실' 모양 그대로 — isReservation false + 숙박 가격 없음 + status NONE
+function soldOutItem({ id, name, dLat, grade, type }) {
+  return {
+    meta: {
+      id, name, grade, category: 1,
+      address: { traffic: '중앙로역 도보 6분' },
+      review: { rate: 9.5, count: 1000 },
+      location: { latitude: HAEMIL.lat + dLat, longitude: HAEMIL.lon },
+    },
+    isReservation: false,
+    room: { type, stay: { name: 'DAYUSE 3H(랜덤배정)', label: { remain: null }, soldOut: { text: '다른 날짜 확인' }, status: 'NONE', isContinuousStay: false } },
   };
 }
 
 // 여기어때 검색 API 대역 — URL의 checkIn을 보고 그 날짜 가격으로 응답한다.
-function fakeFetch(url) {
-  const q = new URL(url).searchParams;
-  const checkIn = q.get('checkIn');
-  const page = Number(q.get('page') || 1);
-  const items = page > 1 ? [] : [
-    ...OFFSETS.map((o) => fakeItem(o, checkIn)),
-    // 우리 매물: 해밀스테이와 같은 좌표
-    fakeItem({ id: OUR_ID, name: '동성로 해밀스테이', dLat: 0, grade: '모텔', type: 'MOTEL' }, checkIn),
-    // 가격 미확인(품절) 숙소 — 후보에서 빠져야 한다
-    { meta: { id: 50, name: '동성로 품절모텔', grade: '모텔', address: { traffic: null }, location: { latitude: HAEMIL.lat + 0.0007, longitude: HAEMIL.lon } }, room: { type: 'MOTEL', stay: { name: null, label: {}, price: null } } },
-  ];
-  return Promise.resolve({ ok: true, status: 200, json: async () => ({ timestamp: 1, body: { items }, pagination: { totalCount: items.length, totalPageCount: 1, currentPageViewSize: 30, currentPageNum: page } }) });
+// opts.soldOutToday: 당일(sameDay) 조회에서만 동성로 오늘만실모텔을 만실로 돌려준다.
+function fakeFetchWith(opts = {}) {
+  return function fakeFetch(url) {
+    const q = new URL(url).searchParams;
+    const checkIn = q.get('checkIn');
+    const page = Number(q.get('page') || 1);
+    const soldOutToday = opts.soldOutToday && checkIn === SAME_DAY;
+    const items = page > 1 ? [] : [
+      ...OFFSETS.filter((o) => opts.soldOutToday || o.id !== SOLD_OUT_ID).map((o) => (
+        o.id === SOLD_OUT_ID && soldOutToday ? soldOutItem(o) : fakeItem(o, checkIn)
+      )),
+      // 우리 매물: 해밀스테이와 같은 좌표
+      fakeItem({ id: OUR_ID, name: '동성로 해밀스테이', dLat: 0, grade: '모텔', type: 'MOTEL' }, checkIn),
+      // 가격 미확인(품절) 숙소 — 후보에서 빠져야 한다
+      { meta: { id: 50, name: '동성로 품절모텔', grade: '모텔', address: { traffic: null }, location: { latitude: HAEMIL.lat + 0.0007, longitude: HAEMIL.lon } }, isReservation: false, room: { type: 'MOTEL', stay: { name: null, label: {}, price: null } } },
+    ];
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ timestamp: 1, body: { items }, pagination: { totalCount: items.length, totalPageCount: 1, currentPageViewSize: 30, currentPageNum: page } }) });
+  };
 }
+const fakeFetch = fakeFetchWith();
 
 async function waitUp() {
   for (let i = 0; i < 60; i++) {
@@ -136,10 +165,47 @@ test('응답 파싱: 숙박 판매가·좌표·등급을 꺼내고, 형식이 �
   assert.equal(rec.lat > HAEMIL.lat, true);
   assert.equal(rec.salePrice, 41000);       // discountPrice(실판매가)를 쓴다
   assert.equal(rec.listPrice, 46000);       // totalPrice(정가)도 보관
+  assert.equal(rec.soldOut, false, '판매 중인 숙소는 만실 아님');
   const parsed = parseSearchPayload({ body: { items: [item] }, pagination: { totalCount: 1, totalPageCount: 1 } });
   assert.equal(parsed.items.length, 1);
   assert.throws(() => parseSearchPayload({ body: {} }), /형식/);
   assert.throws(() => parseSearchPayload(null), /형식/);
+});
+
+test('응답 파싱: 당일 만실(isReservation:false·숙박 없음)과 잔여 객실 수를 함께 읽는다', () => {
+  // 실제 여기어때 응답 모양 — 만실 매물은 isReservation:false + stay.status NONE/CLOSED + 가격 없음
+  const live = fakeItem(OFFSETS[1], '2026-12-12');
+  assert.equal(mapItemToRecord(live).soldOut, false);
+  const sold = mapItemToRecord(soldOutItem(OFFSETS[1]));
+  assert.equal(sold.soldOut, true);
+  assert.equal(sold.salePrice, null, '만실이면 가격 없음');
+  assert.equal(sold.remainCount, null);
+  // isReservation는 그대로인데 숙박 상품이 아예 없는 경우(대실만 있거나 stay null)
+  assert.equal(mapItemToRecord({ ...live, room: { type: 'MOTEL', stay: null } }).soldOut, true);
+  assert.equal(mapItemToRecord({ ...live, room: { type: 'MOTEL', stay: { name: '대실', status: 'CLOSED', label: {}, price: { discountPrice: 20000 } } } }).soldOut, true);
+  // 잔여 객실 문구 → 숫자만
+  const remainItem = { ...live, room: { type: 'MOTEL', stay: { name: '스탠다드', status: 'SALE', label: { remain: '이 가격으로 남은 객실 2개' }, price: { discountPrice: 60000, totalPrice: 65000 } } } };
+  const rec = mapItemToRecord(remainItem);
+  assert.equal(rec.remainCount, 2);
+  assert.equal(rec.remain, '이 가격으로 남은 객실 2개');
+  assert.equal(rec.soldOut, false);
+  // isReservation:false 라도 숙박이 SALE·가격 있음이면 만실이 아니다
+  // (2026-12-12 실제 응답 '동성로 멜로우': 대실 NONE, 숙박 99,000원 · 1실 남음)
+  const melo = mapItemToRecord({ ...remainItem, isReservation: false });
+  assert.equal(melo.isReservation, false);
+  assert.equal(melo.soldOut, false, 'isReservation:false 만으로 만실로 단정하지 않는다');
+  assert.equal(melo.remainCount, 2);
+  assert.equal(melo.salePrice, 60000);
+});
+
+test('잔여 객실 문구 파싱: 숫자가 없으면 null — 지어내지 않는다', () => {
+  assert.equal(parseRemainCount('이 가격으로 남은 객실 2개'), 2);
+  assert.equal(parseRemainCount('이 가격으로 남은 객실 10개'), 10);
+  assert.equal(parseRemainCount('남은 객실 3실'), 3);
+  assert.equal(parseRemainCount(null), null);
+  assert.equal(parseRemainCount(''), null);
+  assert.equal(parseRemainCount('객실 남음'), null);
+  assert.equal(parseRemainCount('여유 있음'), null);
 });
 
 test('후보 선정: 가까운 순 10곳 · 가격 없는 곳·모텔/호텔 아닌 곳은 제외 · 중복 매물 하나로', () => {
@@ -155,12 +221,16 @@ test('후보 선정: 가까운 순 10곳 · 가격 없는 곳·모텔/호텔 아
   for (let i = 1; i < picked.length; i++) assert.ok(picked[i - 1].distanceM <= picked[i].distanceM, '가까운 순 정렬');
   assert.ok(!picked.some((p) => p.name === '테스트 게스트하우스'), '게스트하우스 제외');
   assert.equal(new Set(picked.map((p) => normalizeName(p.name))).size, 10, '중복 매물 제거');
-  // 네 날짜 중 하나라도 비면 그 숙소는 후보에서 빠진다(빈 칸을 만들지 않음)
+  // 평일·금·토 중 하나라도 비면 그 숙소는 후보에서 빠진다(빈 칸을 만들지 않음)
   const holey = recs.map((r, i) => (i === 0 ? { ...r, prices: { ...r.prices, saturday: null } } : r));
   const pickedHoley = pickCompetitors(holey);
   assert.equal(pickedHoley.length, 10);
-  assert.ok(!pickedHoley.some((p) => p.id === recs[0].id), '가격이 빈 숙소는 빠진다');
-  assert.equal(pickCompetitors([{ ...recs[0], prices: { weekday: 1, friday: 1, saturday: 1, sameDay: null } }]).length, 0);
+  assert.ok(!pickedHoley.some((p) => p.id === recs[0].id), '평일·금·토 가격이 빈 숙소는 빠진다');
+  // 당일만 비어 있는(오늘 만실) 숙소는 후보에서 빼지 않는다 — 표에 '만실'로 보여야 한다
+  const soldOutToday = { ...recs[1], todaySoldOut: true, prices: { weekday: 40000, friday: 60000, saturday: 60000, sameDay: null } };
+  const keptSoldOut = pickCompetitors([soldOutToday]);
+  assert.equal(keptSoldOut.length, 1, '당일 만실이어도 평일·금·토 가격이 있으면 후보');
+  assert.equal(keptSoldOut[0].prices.sameDay, null);
 });
 
 test('수집기 전체(가짜 응답): 10곳 모두 거리(m)·평일/금·토/당일 가격이 비지 않는다', async () => {
@@ -186,6 +256,46 @@ test('수집기 전체(가짜 응답): 10곳 모두 거리(m)·평일/금·토/�
   const c0 = snap.competitors[0];
   const recomputed = haversineKm(HAEMIL.lat, HAEMIL.lon, c0.lat, c0.lon) * 1000;
   assert.ok(Math.abs(recomputed - c0.distanceM) <= 1, '거리 계산 일치');
+});
+
+test('당일 만실 수집: 오늘만 만실인 가까운 모텔도 경쟁 10곳에 남고 todaySoldOut: true·당일 가격 null', async () => {
+  const snap = await collectCompetitors({ now: SAME_NOW, fetchImpl: fakeFetchWith({ soldOutToday: true }) });
+  assert.equal(snap.count, 10);
+  const sold = snap.competitors.find((c) => c.name === '동성로 오늘만실모텔');
+  assert.ok(sold, '당일 만실이어도 경쟁 목록에 남는다');
+  assert.equal(sold.todaySoldOut, true);
+  assert.equal(sold.prices.sameDay, null, '만실이면 당일 가격은 null');
+  for (const m of ['weekday', 'friday', 'saturday']) assert.ok(sold.prices[m] > 0, `${m} 가격은 있다`);
+  assert.ok(sold.distanceM > 0 && sold.distanceM < 500, '가까운 숙소');
+  assert.match(sold.priceNote, /당일\(2026-12-12\) 만실/, '출처 문구에 만실 표시');
+  assert.equal(sold.todayRemainCount, null);
+  // 당일 만실인 곳은 당일 통계에서 자연히 빠진다(나머지 9곳만)
+  const st = modeStats(snap.competitors, 'sameDay', 3);
+  assert.equal(st.count, 9);
+  assert.equal(modeStats(snap.competitors, 'weekday', 3).count, 10);
+  // 요약: '오늘 만실 N곳'
+  const sum = competitorSummary(snap.competitors, 3, { ours: snap.ours, meta: snap.meta });
+  assert.equal(sum.soldOutTodayCount, 1);
+  assert.deepEqual(sum.soldOutTodayNames, ['동성로 오늘만실모텔']);
+  assert.ok(sum.stats.sameDay.min > 0 && sum.stats.sameDay.count === 9);
+});
+
+test('잔여 객실 임박 수집: "이 가격으로 남은 객실 2개" → todayRemainCount 2 / todayRemainText', async () => {
+  const snap = await collectCompetitors({ now: SAME_NOW, fetchImpl: fakeFetchWith({ soldOutToday: true }) });
+  const low = snap.competitors.find((c) => c.id === 'YG1');
+  assert.ok(low, 'id 1 매물이 경쟁 목록에 있다');
+  assert.equal(low.todayRemainCount, 2);
+  assert.equal(low.todayRemainText, '이 가격으로 남은 객실 2개');
+  assert.equal(low.todaySoldOut, false);
+  assert.ok(low.prices.sameDay > 0);
+  const sum = competitorSummary(snap.competitors, 3, { ours: snap.ours, meta: snap.meta });
+  assert.equal(sum.lowRemainCount, 1);
+  assert.deepEqual(sum.lowRemainNames, ['동성로 테스트모텔A']);
+  // 잔여 문구가 없는 숙소는 null — 숫자를 꾸며내지 않는다
+  for (const c of snap.competitors) {
+    if (c.id === 'YG1') continue;
+    assert.equal(c.todayRemainCount, null, c.name + ' 잔여 숫자 없음');
+  }
 });
 
 test('통계: 평일/주말/당일 최저·평균·최고·추천가가 모두 계산된다', async () => {
@@ -284,6 +394,10 @@ test('GET /api/competitors/summary: 최저·평균·최고·추천가 + 수집 �
   }
   assert.ok(body.meta && body.meta.collectedAt && body.meta.dates.weekday);
   assert.ok(body.ourListing && body.ourListing.prices.weekday > 0);
+  // 오늘 현황 필드 — 화면 상단 '오늘 만실 N곳 · 잔여 임박 M곳'이 이 값을 읽는다
+  assert.equal(typeof body.soldOutTodayCount, 'number');
+  assert.equal(typeof body.lowRemainCount, 'number');
+  assert.ok(Array.isArray(body.soldOutTodayNames) && Array.isArray(body.lowRemainNames));
 });
 
 test('GET /api/competitors?radiusKm=1: 반경 밖으로 표시(값은 유지)', async () => {
@@ -302,7 +416,9 @@ test('POST /api/competitors/refresh: 성공하면 새 값으로 바뀌고, 실�
   assert.equal(afterBody.length, 10, '새로고침 뒤에도 10곳');
   for (const c of afterBody) {
     assert.ok(c.distanceM > 0);
-    for (const m of MODES) assert.ok(c.prices[m] > 0, `${c.name} ${m} — 가격이 비면 안 된다`);
+    for (const m of ['weekday', 'friday', 'saturday']) assert.ok(c.prices[m] > 0, `${c.name} ${m} — 가격이 비면 안 된다`);
+    // 당일은 오늘 만실이면 null이 맞다(만실 표시). 그 외에는 가격이 있어야 한다.
+    assert.ok(c.prices.sameDay > 0 || c.todaySoldOut === true, `${c.name} 당일 — 가격도 만실도 아님`);
   }
   if (r.status === 502) {
     assert.equal(r.body.keptPrevious, true);
