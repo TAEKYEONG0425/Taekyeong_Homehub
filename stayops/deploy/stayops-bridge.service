@@ -15,6 +15,12 @@ Description=StayOps channel executor (headful Chrome via xvfb-run)
 After=network-online.target stayops.service
 Wants=network-online.target stayops.service
 
+# 직접 로그인(noVNC 원격 화면) — docs/manual-login.md
+#   사장님이 원격 화면에서 직접 로그인하는 창도 이 브리지와 **같은 크롬 프로필**(data/browser/<채널>)을 쓴다.
+#   그 화면은 Xvfb :99 + x11vnc + noVNC 로 보여 준다(stayops-xvfb/-x11vnc/-novnc 서비스).
+#   StayOps 서버(/etc/stayops.env)에 STAYOPS_VNC_DISPLAY=:99 를 두면 그 화면에 창을 띄운다.
+#   창이 열려 있는 동안 서버가 브리지를 멈추므로(state.bridgePaused), 이 유닛은 그대로 두어도 된다.
+
 [Service]
 Type=simple
 User=ubuntu

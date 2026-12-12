@@ -11,6 +11,9 @@
 //     드라이버가 있으면 그 드라이버로 실행하고, 없으면 "안전 모드"로 기록만 한다.
 //     bulk-apply 작업은 plan.dates(날짜 배열) + plan.rules(타입별 open/price/allotment)를
 //     실행기(드라이버)가 읽어 파트너센터 달력에서 날짜별로 반영한다.
+//  3-b) 사장님이 원격 화면에서 '직접 로그인'(/api/channels/manual-login) 중이면
+//     그 창이 브리지와 **같은 크롬 프로필**을 쓰고 있으므로 새 작업을 claim하지 않고 쉰다.
+//     (창을 닫으면 서버가 브리지를 다시 재개한다.)
 //  4) POST /api/channels/jobs/:id/complete 에 결과와 evidence를 보낸다.
 //
 // 안전 기본값 — 외부 채널 사이트는 건드리지 않는다
@@ -203,7 +206,7 @@ async function runOnce(opts, ctx = {}) {
   const sessions = ctx.sessions || {};
   const bridgeId = opts.bridgeId || `bridge@${os.hostname()}`;
   const allowLive = Boolean(opts.allowLive || process.env.STAYOPS_BRIDGE_ALLOW_LIVE === '1');
-  const summary = { bridgeId, at: new Date().toISOString(), present: false, seen: 0, claimed: 0,
+  const summary = { bridgeId, at: new Date().toISOString(), present: false, paused: false, seen: 0, claimed: 0,
     done: 0, failed: 0, skipped: [], errors: [] };
 
   // 1) 생존 보고 (채널별 세션 보유 여부 포함)
@@ -218,6 +221,21 @@ async function runOnce(opts, ctx = {}) {
     summary.errors.push(`heartbeat: ${err.message}`);
     return summary; // 서버에 못 닿으면 큐도 건드리지 않는다
   }
+
+  // 1-b) 직접 로그인(noVNC 원격 화면) 중이면 쉰다 — 같은 크롬 프로필을 두 번 열면 안 된다.
+  //      판단은 서버(state.bridgePaused)가 한다. 상태를 못 읽으면 예전처럼 그대로 진행한다.
+  try {
+    const ml = await api('/api/channels/manual-login/status');
+    if (ml && ml.active) {
+      summary.paused = true;
+      summary.manualLogin = { channelId: ml.channelId || null, startedAt: ml.startedAt || null, pid: ml.pid || null };
+      summary.skipped.push({
+        channel: ml.channelId || null,
+        reason: `manual-login: ${ml.channelId || '?'} 직접 로그인 창이 열려 있어 새 작업을 가져가지 않습니다.`,
+      });
+      return summary;
+    }
+  } catch (_) { /* 상태 API를 못 읽으면 큐 확인을 막지 않는다 */ }
 
   // 2) 대기 작업 확인
   let jobs = [];
@@ -244,6 +262,12 @@ async function runOnce(opts, ctx = {}) {
     try {
       lease = await api(`/api/channels/jobs/${encodeURIComponent(job.id)}/claim`, { method: 'POST', body: { bridgeId, leaseMs: 120000 } });
     } catch (err) {
+      // 직접 로그인이 방금 시작됐으면 claim 이 409 bridge_paused 로 막힌다 — 오류가 아니라 '쉼'이다.
+      if (err.code === 'bridge_paused') {
+        summary.paused = true;
+        summary.skipped.push({ id: job.id, channel: job.channel, action: job.action, reason: `manual-login: ${err.message}` });
+        break;
+      }
       summary.errors.push(`claim ${job.id}: ${err.message}`);
       continue;
     }
@@ -323,6 +347,8 @@ function printHelp() {
 안전 기본값:
   기본은 안전 모드다. close-today/open-today 작업은 claim하지 않고 큐에 그대로 둔다.
   외부 채널 사이트의 만실/마감 버튼은 이 워커가 절대 누르지 않는다.
+  사장님이 원격 화면에서 '직접 로그인' 중이면(서버 /api/channels/manual-login)
+  같은 크롬 프로필을 쓰므로 새 작업을 claim하지 않고 쉰다 — 창을 닫으면 다시 시작한다.
 
 드라이버 환경변수(로그인 막힘 대응):
   STAYOPS_HEADLESS=0        헤드풀 크롬(xvfb-run 과 함께) — Cloudflare 로봇 검사 완화
@@ -372,6 +398,7 @@ async function main() {
     try {
       const summary = await runOnce(opts, ctx);
       log(opts, `[${summary.at}] 대기 ${summary.seen} · 가져감 ${summary.claimed} · 완료 ${summary.done} · 실패 ${summary.failed}` +
+        (summary.paused ? ' · 직접 로그인 중이라 쉼' : '') +
         (summary.skipped.length ? ` · 건너뜀 ${summary.skipped.length}` : '') +
         (summary.errors.length ? ` · 오류 ${summary.errors.join(' | ')}` : ''));
     } catch (err) {

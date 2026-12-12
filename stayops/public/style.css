@@ -1467,3 +1467,30 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .chv2-sheet .chcal-cell{min-height:36px;padding:4px 0}
 .chv2-sheet .chcal-dnum{font-size:11.5px}
 .chv2-sheet .chcal-bdg{font-size:8px;padding:1px 3px}
+
+/* ---------- 채널 직접 로그인(noVNC 원격 화면) ---------- */
+/* 자동 로그인이 봇 검사·2차 인증에 막힐 때 사장님이 원격 화면에서 직접 로그인한다.
+   창은 브리지와 같은 크롬 프로필을 쓰고, 그동안 브리지는 쉰다. */
+.ml-banner{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 0 8px;padding:9px 11px;border:1px solid #E7D9AE;border-radius:11px;background:#FFF8E6;font-size:11.5px;color:#6B5320}
+.ml-banner b{font-size:12px}
+.ml-banner>span:not(.ml-banner-actions){color:#8A6D2A;font-weight:700}
+.ml-banner-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.ml-banner-actions button{font-size:10.5px;padding:4px 8px}
+.partner-row .pact .manual-login-btn{white-space:nowrap}
+.manual-login-modal{padding:12px}
+.manual-login-box{max-width:1180px;width:100%;max-height:94vh;display:flex;flex-direction:column;gap:8px;padding:14px}
+.manual-login-box .ml-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.manual-login-box .ml-head h3{margin:0;font-size:15px;flex:1 1 auto;min-width:120px}
+.ml-actions{display:flex;flex-wrap:wrap;gap:6px}
+.ml-actions .btn-ghost,.ml-actions .btn-gold{font-size:11.5px;padding:6px 10px;text-decoration:none;white-space:nowrap}
+.manual-login-box .hint{margin:0;font-size:11px;color:var(--muted)}
+.ml-frame-wrap{position:relative;flex:1 1 auto;min-height:360px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#10151c}
+#manualLoginFrame{display:block;width:100%;height:100%;min-height:560px;border:0;background:#10151c}
+@media (max-width:760px){
+  .manual-login-box{max-height:96vh}
+  #manualLoginFrame{min-height:380px}
+}
+/* 카드에서 바로 원격 화면을 여는 [🔑 직접 로그인] — [↻ 다시 로그인] 옆에 작게 */
+.chv2-manual{flex:none;border:1px solid #E7D9AE;background:#FFF8E6;border-radius:999px;padding:0 10px;height:26px;font-size:11px;font-weight:800;color:#6B5320;cursor:pointer;white-space:nowrap}
+.chv2-manual:active{background:#FBF0D6}
+.chv2-manual:disabled{opacity:.7;cursor:progress}
