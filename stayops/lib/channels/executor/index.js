@@ -163,11 +163,12 @@ async function ensureSession(page, site, opts) {
       code: err.timeout ? 'login_timeout' : null,
       reason: `${site.name}: 로그인 중 오류 — ${err.message}`,
     });
-    return { ok: false, code: why.code, error: why.error, hint: why.hint };
+    return { ok: false, code: why.code, error: why.error, hint: why.hint, login: null };
   }
   if (!login || !login.ok) {
     const why = await guards.explainLoginFailure(page, site.name, login);
-    return { ok: false, code: why.code, error: why.error || first.reason || '로그인에 실패했습니다.', hint: why.hint };
+    // 어댑터가 남긴 깔끔한 증거(clicked/afterUrl/errorText)만 그대로 옮긴다(본문 덤프 없음).
+    return { ok: false, code: why.code, error: why.error || first.reason || '로그인에 실패했습니다.', hint: why.hint, login: (login && login.evidence) || null };
   }
   return { ok: true, loggedIn: true, url: login.url };
 }
@@ -221,7 +222,8 @@ async function runJob(job, opts = {}) {
         return {
           ok: false, applied: false, code,
           error: `${site.name}: ${session.error}`,
-          evidence: { ...baseEvidence, code, hint: session.hint || null, screenshot: shot },
+          // 로그인 실패 증거는 clicked(누른 버튼)·afterUrl(클릭 후 주소)·errorText(오류 요소 글자)만.
+          evidence: { ...baseEvidence, code, hint: session.hint || null, login: session.login || null, screenshot: shot },
         };
       }
 
@@ -232,7 +234,7 @@ async function runJob(job, opts = {}) {
         const read = await site.readMonth(page, { month, date: job.date, login: (secrets && secrets[site.id]) || {} });
         shot = await page.screenshot(path.join(screenshotDir(dataDir), `${job.id || 'job'}-${site.id}-read.png`)).catch(() => null);
         if (!read.ok) {
-          return { ok: false, applied: false, code: read.code || 'read_failed', error: read.error || '읽기 실패', evidence: { ...baseEvidence, code: read.code || 'read_failed', url: read.url || null, detail: read.detail || null, screenshot: shot } };
+          return { ok: false, applied: false, code: read.code || 'read_failed', error: read.error || '읽기 실패', evidence: { ...baseEvidence, code: read.code || 'read_failed', url: read.url || null, detail: read.detail || null, login: read.evidence || null, screenshot: shot } };
         }
         return {
           ok: true, applied: false,
@@ -279,4 +281,4 @@ async function runJob(job, opts = {}) {
   }
 }
 
-module.exports = { runJob, checkSession, rulesForJob, blockedTypes, needsLogin, defaultDataDir, profileDir, readSecrets, loadStorageState, storageStatePath, TYPES };
+module.exports = { runJob, ensureSession, checkSession, rulesForJob, blockedTypes, needsLogin, defaultDataDir, profileDir, readSecrets, loadStorageState, storageStatePath, TYPES };

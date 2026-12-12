@@ -100,22 +100,35 @@ async function login(page, { loginId, password } = {}) {
   }
   const filled = await helpers.fillLogin(page, { loginId, password });
   if (!filled.ok) return { ok: false, code: filled.code, reason: filled.reason, detail: filled.inputs || null };
-  await page.eval(`__s.click('button', '로그인', { exact: false }) || __s.click('button[type="submit"]') || __s.click('input[type="submit"]')`);
+  // 폼 제출 — 네이버는 로그인 버튼이 button#loginBtn_row(type=button) + JS 핸들러라서
+  // 페이지 스크립트 합성 클릭(dispatchEvent)으로는 제출되지 않았다(2026-12-12 실서버).
+  // 실제 CDP 마우스 클릭 → #pw Enter → btn.click()/requestSubmit() 순서로 확실히 제출한다.
+  const submit = await helpers.submitLoginForm(page, { passwordSelector: '#pw' });
   try {
     // 로그인 화면(nid.naver.com)을 벗어나면 성공 후보 — 실제 업체 화면 여부는 부르는 쪽이 확인한다.
     await page.waitFor("location.href.indexOf('nid.naver.com') === -1 && location.href.indexOf('nidlogin') === -1", { timeoutMs: 25000, label: '네이버 로그인 완료' });
   } catch (_) {
+    // 실패 증거는 세 가지뿐: 어떤 버튼을 눌렀는지 · 클릭 후 URL · 오류 요소 글자.
+    // (페이지 본문 전체를 덤프하지 않는다 — 2026-12-12 금콩 요청 #2)
+    const state = await helpers.loginSubmitState(page);
+    const evidence = {
+      clicked: submit.clicked || null,
+      afterUrl: state.url || submit.afterUrl || null,
+      errorText: state.errorText || submit.errorText || null,
+    };
     // 기기 인증·캡차·잠금이면 그 코드로 멈춘다(비밀번호 재시도로 계정을 잠그지 않는다).
     const why = guards.classifyLoginPage(await guards.readLoginState(page), '네이버');
     if (why.code !== 'bad_credentials' && why.code !== 'login_failed') {
-      return { ok: false, code: why.code, reason: why.error, hint: why.hint };
+      return { ok: false, code: why.code, reason: why.error, hint: why.hint, evidence };
     }
-    const msg = await helpers.loginErrorText(page);
+    const fallback = evidence.clicked
+      ? '로그인 버튼은 눌렀지만 로그인 화면에 그대로 있습니다.'
+      : '로그인 버튼을 찾지 못해 폼을 제출하지 못했습니다.';
     return {
       ok: false, code: 'login_failed',
-      reason: `네이버 로그인 실패: ${msg || '로그인 화면에 그대로 있습니다.'}`,
+      reason: `네이버 로그인 실패: ${evidence.errorText || fallback}`,
       hint: '아이디/비밀번호를 확인해 주세요. 새 기기 인증·보안문자가 뜨면 실행기에서 한 번 직접 로그인해 주세요.',
-      detail: { idField: filled.idName || filled.idPlaceholder || null },
+      evidence,
     };
   }
   return { ok: true, url: await page.url() };
@@ -136,7 +149,8 @@ async function readPublic(page, { month, login: creds } = {}) {
         code: attempt.code || 'login_required',
         error: `네이버 공개 달력이 로그인 화면으로 넘어갔고 자동 로그인에 실패했습니다: ${attempt.reason || '이유 미상'}`,
         hint: attempt.hint || null,
-        detail: attempt.detail || null,
+        // 실패 증거는 clicked·afterUrl·errorText 세 가지뿐(본문 덤프 없음).
+        evidence: attempt.evidence || null,
         url: await page.url(),
       };
     }

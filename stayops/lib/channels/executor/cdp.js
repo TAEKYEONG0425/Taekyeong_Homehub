@@ -19,6 +19,13 @@ const path = require('path');
 const DEFAULT_CHROME = process.env.STAYOPS_CHROME || '/usr/bin/google-chrome';
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+// CDP 키 이벤트 정의 — Enter 는 '\r' 텍스트까지 넣어야 페이지가 키 입력으로 받는다.
+const KEYS = {
+  Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' },
+  Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 },
+  Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 },
+};
+
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 async function freePort() {
@@ -96,6 +103,33 @@ class Page {
   async url() {
     const r = await this.eval('location.href');
     return typeof r === 'string' ? r : '';
+  }
+
+  // ---- 실제 입력(사람이 쓰는 것과 같은 신뢰된 이벤트) --------------------------
+  // 왜 필요한가(2026-12-12 haemil 실서버): 네이버 로그인(nid.naver.com/nidlogin.login)은
+  // 로그인 버튼이 `<button type="button">` + JS 핸들러라서, 페이지 스크립트로 만든
+  // 합성 이벤트(dispatchEvent(new MouseEvent('click')))로는 폼 제출이 일어나지 않았다.
+  // CDP Input.* 로 보낸 입력은 브라우저가 진짜 사용자 입력으로 처리한다.
+  //  - 좌표는 뷰포트 CSS 픽셀(getBoundingClientRect 기준)
+  async mouseClick(x, y, { button = 'left', clickCount = 1 } = {}) {
+    const cx = Math.round(Number(x));
+    const cy = Math.round(Number(y));
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) throw new Error('마우스 클릭 좌표가 올바르지 않습니다.');
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy, button: 'none', buttons: 0 });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button, buttons: 1, clickCount });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button, buttons: 0, clickCount });
+    return { x: cx, y: cy };
+  }
+
+  // 키 입력(Enter 로 폼 제출). keyDown 에 text:'\r' 을 함께 넣어야 제출된다.
+  async pressKey(key = 'Enter') {
+    const def = KEYS[key] || KEYS.Enter;
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...def });
+    const up = { ...def };
+    delete up.text;
+    delete up.unmodifiedText;
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...up });
+    return def.key;
   }
 
   async title() {
@@ -389,4 +423,4 @@ async function applyStorageState(page, state, { log = () => {}, settleMs = 400 }
   return { cookies: set, origins: originsSet };
 }
 
-module.exports = { launch, freePort, sleep, applyStorageState, normalizeStorageState, STEALTH_SOURCE, DEFAULT_CHROME, DEFAULT_UA, Conn, Page };
+module.exports = { launch, freePort, sleep, applyStorageState, normalizeStorageState, STEALTH_SOURCE, DEFAULT_CHROME, DEFAULT_UA, KEYS, Conn, Page };
