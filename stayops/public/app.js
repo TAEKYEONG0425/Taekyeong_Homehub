@@ -3264,13 +3264,14 @@ function renderChvCards() {
       const pn = `${soldTxt}판 / ${remTxt}남`;
       const planTag = m.source === 'plan' ? '<span class="chv2-src" title="StayOps에 저장한 계획으로 보여 줍니다(아직 예약처에서 읽은 값이 아닙니다)">계획</span>' : '';
       // 사장이 방금 [-]·[+]로 바꿈 칸은 +1이 잘 보이도록 다시 칠해 둔다.
-      const stepNum = m.remaining == null ? '–' : m.remaining;
+      // 남은 실수를 모를 때는 버튼 사이를 비워 두고, [+]로 열면 그 자리에 숫자가 나타난다.
+      const stepNum = m.remaining == null ? null : m.remaining;
       return `<div class="chv2-row" data-ch="${ch}" data-type="${t.id}">`
         + `<span class="chv2-tname">${t.name}</span>`
         + `<span class="chv2-pn${m.open === false ? ' off' : ''}">${pn}${planTag}</span>`
         + `<span class="chv2-step">`
         + `<button type="button" class="chv2-minus" data-step="-1" data-ch="${ch}" data-type="${t.id}" aria-label="${meta.name} ${t.name} 1실 줄이기">−</button>`
-        + `<b class="chv2-stepnum${m.planFresh ? ' fresh' : ''}" aria-label="${meta.name} ${t.name} 열어 둔 객실 ${stepNum}실">${stepNum}</b>`
+        + (stepNum == null ? '' : `<b class="chv2-stepnum${m.planFresh ? ' fresh' : ''}" aria-label="${meta.name} ${t.name} 열어 둔 객실 ${stepNum}실">${stepNum}</b>`)
         + `<button type="button" class="chv2-plus" data-step="1" data-ch="${ch}" data-type="${t.id}" aria-label="${meta.name} ${t.name} 1실 늘리기">+</button>`
         + `</span>`
         + `<button type="button" class="chv2-price${m.price == null ? ' empty' : ''}" data-price-ch="${ch}" data-price-type="${t.id}" aria-label="${meta.name} ${t.name} 금액 수정">${chvMoney(m.price)}</button>`

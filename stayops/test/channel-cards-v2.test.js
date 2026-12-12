@@ -224,7 +224,8 @@ test('#42470: 예약처에서 방금 읽은 값이 계획보다 최신이면 그
   const num = body.indexOf('class="chv2-stepnum');
   const plus = body.indexOf('class="chv2-plus"');
   assert.ok(minus > 0 && num > minus && plus > num, '[−] → 숫자 → [+] 순서');
-  assert.match(body, /const stepNum = m\.remaining == null \? '–' : m\.remaining;/, '숫자는 남은(열어 둔) 실수');
+  assert.match(body, /const stepNum = m\.remaining == null \? null : m\.remaining;/, '숫자는 남은(열어 둔) 실수, 모를 때는 비운다');
+  assert.match(body, /stepNum == null \? '' : `<b class="chv2-stepnum/, '남은 실수를 알 때만 숫자를 그린다');
   assert.match(body, /planFresh \? ' fresh'/, '방금 저장한 값은 눈에 띄게');
   assert.match(css, /\.chv2-stepnum\{/, '숫자 칸 스타일');
   assert.match(css, /\.chv2-stepnum\.fresh\{/, '방금 저장한 값 스타일');
