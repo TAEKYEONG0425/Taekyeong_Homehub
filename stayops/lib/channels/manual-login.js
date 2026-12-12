@@ -45,7 +45,10 @@ const LABELS = {
 };
 const CHANNEL_IDS = Object.keys(LOGIN_URLS);
 // noVNC 화면(같은 서버가 /vnc/ 로 서비스한다). autoconnect=1&resize=scale 로 바로 붙는다.
-const VNC_URL = '/vnc/vnc.html?autoconnect=1&resize=scale';
+//  · reconnect=1 — 화면이 한 번 끊겨도(폰 잠금·탭 전환) 스스로 다시 붙는다.
+//  · path=vnc/websockify — 프록시가 /vnc/ 아래로 websockify 를 넘겨 주는 구성이라,
+//    noVNC 기본값(현재 페이지 기준 상대경로 websockify)으로는 주소가 어긋나 까만 화면이 된다.
+const VNC_URL = '/vnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=vnc/websockify';
 const WINDOW_WIDTH = 1280;
 const WINDOW_HEIGHT = 900;
 
@@ -183,6 +186,9 @@ function createManager(options = {}) {
       '--no-first-run',
       '--no-default-browser-check',
       '--no-sandbox',
+      // --test-type 이 없으면 --no-sandbox 를 '지원하지 않는 플래그'로 보고 화면 위에
+      // "You are using an unsupported command-line flag" 경고 띠를 띄운다(로그인 화면을 가린다).
+      '--test-type',
       '--no-zygote',
       '--disable-dev-shm-usage',
       '--disable-gpu',

@@ -19,7 +19,7 @@
      화면 있는 크롬을 띄운다
      --user-data-dir=<STAYOPS_DATA_DIR>/browser/<채널>   ← 브리지와 100% 같은 경로
       ▼
-[noVNC] /vnc/vnc.html?autoconnect=1&resize=scale 를 iframe 모달로 표시
+[noVNC] /vnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=vnc/websockify 를 iframe 모달로 표시
       │  사장님이 화면에서 로그인
       │  POST /api/channels/manual-login/stop { sync: true }
       ▼
@@ -48,7 +48,7 @@ API:
 | 화면 | `DISPLAY=:99` — `STAYOPS_VNC_DISPLAY` 로 바꿀 수 있음(기본 `:99`) |
 | X 인증 | `XAUTHORITY` — `STAYOPS_XAUTHORITY`/`XAUTHORITY` 가 있으면 그 값, 없으면 **`/tmp/xvfb-run.*/Xauthority` 중 가장 최근 파일**을 시작할 때마다 찾아 넘김 |
 | 프로필 | `path.join(STAYOPS_DATA_DIR || './data', 'browser', <채널>)` — 브리지 실행기와 같은 경로 |
-| noVNC | `/vnc/vnc.html?autoconnect=1&resize=scale` — `STAYOPS_VNC_URL` 로 바꿀 수 있음 |
+| noVNC | `/vnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=vnc/websockify` — `STAYOPS_VNC_URL` 로 바꿀 수 있음 |
 | 크롬 | `STAYOPS_CHROME`(기본 `/usr/bin/google-chrome`), UA·언어는 브리지와 동일(`STAYOPS_USER_AGENT`/`STAYOPS_LOCALE`) |
 
 `xvfb-run -a` 는 실행할 때마다 `/tmp/xvfb-run.XXXXXX/Xauthority` 를 새로 만듭니다.
@@ -64,7 +64,7 @@ API:
 
 ```bash
 curl -s localhost:3000/api/channels/manual-login/status
-# → {"ok":true,"active":false,...,"vncUrl":"/vnc/vnc.html?autoconnect=1&resize=scale","display":":99",...}
+# → {"ok":true,"active":false,...,"vncUrl":"/vnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=vnc/websockify","display":":99",...}
 
 curl -s -XPOST localhost:3000/api/channels/manual-login/start \
   -H 'content-type: application/json' -d '{"channelId":"nol"}'
@@ -77,7 +77,8 @@ curl -s -XPOST localhost:3000/api/channels/manual-login/start \
 - `code:'chrome_exit'` + `Authorization required` → `XAUTHORITY` 후보가 그 화면 것이 아님. `STAYOPS_XAUTHORITY` 로 고정
 - `code:'chrome_exit'` (다른 메시지) → Xvfb `:99` 가 떠 있는지(`DISPLAY=:99 xdpyinfo`), 크롬 경로가 맞는지
 - `code:'profile_locked'` → 브리지가 그 채널 프로필로 작업 중. 20초쯤 뒤 다시
-- 화면만 까맣다 → x11vnc·websockify 가 켜져 있는지, `/vnc/vnc.html` 이 열리는지
+- 화면만 까맣다 → x11vnc·websockify 가 켜져 있는지, `/vnc/vnc.html` 이 열리는지. noVNC 는 `path=vnc/websockify` 로 웹소켓 주소를 잡으므로 프록시가 `/vnc/websockify` 를 넘겨 주는지도 확인
+- 화면 위에 `--no-sandbox` 경고 띠(unsupported command-line flag)가 뜨던 문제 → 크롬 인자에 `--test-type` 을 넣어 띄운다
 
 ## 보안
 
@@ -92,7 +93,7 @@ cd stayops && TZ=Asia/Seoul npm test
 
 `test/manual-login.test.js` 는 실제 크롬을 띄우지 않습니다:
 
-- 매니저 단위: 가짜 spawn 으로 실행 인자(`--user-data-dir`·`DISPLAY`·`XAUTHORITY`), 재사용·전환·잠금·종료·인증 재시도
+- 매니저 단위: 가짜 spawn 으로 실행 인자(`--user-data-dir`·`DISPLAY`·`XAUTHORITY`·`--test-type`), 재사용·전환·잠금·종료·인증 재시도
 - `resolveXauthority`: `/tmp/xvfb-run.*` 최신 선택, 환경변수 우선
 - 서버 API: `STAYOPS_MANUAL_LOGIN_FAKE=1` 로 status/start/stop·`409 bridge_paused`·브리지 재개
 - 브리지: 직접 로그인 중 `worker.runOnce` 가 claim 을 건너뛰는지

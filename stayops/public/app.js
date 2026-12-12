@@ -280,7 +280,8 @@ function showSettingsMsg(text, isErr) {
 // 띄워 저장된 아이디/비밀번호로는 로그인이 막힌다. 사장님이 원격 화면에서 직접 로그인하면 그 세션(쿠키)이
 // 브리지와 **같은 크롬 프로필**에 남아, 이후 실행기 작업이 그 세션을 그대로 쓴다.
 // 창이 열려 있는 동안 서버는 브리지를 멈춘다(state.bridgePaused) — 같은 프로필을 두 크롬이 쓰면 깨진다.
-const MANUAL_LOGIN_VNC = '/vnc/vnc.html?autoconnect=1&resize=scale';
+//  path=vnc/websockify: 프록시가 /vnc/ 아래로 websockify 를 넘겨 주므로 noVNC 기본 상대경로로는 붙지 않는다.
+const MANUAL_LOGIN_VNC = '/vnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=vnc/websockify';
 let manualLoginViewState = null;
 function manualLoginName(id) {
   if (!id) return '채널';
@@ -303,7 +304,10 @@ function showManualLoginModal(view, channelId) {
   const started = view && view.startedAt ? String(view.startedAt).replace('T', ' ').slice(5, 16) : '';
   const hint = $('#manualLoginHint');
   if (hint) hint.textContent = `원격 화면에서 ${name} 파트너센터에 로그인해 주세요${started ? ` (창 연 시각 ${started})` : ''}. 로그인하는 동안 브리지는 새 작업을 가져가지 않습니다. [로그인 완료 · 닫기]를 누르면 창을 닫고 세션을 1회 확인합니다.`;
-  const url = (view && view.vncUrl ? view.vncUrl.split('?')[0] : MANUAL_LOGIN_VNC.split('?')[0]) + '?autoconnect=1&resize=scale';
+  // 서버가 준 vncUrl(없으면 기본값)을 그대로 쓴다 — 쿼리를 잘라 버리면 path=vnc/websockify 가 사라져
+  // noVNC 가 엉뚱한 곳으로 붙으려다 까만 화면이 된다. 쿼리가 없는 값에만 기본 파라미터를 붙인다.
+  const vncBase = (view && view.vncUrl) || MANUAL_LOGIN_VNC;
+  const url = vncBase.includes('?') ? vncBase : `${vncBase}?autoconnect=1&resize=scale`;
   const frame = $('#manualLoginFrame');
   if (frame && frame.getAttribute('src') !== url) frame.src = url;
   const tab = $('#manualLoginOpenTab');
