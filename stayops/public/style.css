@@ -1366,14 +1366,14 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .chv2-pn{font-size:12.5px;font-weight:700;color:#2A2620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chv2-pn.off{color:#E53935}
 .chv2-pn.muted{color:#B0AAA0}
-.chv2-src{display:inline-block;margin-left:5px;font-size:9.5px;font-weight:800;color:#9A7B3A;background:#FBF3E2;border-radius:6px;padding:1px 5px;vertical-align:1px}
+.chv2-src{display:inline-block;margin-left:4px;font-size:9px;font-weight:800;color:#9A7B3A;background:#FBF3E2;border-radius:6px;padding:1px 4px;vertical-align:1px}
 .chv2-step{display:inline-flex;align-items:center;border-radius:10px;background:#F5F2EC;overflow:hidden}
-.chv2-step button{width:33px;height:32px;border:0;background:transparent;font-size:16px;font-weight:700;color:#3A342C;cursor:pointer;line-height:1;padding:0}
+.chv2-step button{width:30px;height:32px;border:0;background:transparent;font-size:16px;font-weight:700;color:#3A342C;cursor:pointer;line-height:1;padding:0}
 .chv2-step .chv2-plus{border-left:1px solid #E7E1D5}
 /* [-] 2 [+] — 사장이 열어 둔 실수를 버튼 사이에 숫자로 보여 준다(눌렀을 때 바로 눈에 들어오게) */
-.chv2-stepnum{min-width:27px;text-align:center;border-left:1px solid #E7E1D5;font-size:13px;font-weight:800;color:#3A342C;font-variant-numeric:tabular-nums;line-height:32px}
+.chv2-stepnum{min-width:23px;text-align:center;border-left:1px solid #E7E1D5;font-size:13px;font-weight:800;color:#3A342C;font-variant-numeric:tabular-nums;line-height:32px}
 .chv2-stepnum.fresh{color:#8A5A12;background:#FBF3E2}
-.chv2-price{border:1px solid #EAE4DA;background:#FCFAF6;border-radius:10px;padding:0 11px;height:32px;font-size:12px;font-weight:700;color:#2A2620;cursor:pointer;white-space:nowrap}
+.chv2-price{border:1px solid #EAE4DA;background:#FCFAF6;border-radius:10px;padding:0 9px;height:32px;font-size:12px;font-weight:700;color:#2A2620;cursor:pointer;white-space:nowrap}
 .chv2-pricebox{min-width:0}
 .chv2-chfoot{padding:0 0 9px;font-size:10.5px;line-height:1.4;color:#9B968C}
 .chv2-warn{color:#B3261E;font-weight:700}
