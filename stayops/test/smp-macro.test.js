@@ -247,6 +247,67 @@ test('smp-macro: 요청 객체의 room/scope 는 room 일 때만 쓴다', () => 
   assert.equal(none.filter((s) => s.step === 'select').length, 1, 'room 이 비어도 한 행은 누른다');
 });
 
+// ==== 2-1) 여러 호실(rooms) ================================================
+test('smp-macro: rooms 는 중복을 빼고 팝업 행 순서(301→509)대로 정렬한다', () => {
+  assert.deepEqual(macro.dedupeRooms(['501', '302', '305', '302']), ['302', '305', '501']);
+  assert.deepEqual(macro.dedupeRooms(['509', '301']), ['301', '509']);
+  assert.deepEqual(macro.dedupeRooms(['307']), ['307']);
+  assert.deepEqual(macro.dedupeRooms(['304', '302']), ['302'], '없는 호실은 검증에서 걸러지고 여기서는 빠진다');
+  assert.deepEqual(macro.dedupeRooms([]), []);
+});
+
+test('smp-macro: rooms 배열만 보내도(scope 생략) 그 호실들만 위에서 아래로 누른다', () => {
+  const steps = macro.buildSteps({ action: 'checkin_stay', rooms: ['501', '302', '305', '302'] });
+  assert.deepEqual(steps.map((s) => s.label),
+    ['도구', '일괄처리', '302호', '305호', '501호', '숙박입실', '예(Y)', '닫기']);
+  assert.deepEqual(steps[2], { step: 'select', label: '302호', x: macro.rowPoint(1).x, y: macro.rowPoint(1).y });
+  assert.deepEqual(steps[3], { step: 'select', label: '305호', x: macro.rowPoint(3).x, y: macro.rowPoint(3).y });
+  assert.deepEqual(steps[4], { step: 'select', label: '501호', x: macro.rowPoint(8).x, y: macro.rowPoint(8).y });
+  assert.equal(steps.filter((s) => s.step === 'select').length, 3, '중복 302 는 한 번만');
+});
+
+test('smp-macro: scope: rooms / room 과 rooms 배열을 함께 보내도 같은 결과다', () => {
+  const want = ['도구', '일괄처리', '302호', '305호', '501호', '퇴실', '예(Y)', '공실', '예(Y)', '닫기'];
+  for (const scope of ['rooms', 'room', undefined, '', 'all']) {
+    const steps = macro.buildSteps({ action: 'checkout_empty', scope, room: '306', rooms: ['305', '302', '501'] });
+    assert.deepEqual(steps.map((s) => s.label), want, `scope=${scope}`);
+  }
+  // scope 만 rooms 고 rooms 가 없으면 빈 배열 — 검증 단계에서 400 이 된다
+  assert.deepEqual(macro.targetRooms('rooms'), []);
+  assert.deepEqual(macro.targetRooms('rooms', '', []), []);
+});
+
+test('smp-macro: rooms 검증 — 비었거나 배열이 아니거나 16실에 없는 호실이 섞이면 400(bad_rooms)', () => {
+  const bad = [
+    { rooms: [] },
+    { rooms: '302' },
+    { rooms: 302 },
+    { rooms: ['302', '304'] },
+    { rooms: ['302', '999'] },
+    { rooms: ['302', ''] },
+    { scope: 'rooms' },
+    { scope: 'rooms', room: '302' },
+  ];
+  for (const b of bad) {
+    const out = macro.validateRequest({ action: 'checkin_stay', ...b });
+    assert.ok(out, `400 이어야 함: ${JSON.stringify(b)}`);
+    assert.equal(out.status, 400, JSON.stringify(b));
+    assert.equal(out.code, 'bad_rooms', JSON.stringify(b));
+  }
+  // 16실 목록에 있는 호실만 있으면 통과 — 숫자로 보내도 문자열로 맞춰 준다
+  assert.equal(macro.validateRequest({ action: 'checkin_stay', rooms: ['302', '305', '501'] }), null);
+  assert.equal(macro.validateRequest({ action: 'checkin_day', scope: 'rooms', rooms: [302, 305] }), null);
+  assert.equal(macro.validateRequest({ action: 'checkin_day', rooms: ['302', '302'] }), null, '중복은 허용');
+});
+
+test('smp-macro: 기존 단건·층별·전체 요청은 예전 그대로 검증을 통과한다', () => {
+  for (const scope of ['room', 'floor3', 'floor5', 'all']) {
+    assert.equal(macro.validateRequest({ action: 'checkin_stay', scope, room: '302' }), null, scope);
+  }
+  assert.equal(macro.validateRequest({ action: 'checkin_stay', scope: 'room', room: '304' }).code, 'bad_room');
+  assert.equal(macro.validateRequest({ action: 'nope', rooms: ['302'] }).code, 'bad_action');
+});
+
 // ==== 3) 실행기(간격·동시 실행·실패) =========================================
 function fakeHub(responses = []) {
   const sent = [];
@@ -335,6 +396,34 @@ test('smp-macro: dryRun 은 좌표만 돌려주고 클릭은 보내지 않는다
     ['도구', '일괄처리', '306호', '퇴실', '예(Y)', '공실', '예(Y)', '닫기']);
 });
 
+test('smp-macro: 실행기는 rooms 를 행 순서대로 하나씩 누른다', async () => {
+  const hub = fakeHub();
+  const waits = [];
+  const m = macro.createMacro({ hub, stepDelayMs: 0, sleep: async (ms) => { waits.push(ms); } });
+  const out = await m.run({ action: 'checkin_stay', rooms: ['509', '301', '305', '301'] });
+  assert.equal(out.ok, true);
+  assert.equal(out.scope, 'rooms');
+  assert.equal(out.room, null);
+  assert.deepEqual(out.rooms, ['301', '305', '509']);
+  assert.equal(out.count, 2 + 3 + 3);
+  assert.equal(hub.sent.length, out.count);
+  assert.ok(hub.sent.every((c) => c.slot === 'smp' && c.action === 'click'));
+  assert.deepEqual(hub.sent.map((c) => [c.x, c.y]), out.steps.map((s) => [s.x, s.y]));
+  assert.equal(m.lastRun.rooms.length, 3);
+  // 단계 사이 간격은 그대로 들어간다
+  assert.equal(waits.length, out.count - 1);
+});
+
+test('smp-macro: rooms 검증 실패는 클릭을 한 번도 보내지 않는다', async () => {
+  const hub = fakeHub();
+  const m = macro.createMacro({ hub, stepDelayMs: 0, sleep: async () => {} });
+  const out = await m.run({ action: 'checkout_empty', rooms: ['302', '304'] });
+  assert.equal(out.ok, false);
+  assert.equal(out.status, 400);
+  assert.equal(out.code, 'bad_rooms');
+  assert.equal(hub.sent.length, 0);
+});
+
 // ==== 4) HTTP ===============================================================
 test('smp-macro API: 잘못된 action / scope / room 은 400', async () => {
   let r = await postJson('/api/front-viewer/smp-macro', { action: 'nope', scope: 'all' });
@@ -350,6 +439,45 @@ test('smp-macro API: 잘못된 action / scope / room 은 400', async () => {
   assert.equal(r.status, 400, 'room 없이 room 범위는 400');
   r = await postJson('/api/front-viewer/smp-macro', {});
   assert.equal(r.status, 400);
+});
+
+test('smp-macro API: rooms 요청도 dryRun 이면 연결 없이 좌표를 확인할 수 있다', async () => {
+  let r = await postJson('/api/front-viewer/smp-macro', {
+    action: 'checkout_empty', rooms: ['501', '302', '305', '302'], dryRun: true,
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.ok, true);
+  assert.equal(r.body.scope, 'rooms');
+  assert.equal(r.body.room, null);
+  assert.deepEqual(r.body.rooms, ['302', '305', '501']);
+  assert.equal(r.body.count, 2 + 3 + 5);
+  assert.deepEqual(r.body.steps.map((s) => s.label),
+    ['도구', '일괄처리', '302호', '305호', '501호', '퇴실', '예(Y)', '공실', '예(Y)', '닫기']);
+
+  // scope: rooms 를 붙여도 같다
+  r = await postJson('/api/front-viewer/smp-macro', {
+    action: 'checkin_stay', scope: 'rooms', rooms: ['505', '303'], dryRun: true,
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.rooms, ['303', '505']);
+  assert.deepEqual(r.body.steps.map((s) => s.label),
+    ['도구', '일괄처리', '303호', '505호', '숙박입실', '예(Y)', '닫기']);
+});
+
+test('smp-macro API: rooms 가 비었거나 배열이 아니거나 없는 호실이 섞이면 400', async () => {
+  const cases = [
+    { rooms: [] },
+    { rooms: '302' },
+    { rooms: ['302', '304'] },
+    { rooms: ['302', '5090'] },
+    { scope: 'rooms' },
+    { scope: 'rooms', room: '302' },
+  ];
+  for (const c of cases) {
+    const r = await postJson('/api/front-viewer/smp-macro', { action: 'checkin_stay', dryRun: true, ...c });
+    assert.equal(r.status, 400, JSON.stringify(c));
+    assert.equal(r.body.code, 'bad_rooms', JSON.stringify(c));
+  }
 });
 
 test('smp-macro API: 프런트 뷰어가 연결되어 있지 않으면 409', async () => {
@@ -400,4 +528,28 @@ test('smp-macro API: 프런트 PC 가 붙으면 클릭이 순서대로 전달되
   });
   // 화면 쪽 1번 창 제어와 같은 경로를 쓰는지 — 허브가 좌표를 0~1 로 잘라 보낸다
   assert.ok(got.every((c) => c.x >= 0 && c.x <= 1 && c.y >= 0 && c.y <= 1));
+});
+
+test('smp-macro API: rooms 여러 호실도 프런트 PC 로 순서대로 전달된다', async () => {
+  assert.ok(agent, '앞 테스트에서 붙은 프런트 PC 를 그대로 쓴다');
+  const beforeCount = agent.controls().length;
+  const r = await postJson('/api/front-viewer/smp-macro', {
+    action: 'checkin_stay', rooms: ['501', '302', '309', '302'],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.ok, true);
+  assert.equal(r.body.scope, 'rooms');
+  assert.deepEqual(r.body.rooms, ['302', '309', '501']);
+  assert.equal(r.body.count, 2 + 3 + 3);
+
+  const want = macro.buildSteps({ action: 'checkin_stay', rooms: ['501', '302', '309', '302'] });
+  for (let i = 0; i < 80 && agent.controls().length < beforeCount + want.length; i += 1) await sleep(50);
+  const got = agent.controls().slice(beforeCount);
+  assert.equal(got.length, want.length, `클릭 ${want.length}번`);
+  got.forEach((c, i) => {
+    assert.equal(c.slot, 'smp');
+    assert.equal(c.action, 'click');
+    assert.ok(Math.abs(c.x - want[i].x) < 1e-9, `${i}번째 x`);
+    assert.ok(Math.abs(c.y - want[i].y) < 1e-9, `${i}번째 y`);
+  });
 });

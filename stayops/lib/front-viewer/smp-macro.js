@@ -3,7 +3,8 @@
 // 그림
 //   [해밀 앱]  POST /api/front-viewer/smp-macro
 //                { action: 'checkout_empty'|'checkin_stay'|'checkin_day',
-//                  scope: 'room'|'floor3'|'floor5'|'all', room: '302' }
+//                  scope: 'room'|'rooms'|'floor3'|'floor5'|'all', room: '302',
+//                  rooms: ['302','305','501'] }
 //        │
 //        ▼
 //   [이 모듈]  클릭 단계(steps)를 만들어 400ms 간격으로 하나씩 보낸다
@@ -17,6 +18,8 @@
 //   3) 동작                      … 퇴실→예(Y)→공실→예(Y)→닫기
 //                                  숙박입실→예(Y)→닫기
 //                                  대실입실→예(Y)→닫기
+//   · rooms(여러 호실)를 받으면 그 호실들의 체크박스를 팝업 행 순서(위→아래)대로 하나씩 누른다.
+//     중복은 빼고, 순서는 요청에 적힌 순서가 아니라 SMP_ROOMS(팝업 행) 순서를 따른다.
 //
 // 좌표의 기준
 //   x·y 는 **PC 원본 SMP 창의 클라이언트 영역**(제목줄·테두리 제외) 기준 0~1 비율이다.
@@ -42,7 +45,9 @@ const SCOPE_ROOMS = {
 };
 
 const ACTIONS = ['checkout_empty', 'checkin_stay', 'checkin_day'];
+// 기존 단건·층별·전체 범위. 여러 호실은 scope 대신 rooms 배열로 받는다(scope 생략 또는 scope:'rooms'/'room').
 const SCOPES = ['room', 'floor3', 'floor5', 'all'];
+const ROOMS_SCOPE = 'rooms';
 
 // ---- 좌표 테이블 -----------------------------------------------------------
 // 모양만 보고 고칠 수 있게 한 곳에 모아 둔다. 값은 모두 0~1 비율.
@@ -102,25 +107,67 @@ const ACTION_STEPS = {
 
 function round4(n) { return Math.round(Number(n) * 1e4) / 1e4; }
 
+// 요청을 하나의 모양으로 맞춘다.
+//  · 본문에 rooms 가 있으면 scope 는 'rooms' 로 본다 — scope 생략 · 'rooms' · 'room' 모두 같은 뜻.
+//  · rooms 가 없으면 예전 그대로 scope/room 을 쓴다(단건·층별·전체 호환).
+function normalizeRequest(body) {
+  const b = body || {};
+  const hasRooms = b.rooms != null;
+  const action = String(b.action || '').trim();
+  const rawScope = String(b.scope || '').trim();
+  const room = String(b.room == null ? '' : b.room).trim();
+  const roomsIsArray = !hasRooms || Array.isArray(b.rooms);
+  const rooms = (hasRooms && roomsIsArray)
+    ? b.rooms.map((v) => String(v == null ? '' : v).trim())
+    : [];
+  const scope = hasRooms ? ROOMS_SCOPE : rawScope;
+  return { action, scope, rawScope, room, rooms, hasRooms, roomsIsArray };
+}
+
+// rooms 배열을 팝업 행 순서대로(중복 없이) 정리한다. SMP_MACRO_COORDS 의 행 순서 = SMP_ROOMS.
+function dedupeRooms(rooms) {
+  const want = new Set((rooms || []).map((v) => String(v).trim()));
+  return SMP_ROOMS.filter((r) => want.has(r));
+}
+
 // 요청 본문이 쓸 만한지 — 문제가 있으면 {status, code, error}, 좋으면 null.
 function validateRequest(body) {
-  const action = String((body && body.action) || '').trim();
-  const scope = String((body && body.scope) || '').trim();
-  const room = String((body && body.room) == null ? '' : body.room).trim();
-  if (!ACTIONS.includes(action)) {
+  const r = normalizeRequest(body);
+  if (!ACTIONS.includes(r.action)) {
     return { status: 400, code: 'bad_action', error: `action 은 ${ACTIONS.join(' / ')} 중 하나여야 합니다.` };
   }
-  if (!SCOPES.includes(scope)) {
-    return { status: 400, code: 'bad_scope', error: `scope 는 ${SCOPES.join(' / ')} 중 하나여야 합니다.` };
+  if (r.hasRooms) {
+    if (!r.roomsIsArray) {
+      return { status: 400, code: 'bad_rooms', error: 'rooms 는 호실 번호 배열이어야 합니다. 예: ["302", "305", "501"]' };
+    }
+    if (!r.rooms.length) {
+      return { status: 400, code: 'bad_rooms', error: 'rooms 가 비어 있습니다. 호실을 하나 이상 넣어 주세요.' };
+    }
+    const unknown = [...new Set(r.rooms.filter((x) => !SMP_ROOMS.includes(x)))];
+    if (unknown.length) {
+      return {
+        status: 400, code: 'bad_rooms',
+        error: `rooms 에 없는 호실이 있습니다: ${unknown.join(', ')} — ${SMP_ROOMS.join(', ')} 중에서 골라 주세요(4호 없음).`,
+      };
+    }
+    return null;
   }
-  if (scope === 'room' && !SMP_ROOMS.includes(room)) {
+  if (r.scope === ROOMS_SCOPE) {
+    return { status: 400, code: 'bad_rooms', error: 'scope 가 rooms 이면 rooms 배열을 함께 보내 주세요. 예: ["302", "305"]' };
+  }
+  if (!SCOPES.includes(r.scope)) {
+    return { status: 400, code: 'bad_scope', error: `scope 는 ${[...SCOPES, ROOMS_SCOPE].join(' / ')} 중 하나여야 합니다(여러 호실은 rooms 배열).` };
+  }
+  if (r.scope === 'room' && !SMP_ROOMS.includes(r.room)) {
     return { status: 400, code: 'bad_room', error: `room 은 ${SMP_ROOMS.join(', ')} 중 하나여야 합니다(4호 없음).` };
   }
   return null;
 }
 
-// 이번에 누를 호실 목록.
-function targetRooms(scope, room) {
+// 이번에 누를 호실 목록. rooms 를 주면 그 목록(중복 제거·행 순서)이 우선한다.
+function targetRooms(scope, room, rooms) {
+  if (Array.isArray(rooms) && rooms.length) return dedupeRooms(rooms);
+  if (scope === ROOMS_SCOPE) return [];
   if (scope === 'all') return SMP_ROOMS.slice();
   if (scope === 'room') return [String(room)];
   return SCOPE_ROOMS[scope] ? SCOPE_ROOMS[scope].slice() : [];
@@ -137,8 +184,10 @@ function rowPoint(roomIndex, coords = SMP_MACRO_COORDS) {
 
 // 클릭 단계 목록을 만든다 — 실제 전송은 createMacro().run() 이 한다.
 //  반환: [{ step, label, x, y }]
-function buildSteps({ action, scope, room }, coords = SMP_MACRO_COORDS) {
+function buildSteps({ action, scope, room, rooms }, coords = SMP_MACRO_COORDS) {
   const steps = [];
+  // rooms 배열이 있으면 여러 호실 선택으로 본다(scope 생략·'rooms'·'room' 모두).
+  const effScope = Array.isArray(rooms) && rooms.length ? ROOMS_SCOPE : scope;
   const push = (step, label, p) => steps.push({ step, label, x: round4(p.x), y: round4(p.y) });
 
   // 1) 도구 → 일괄처리 → '객실 상태 변경' 팝업
@@ -146,10 +195,10 @@ function buildSteps({ action, scope, room }, coords = SMP_MACRO_COORDS) {
   push('menu', '일괄처리', coords.menu.bulk);
 
   // 2) 대상 선택
-  if (scope === 'all') {
+  if (effScope === 'all') {
     push('select', '전체선택', coords.popup.selectAll);
   } else {
-    for (const r of targetRooms(scope, room)) {
+    for (const r of targetRooms(effScope, room, rooms)) {
       push('select', `${r}호`, rowPoint(SMP_ROOMS.indexOf(r), coords));
     }
   }
@@ -187,22 +236,24 @@ function createMacro(options = {}) {
     return {
       ok: false, status: 409, code: 'macro_busy',
       error: `이미 매크로가 실행 중입니다(${running.action} · ${lastLabel} 까지 진행). 끝난 뒤에 다시 불러 주세요.`,
-      running: { action: running.action, scope: running.scope, room: running.room, done: running.clicks.length, total: running.steps.length },
+      running: { action: running.action, scope: running.scope, room: running.room, rooms: running.rooms || [], done: running.clicks.length, total: running.steps.length },
     };
   }
 
   // dryRun: 좌표만 계산해 돌려준다(클릭은 보내지 않는다) — 실화면에서 미리 확인할 때.
   async function run(request) {
-    const { action, scope, room } = request || {};
-    const bad = validateRequest({ action, scope, room });
+    const bad = validateRequest(request);
     if (bad) return { ...bad, ok: false };
-    const steps = buildSteps({ action, scope, room }, coords);
+    const norm = normalizeRequest(request);
+    const { action, room, rooms } = norm;
+    const scope = norm.hasRooms ? ROOMS_SCOPE : norm.scope;
+    const steps = buildSteps({ action, scope, room, rooms }, coords);
     const dryRun = Boolean(request && request.dryRun);
     const startedAt = now();
     const out = {
       ok: true, action, scope,
       room: scope === 'room' ? String(room) : null,
-      rooms: targetRooms(scope, room),
+      rooms: targetRooms(scope, room, rooms),
       steps, count: steps.length, stepDelayMs: baseDelay,
       dryRun,
     };
@@ -214,8 +265,9 @@ function createMacro(options = {}) {
       return { ok: false, status: 500, code: 'no_hub', error: '프런트 화면 허브를 찾지 못했습니다.' };
     }
 
-    running = { action, scope, room, startedAt, steps, clicks: [] };
-    log(`  매크로 시작 — ${action} · ${scope}${room ? ' ' + room : ''} (${steps.length}단계)`);
+    running = { action, scope, room, rooms: out.rooms, startedAt, steps, clicks: [] };
+    const where = scope === ROOMS_SCOPE ? ' ' + out.rooms.join(',') : (room ? ' ' + room : '');
+    log(`  매크로 시작 — ${action} · ${scope}${where} (${steps.length}단계)`);
     const clicks = [];
     try {
       for (let i = 0; i < steps.length; i += 1) {
@@ -254,7 +306,7 @@ function createMacro(options = {}) {
     run,
     busy: busyInfo,
     buildSteps: (req) => buildSteps(req, coords),
-    get running() { return running ? { action: running.action, scope: running.scope, room: running.room, done: running.clicks.length, total: running.steps.length } : null; },
+    get running() { return running ? { action: running.action, scope: running.scope, room: running.room, rooms: running.rooms || [], done: running.clicks.length, total: running.steps.length } : null; },
     get lastRun() { return lastRun; },
     coords,
     stepDelayMs: baseDelay,
@@ -262,6 +314,6 @@ function createMacro(options = {}) {
 }
 
 module.exports = {
-  SMP_ROOMS, SCOPE_ROOMS, ACTIONS, SCOPES, SMP_MACRO_COORDS, ACTION_STEPS,
-  buildSteps, validateRequest, targetRooms, rowPoint, createMacro, round4,
+  SMP_ROOMS, SCOPE_ROOMS, ACTIONS, SCOPES, ROOMS_SCOPE, SMP_MACRO_COORDS, ACTION_STEPS,
+  buildSteps, validateRequest, normalizeRequest, targetRooms, dedupeRooms, rowPoint, createMacro, round4,
 };
