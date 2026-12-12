@@ -94,21 +94,41 @@
     return !!b && (b.kind === 'dayuse' || b.stayType === '대실');
   }
 
-  // 대실 시간은 {startHour, endHour} 또는 '15:00–20:00' 문자열 둘 다 받는다.
-  function dayHours(booking) {
-    const tr = booking && booking.timeRange;
-    if (!tr) return '';
+  // 대실 시간은 {startHour, startMin?, endHour, endMin?} 또는 '15:00–20:00' 문자열 둘 다 받는다.
+  //  - 분이 0이고 자정을 넘지 않으면 예전처럼 짧게 '15–20' (카드 폭 절약).
+  //  - 분이 있거나 자정을 넘기면 '14:30–19:30' · '21:00–02:00'처럼 분·두 자리로 보여 준다.
+  function timeRangeParts(tr) {
+    if (!tr) return null;
     if (typeof tr === 'string') {
-      const m = tr.match(/(\d{1,2}):?\d*\s*[–~\-]\s*(\d{1,2})/);
-      return m ? ' ' + Number(m[1]) + '–' + Number(m[2]) : '';
+      const m = tr.match(/(\d{1,2})(?::(\d{1,2}))?\s*[–~\-]\s*(\d{1,2})(?::(\d{1,2}))?/);
+      if (!m) return null;
+      const p = { sh: Number(m[1]), sm: Number(m[2] || 0), eh: Number(m[3]), em: Number(m[4] || 0) };
+      if (p.sh > 23 || p.eh > 23 || p.sm > 59 || p.em > 59) return null;
+      return p;
     }
-    if (tr.startHour != null && tr.endHour != null) return ' ' + tr.startHour + '–' + tr.endHour;
-    return '';
+    if (tr.startHour != null && tr.endHour != null) {
+      return { sh: Number(tr.startHour), sm: Number(tr.startMin || 0), eh: Number(tr.endHour), em: Number(tr.endMin || 0) };
+    }
+    return null;
+  }
+  function dayHours(booking) {
+    const p = timeRangeParts(booking && booking.timeRange);
+    if (!p) return '';
+    const withMin = p.sm !== 0 || p.em !== 0 || p.eh < p.sh;
+    const hh = h => (withMin ? String(h).padStart(2, '0') : String(h));
+    const mm = m => (withMin ? ':' + String(m).padStart(2, '0') : '');
+    return ' ' + hh(p.sh) + mm(p.sm) + '–' + hh(p.eh) + mm(p.em);
   }
   // 카드 손님 이름 옆 표기: '15-20' (앞의 공백 없이)
   function dayHoursText(booking) {
     const s = dayHours(booking).trim();
     return s.replace('–', '-');
+  }
+  // 화면 문장에 붙일 표기 — 시(hour)만 있으면 예전처럼 '15-20시', 분이 있으면 '14:30-19:30'.
+  function dayHoursDisplay(booking) {
+    const t = dayHoursText(booking);
+    if (!t) return '';
+    return t.indexOf(':') >= 0 ? t : t + '시';
   }
 
   function nightsOf(booking) {
@@ -329,5 +349,8 @@
     toKoreanName: toKoreanName,
     formatGuestNameKo: formatGuestNameKo,
     isDayuse: isDayuse,
+    timeRangeParts: timeRangeParts,
+    dayHours: dayHours,
+    dayHoursDisplay: dayHoursDisplay,
   };
 });

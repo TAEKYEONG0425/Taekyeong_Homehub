@@ -13,6 +13,8 @@
  *   2) 연장 일정 만들기/고치기 { secret, action:'upsertExtension', eventId?, key:<예약ID>, date:'YYYY-MM-DD', summary, colorId:'5' }
  *   3) 연장 일정 지우기        { secret, action:'deleteExtension', eventId?, key:<예약ID>, date:'YYYY-MM-DD' }
  *   4) 새 예약 일정 만들기     { secret, action:'create', summary, date:'YYYY-MM-DD', endDate:'YYYY-MM-DD', allDay:true, description? }
+ *      · summary에는 대실 시간까지 들어 있다 — 예: '301대실-홍길동(현) 14:30-19:30'.
+ *        (해밀스테이는 5시간 대실만 운영 · 현장 수기 예약도 같은 형식으로 적는다)
  *   5) 예약 일정 지우기        { secret, action:'delete', eventId }  (= deleteExtension과 같음)
  *
  * 반대 방향(캘린더 → StayOps, lib/calinbound.js 계약) — 이 파일의 onCalendarChange
@@ -309,6 +311,8 @@ function deleteExtension(cal, body) {
 //  - 설명의 [STAYOPS_BOOKING:<예약ID>] 표식으로 이미 만든 일정이 있는지 먼저 찾는다.
 //    응답이 유실되어 서버가 같은 create를 다시 보내도 일정을 두 개 만들지 않는다.
 function createAllDay(cal, body) {
+  // summary는 StayOps가 만든 제목 그대로 쓴다 — 대실이면 '301대실-홍길동(현) 14:30-19:30'처럼
+  // 호실·대실·손님·채널·시간이 한 줄에 다 들어 있어, 종일 일정 칸에서도 시간을 바로 읽을 수 있다.
   var summary = String(body.summary || body.title || '');
   var date = String(body.startDate || body.date || '').slice(0, 10);
   var endDate = String(body.endDate || '').slice(0, 10);
