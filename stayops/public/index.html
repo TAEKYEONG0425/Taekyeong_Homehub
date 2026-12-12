@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212y"></head>
+<link rel="stylesheet" href="style.css?v=20261212z"></head>
 <body>
 <header class="app-header">
   <div class="hdr-top">
@@ -228,6 +228,7 @@
           </div>
         </div>
       </div>
+      <div class="chv2-homeagent"><span id="homeAgentBadge" class="home-agent-badge off" title="집 PC 원격 크롬 연결 상태">🏠 집 PC 확인 중</span></div>
       <div id="chv2Cards" class="chv2-cards"><div class="chv2-loading">예약처 현황 확인 중…</div></div>
       <p class="chv2-note">판매·남음은 예약처에서 읽어 온 값이고, 아직 읽지 못한 곳은 StayOps에 저장한 계획(열어 둔 실수)으로 보여 줍니다. <b>[-]·[+]</b>는 그 예약처의 열어 둘 객실 수를 1실 줄이거나 늘리고, 금액을 누르면 바로 고칠 수 있어요.</p>
     </section>
@@ -491,6 +492,7 @@
         <label>경쟁 모텔 반경(km) <input type="number" id="setRadius" value="3" step="0.5"></label>
         <label class="check"><input type="checkbox" id="setAutoClose"> 15실 차면 5개 예약처 자동 마감 (매진되는 순간 바로 닫습니다)</label>
         <div id="bridgeStatus" class="summary">브리지 연결 상태: 확인 중…</div>
+        <div id="homeAgentStatus" class="home-agent-status off">집 PC 원격 크롬: 확인 중…</div>
         <h3>채널 파트너 계정</h3>
         <p class="hint">아이디만 표시합니다. 비밀번호는 화면·서버·GitHub에 남기지 않고, 로그인 세션은 금콩 브라우저 브리지가 금고에서 직접 사용합니다.</p>
         <div id="partnerAccounts" class="partner-list"><div class="summary">채널 상태 확인 중…</div></div>
@@ -615,15 +617,15 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212y"></script>
-<script src="business-day.js?v=20261212y"></script>
-<script src="board-meta.js?v=20261212y"></script>
-<script src="room-card.js?v=20261212y"></script>
-<script src="daily-view.js?v=20261212y"></script>
-<script src="rules-view.js?v=20261212y"></script>
-<script src="competitors-view.js?v=20261212y"></script>
-<script src="calendar-events-view.js?v=20261212y"></script>
-<script src="memo-view.js?v=20261212y"></script>
-<script src="touch-dnd.js?v=20261212y"></script>
-<script src="app.js?v=20261212y"></script></body>
+<script src="unassigned-filter.js?v=20261212z"></script>
+<script src="business-day.js?v=20261212z"></script>
+<script src="board-meta.js?v=20261212z"></script>
+<script src="room-card.js?v=20261212z"></script>
+<script src="daily-view.js?v=20261212z"></script>
+<script src="rules-view.js?v=20261212z"></script>
+<script src="competitors-view.js?v=20261212z"></script>
+<script src="calendar-events-view.js?v=20261212z"></script>
+<script src="memo-view.js?v=20261212z"></script>
+<script src="touch-dnd.js?v=20261212z"></script>
+<script src="app.js?v=20261212z"></script></body>
 </html>

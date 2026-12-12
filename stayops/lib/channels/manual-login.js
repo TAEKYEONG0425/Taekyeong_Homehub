@@ -17,6 +17,7 @@
 //     크롬이 "Authorization required, but no authorization protocol specified" 로 죽는다.
 //  4) 종료는 SIGTERM → 기다림(쿠키 flush) → 그래도 살아 있으면 SIGKILL.
 //     종료 뒤 서버가 그 채널 sync 작업을 1건 큐에 넣어 새 세션을 바로 확인한다.
+//     (2026-12-12 보완) 자동 입력은 통 예산(기본 20초) 안에서만 기다리고, 넘기면 status:'timeout'.
 //  4-b) **[로그인 완료 · 닫기] 를 누르지 않고 창이 사라진 경우**(사장님이 noVNC 안 크롬의 X 를 눌렀거나
 //     크롬이 스스로 죽음)에는 브리지가 멈춘 채로 남으면 안 된다. 그래서 exit/close 이벤트가 오는 즉시
 //     (그리고 상태를 볼 때마다 이어받은 창의 pid 생존을 확인해) 서버에 onExit 로 알린다 —
@@ -37,7 +38,6 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const cdp = require('./executor/cdp');
 const executor = require('./executor');
-const pageAgent = require('./executor/page-agent');
 const helpers = require('./executor/sites/helpers');
 
 // 채널별 로그인 화면 — lib/channels 의 파트너 URL 과 같은 곳을 연다.
@@ -71,6 +71,7 @@ const AUTOFILL_NOTE = {
   no_fields: '로그인 입력칸이 없어(이미 로그인된 화면) 자동 입력을 건너뛰었습니다.',
   no_credentials: '저장된 계정이 없어 자동 입력을 건너뛰었습니다. 화면에서 직접 입력해 주세요.',
   cdp_unavailable: '원격 화면 연결(CDP)이 되지 않아 자동 입력을 건너뛰었습니다. 화면에서 직접 입력해 주세요.',
+  timeout: '시간이 모자라 자동 입력을 마치지 못했습니다. 왼쪽 원격 화면에서 직접 입력해 주세요.',
   failed: '자동 입력이 되지 않아 건너뛰었습니다. 화면에서 직접 입력해 주세요.',
   skipped: '자동 입력을 껐습니다.',
 };
@@ -80,6 +81,28 @@ function redact(text, secret) {
   const s = String(text == null ? '' : text);
   const clean = secret ? s.split(String(secret)).join('***') : s;
   return clean.slice(0, 300);
+}
+
+// 사용자 화면·API 응답에 영문 내부 오류문(ReferenceError·스택·ECONNREFUSED·WebSocket …)을
+//  내보내지 않는다(2026-12-12 실서버: 자동 입력 실패 안내에 `ReferenceError: __s is not defined`
+//  가 그대로 노출됐다). 내부 오류문이 시작되는 곳부터 잘라 버리고 앞의 한글 안내만 남긴다.
+//  한글이 하나도 안 남으면 기본 안내로 돌아간다. (안내 속 'CDP' 같은 우리말 문구는 살린다.)
+const INTERNAL_ERROR_RE = /(?:ReferenceError|TypeError|RangeError|SyntaxError|EvalError|URIError|\bError\b|\bWebSocket\b|\bDevTools\b|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|fetch failed|AbortError|TimeoutError|spawn error|net::|__s is not defined)/;
+function stripInternal(text) {
+  let s = String(text == null ? '' : text).replace(/\r/g, ' ');
+  // 스택 줄(at …)은 버린다.
+  s = s.split('\n').filter((line) => !/^\s+at\s/.test(line)).join(' ');
+  // 내부 오류문이 시작되는 곳부터는 통째로 버린다 — 앞의 한글 안내만 남긴다.
+  //  (\"원격 화면 연결(CDP)…\" 처럼 CDP 자체는 안내 문구에 쓰이므로 자르지 않는다.)
+  const hit = INTERNAL_ERROR_RE.exec(s);
+  if (hit) s = s.slice(0, hit.index);
+  s = s.replace(/[(\[:\-·,\s]+$/g, '').replace(/[ \t]{2,}/g, ' ').trim();
+  return s;
+}
+function sanitizeNote(text, fallback = '') {
+  const clean = stripInternal(text);
+  if (!clean || !/[가-힣]/.test(clean)) return String(fallback || '').trim();
+  return clean.slice(0, 200);
 }
 
 function labelOf(channelId) { return LABELS[channelId] || channelId || '(없음)'; }
@@ -133,17 +156,23 @@ function resolveXauthority({ dir = '/tmp', env = process.env } = {}) {
 //  반환: { status, note, ... } — status 는 'filled'|'no_fields'|'failed' (자격 증명 판단은 부르는 쪽).
 //  페이지가 아직 안 그려졌을 수 있으므로(SPA·느린 망) 조금씩 다시 시도한다.
 async function autofillLogin(page, { loginId, password } = {}, {
-  readyTimeoutMs = 6000, fieldTimeoutMs = 8000, sleep = cdp.sleep, now = () => Date.now(),
+  readyTimeoutMs = 6000, fieldTimeoutMs = 8000, sleep = cdp.sleep, now = () => Date.now(), deadline = null,
 } = {}) {
   if (!loginId || !password) return { status: 'no_credentials', note: AUTOFILL_NOTE.no_credentials };
+  // 통 시간 예산(deadline)을 넘기면 더 기다리지 않고 돌려준다 — 예산 초과를 'CDP 실패'로 오해하지 않게.
+  const limit = () => (deadline == null ? Infinity : deadline);
   // 1) 페이지가 다 그려질 때까지 기다린다(이미 끝났으면 바로 넘어간다).
-  const readyBy = now() + readyTimeoutMs;
+  //    'interactive' 도 충분하다 — 예전에는 'complete' 만 기다려서 느린 파트너센터에서 시간을 다 썼다.
+  const readyBy = Math.min(now() + readyTimeoutMs, limit());
   while (now() < readyBy) {
-    try { if ((await page.eval('document.readyState')) === 'complete') break; } catch (_) { /* 로딩 중 */ }
+    try {
+      const st = await page.eval('document.readyState');
+      if (st === 'complete' || st === 'interactive') break;
+    } catch (_) { /* 로딩 중 */ }
     await sleep(250);
   }
   // 2) 입력칸이 나타날 때까지 조금 기다리며 채운다. 아이디가 안 들어가면 그 자리에서 멈춘다.
-  const by = now() + fieldTimeoutMs;
+  const by = Math.min(now() + fieldTimeoutMs, limit());
   let last = null;
   let lastError = null;
   do {
@@ -167,7 +196,11 @@ async function autofillLogin(page, { loginId, password } = {}, {
     await sleep(400);
   } while (now() < by);
   if (last == null && lastError) {
-    return { status: 'failed', note: redact(`${AUTOFILL_NOTE.failed} (${lastError.message})`, password), code: 'page_error' };
+    // 내부 오류문(ReferenceError·스택)은 화면에 절대 내보내지 않는다 — 한글 안내만.
+    return { status: 'failed', note: sanitizeNote(`${AUTOFILL_NOTE.failed} (${lastError.message})`, AUTOFILL_NOTE.failed), code: 'page_error' };
+  }
+  if (deadline != null && now() >= deadline) {
+    return { status: 'timeout', note: AUTOFILL_NOTE.timeout, code: 'autofill_timeout' };
   }
   return { status: 'no_fields', note: AUTOFILL_NOTE.no_fields };
 }
@@ -192,9 +225,18 @@ function createManager(options = {}) {
   const connect = options.connect || cdp.attach;
   const readSecrets = options.readSecrets || ((dir) => executor.readSecrets(dir));
   // CDP 연결·입력에 통으로 쓰는 시간(이 시간을 넘기면 조용히 건너뛰고 창은 그대로 둔다).
-  const autofillBudgetMs = options.autofillBudgetMs == null ? 12000 : Number(options.autofillBudgetMs);
+  //  2026-12-12 실서버: 12초는 크롬이 막 뜬 느린 파트너센터에 모자라, 마치 'CDP 실패'처럼 보였다.
+  //  → 예산을 늘리고(기본 20초, STAYOPS_MANUAL_LOGIN_AUTOFILL_BUDGET_MS) 넘기면 status:'timeout' 으로 알린다.
+  const envBudget = Number(process.env.STAYOPS_MANUAL_LOGIN_AUTOFILL_BUDGET_MS);
+  const autofillBudgetMs = options.autofillBudgetMs == null
+    ? (Number.isFinite(envBudget) && envBudget > 0 ? envBudget : 20000)
+    : Number(options.autofillBudgetMs);
   const autofillReadyWaitMs = options.autofillReadyWaitMs == null ? 6000 : Number(options.autofillReadyWaitMs);
   const autofillFieldWaitMs = options.autofillFieldWaitMs == null ? 8000 : Number(options.autofillFieldWaitMs);
+  // DevTools 포트가 열리기를 기다리는 시간 — 통 예산 안에서만 기다린다.
+  const autofillConnectMs = options.autofillConnectMs == null
+    ? Math.max(2000, Math.min(8000, Math.round(autofillBudgetMs / 2)))
+    : Number(options.autofillConnectMs);
   // 프로필 잠금이 실제로 풀리기를 기다리는 시간(브리지 작업 1건이 보통 수십 초 안에 끝난다).
   const lockWaitMs = options.lockWaitMs == null ? 15000 : Number(options.lockWaitMs);
   // SIGTERM 뒤 쿠키를 디스크에 쓰고 스스로 끝날 때까지 기다리는 시간.
@@ -359,6 +401,7 @@ function createManager(options = {}) {
   // 저장된 계정으로 아이디·비밀번호를 미리 채운다.
   //  - 어떤 오류도 밖으로 던지지 않는다 — 실패는 상태 문자열(autoFill)로만 돌려주고 창은 그대로 둔다.
   //  - 비밀번호는 로그·반환값·오류 문구에 남기지 않는다.
+  //  - 내부 오류문(영문 스택·ReferenceError)은 서버 로그에만 남기고 화면에는 한글 안내만 돌려준다.
   async function runAutofill({ channelId, port }) {
     if (!autofillEnabled) return { status: 'skipped', note: AUTOFILL_NOTE.skipped };
     let creds = null;
@@ -368,6 +411,7 @@ function createManager(options = {}) {
     }
     if (!port) return { status: 'cdp_unavailable', note: AUTOFILL_NOTE.cdp_unavailable };
 
+    const deadline = now() + autofillBudgetMs;
     let finished = false;
     const task = (async () => {
       const page = await connect({
@@ -375,26 +419,31 @@ function createManager(options = {}) {
         // 크롬이 이미 죽었으면 기다리지 않고 바로 포기한다.
         isAlive: () => Boolean(current && current.alive !== false),
         log,
+        // 크롬이 막 뜰 때를 넣어 주되, 통 예산을 넘지 않게 한다.
+        connectTimeoutMs: autofillConnectMs,
+        wsTimeoutMs: Math.max(1500, autofillConnectMs),
       });
       try {
         if (finished) return { status: 'skipped', note: AUTOFILL_NOTE.skipped };
         // 실행기와 같은 페이지 도구(__s.isVisible·__s.setValue)를 먼저 넣는다.
-        try { await page.eval(pageAgent.SOURCE); } catch (_) { /* 무시 — fillLogin 이 실패를 돌려준다 */ }
+        //  페이지가 다시 그려져 빠졌으면 여기서 분명히 다시 넣는다(cdp.attach 경로의 사고).
+        try { await helpers.ensureAgent(page); } catch (_) { /* 무시 — fillLogin 이 한 번 더 넣는다 */ }
         return await autofillLogin(page, creds, {
-          readyTimeoutMs: autofillReadyWaitMs, fieldTimeoutMs: autofillFieldWaitMs, sleep,
+          readyTimeoutMs: autofillReadyWaitMs, fieldTimeoutMs: autofillFieldWaitMs, sleep, deadline,
         });
       } finally {
         // 창(탭)은 그대로 두고 DevTools 연결만 끊는다.
         try { await page.detach(); } catch (_) { /* 무시 */ }
       }
-    })().catch((err) => ({
-      status: 'cdp_unavailable',
-      note: redact(`${AUTOFILL_NOTE.cdp_unavailable} (${err && err.message})`, creds.password),
-    }));
+    })().catch((err) => {
+      // 영문 내부 오류문은 서버 로그에만 남긴다(화면에는 한글 안내).
+      log(`  자동 입력 내부 오류: ${redact(err && err.message, creds.password)}`);
+      return { status: 'cdp_unavailable', note: AUTOFILL_NOTE.cdp_unavailable };
+    });
 
     let timer = null;
     const budget = new Promise((resolve) => {
-      timer = setTimeout(() => resolve({ status: 'cdp_unavailable', note: AUTOFILL_NOTE.cdp_unavailable, timedOut: true }), autofillBudgetMs);
+      timer = setTimeout(() => resolve({ status: 'timeout', note: AUTOFILL_NOTE.timeout, timedOut: true }), autofillBudgetMs);
     });
     try {
       return await Promise.race([task, budget]);
@@ -481,7 +530,7 @@ function createManager(options = {}) {
       };
     }
     try { fs.mkdirSync(profile, { recursive: true }); } catch (err) {
-      return { ok: false, code: 'profile_error', error: `프로필 폴더를 만들지 못했습니다: ${err.message}`, profile };
+      return { ok: false, code: 'profile_error', error: sanitizeNote(`프로필 폴더를 만들지 못했습니다 (${err.message})`, '프로필 폴더를 만들지 못했습니다. 서버에서 data/browser 폴더 권한을 확인해 주세요.'), profile };
     }
 
     const url = LOGIN_URLS[channelId];
@@ -549,10 +598,12 @@ function createManager(options = {}) {
       if (res.ok) log(`  ${channelId}: XAUTHORITY 없이 열렸습니다 (${xauth.path} 는 이 화면 것이 아니었음)`);
     }
     if (!res.ok) {
+      // 영어 stderr·스택은 서버 로그에만 남기고, 화면에는 한글 안내와 점검 항목만 보낸다.
+      log(`  ${channelId}: 크롬이 바로 종료되었습니다 — ${redact(res.reason || res.stderr, null)}`);
       return {
         ok: false, code: 'chrome_exit',
-        error: `크롬이 바로 종료되었습니다${res.reason ? `: ${String(res.reason).slice(0, 400)}` : ''}`,
-        hint: `DISPLAY=${display} · XAUTHORITY=${xauth.path || '(없음)'} · 크롬 실행 파일(${chromePath})과 X 서버(Xvfb)를 확인하세요.`,
+        error: '크롬이 바로 종료되었습니다. 원격 화면(X 서버·DISPLAY·크롬 설치) 설정을 확인해 주세요.',
+        hint: `DISPLAY=${display} · XAUTHORITY=${xauth.path || '(없음)'} · 크롬 실행 파일(${chromePath})을 확인하세요.`,
         profile, display, xauthority: xauth.path || null,
       };
     }
@@ -625,4 +676,5 @@ function createFakeSpawn({ pid = 46001, exitDelayMs = 5, autoExitMs = 0 } = {}) 
 module.exports = {
   LOGIN_URLS, LABELS, CHANNEL_IDS, VNC_URL, WINDOW_WIDTH, WINDOW_HEIGHT, AUTOFILL_NOTE,
   createManager, createFakeSpawn, autofillLogin, labelOf, isAlive, isPidAlive: isAlive, pidUsesProfile, resolveXauthority,
+  sanitizeNote, stripInternal, redact,
 };

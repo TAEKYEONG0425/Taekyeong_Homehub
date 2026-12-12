@@ -102,9 +102,45 @@ function loadStorageState(dataDir, channelId, opts = {}) {
   }
 }
 
-async function withPage(channelId, opts, fn) {
+// 집 PC 원격 크롬을 쓸지 고른다(2026-12-12 추가).
+//  · STAYOPS_HOME_AGENT_ENABLED=1|true|auto → 집 PC 가 붙어 있으면 그 크롬, 아니면 로컬 크롬
+//  · =require|only                      → 집 PC 만(끊겨 있으면 그 작업은 오류로 끝난다)
+//  · 그 밖(미설정·0)                     → 지금까지처럼 서버 로컬 크롬
+//  집 PC 크롬은 사장님 집 회선·실제 프로필이라 봇 검사(Cloudflare)에 덜 막힌다.
+function homeAgentOptions(opts = {}) {
+  const cfg = (opts && opts.homeAgent) || {};
+  const raw = cfg.enabled != null ? cfg.enabled : process.env.STAYOPS_HOME_AGENT_ENABLED;
+  const s = String(raw == null ? '' : raw).trim().toLowerCase();
+  const require = s === 'require' || s === 'only';
+  const enabled = require || cfg.enabled === true || ['1', 'true', 'yes', 'on', 'auto'].includes(s);
+  return {
+    enabled,
+    require,
+    baseUrl: cfg.baseUrl || process.env.STAYOPS_SERVER_URL || `http://127.0.0.1:${process.env.PORT || 3000}`,
+    token: cfg.token || process.env.STAYOPS_HOME_AGENT_EXEC_TOKEN || '',
+    timeoutMs: Number(cfg.timeoutMs) > 0 ? Number(cfg.timeoutMs) : 6000,
+  };
+}
+
+// 크롬을 하나 연다 — 집 PC 원격이 우선(설정에 따라)이고, 못 쓰면 로컬로 간다.
+async function openPage(channelId, opts = {}) {
   const dataDir = opts.dataDir || defaultDataDir();
   const log = opts.log || (() => {});
+  const remote = homeAgentOptions(opts);
+  if (remote.enabled) {
+    try {
+      const page = await cdp.attachRemote({
+        baseUrl: remote.baseUrl, token: remote.token, log, httpTimeoutMs: remote.timeoutMs, timezone: 'Asia/Seoul', locale: opts.locale || 'ko-KR',
+      });
+      log(`  ${channelId}: 집 PC 원격 크롬을 씁니다 (${remote.baseUrl})`);
+      return { page, remote: true };
+    } catch (err) {
+      if (remote.require) {
+        throw new Error(`집 PC 원격 크롬이 필요하지만 쓸 수 없습니다: ${err && err.message ? err.message : err}`);
+      }
+      log(`  ${channelId}: 집 PC 원격 크롬을 쓰지 못해 로컬 크롬으로 갑니다 — ${err && err.message ? err.message : err}`);
+    }
+  }
   const page = await cdp.launch({
     executablePath: opts.chromePath,
     userDataDir: profileDir(dataDir, channelId),
@@ -115,6 +151,13 @@ async function withPage(channelId, opts, fn) {
     stealth: opts.stealth !== false,
     log,
   });
+  return { page, remote: false };
+}
+
+async function withPage(channelId, opts, fn) {
+  const dataDir = opts.dataDir || defaultDataDir();
+  const log = opts.log || (() => {});
+  const { page, remote } = await openPage(channelId, opts);
   try {
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: pageAgent.SOURCE });
     await page.eval(pageAgent.SOURCE);
@@ -127,7 +170,9 @@ async function withPage(channelId, opts, fn) {
     }
     return await fn(page);
   } finally {
+    // 원격(집 PC)이든 로컬이든 이 작업 전용 탭(크롬)만 닫는다 — 집 PC 의 다른 탭은 건드리지 않는다.
     try { await page.close(); } catch (_) { /* ignore */ }
+    if (remote) log(`  ${channelId}: 집 PC 원격 탭을 닫았습니다`);
   }
 }
 
@@ -281,4 +326,4 @@ async function runJob(job, opts = {}) {
   }
 }
 
-module.exports = { runJob, ensureSession, checkSession, rulesForJob, blockedTypes, needsLogin, defaultDataDir, profileDir, readSecrets, loadStorageState, storageStatePath, TYPES };
+module.exports = { runJob, ensureSession, checkSession, rulesForJob, blockedTypes, needsLogin, defaultDataDir, profileDir, readSecrets, loadStorageState, storageStatePath, homeAgentOptions, openPage, withPage, TYPES };

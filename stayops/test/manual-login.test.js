@@ -323,11 +323,13 @@ test('자동 입력: CDP 연결이 실패/시간 초과여도 start 는 성공�
   assert.ok(!JSON.stringify(r1).includes('pw-cdp-fail'));
 
   // (2) 연결이 영원히 안 끝남 → 정해진 시간(autoFillBudgetMs) 안에 돌아온다.
+  //     예산을 넘긴 것은 'CDP 실패'가 아니라 '시간 초과'다 — 화면 안내도 그렇게 구분한다.
   const started = Date.now();
   const hung = autofillManager({ creds: { kkulstay: { loginId: 'haemil-id', password: 'pw-hang' } }, connect: () => new Promise(() => {}) });
   const r2 = await hung.manager.start({ channelId: 'kkulstay' });
   assert.equal(r2.ok, true, JSON.stringify(r2));
-  assert.equal(r2.autofill, 'cdp_unavailable');
+  assert.equal(r2.autofill, 'timeout', JSON.stringify(r2));
+  assert.equal(r2.autofillNote, ml.AUTOFILL_NOTE.timeout);
   assert.ok(Date.now() - started < 3000, `시간 초과가 너무 늦다: ${Date.now() - started}ms`);
   assert.equal(hung.manager.status().active, true);
 });
@@ -616,9 +618,9 @@ test('화면: noVNC 를 iframe 모달로 띄우고 새 창 링크를 함께 둔�
   assert.match(css, /\.manual-login-box/);
   assert.match(css, /#manualLoginFrame\{[^}]*width:100%/);
   // 캐시 버스트 — 예전 index.html 이 iframe 없는 화면을 계속 보여 주지 않게.
-  assert.match(html, /app\.js\?v=20261212y/);
-  assert.match(html, /style\.css\?v=20261212y/);
-  assert.ok(!/\?v=20261212[uvwx]/.test(html), '예전 캐시 버전이 남아 있으면 안 된다');
+  assert.match(html, /app\.js\?v=20261212z/);
+  assert.match(html, /style\.css\?v=20261212z/);
+  assert.ok(!/\?v=20261212[uvwxy]/.test(html), '예전 캐시 버전이 남아 있으면 안 된다');
 });
 
 test('브리지 유닛 파일: 직접 로그인 화면용 Xvfb(:99) 를 문서화한다', () => {

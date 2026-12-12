@@ -1514,3 +1514,12 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .chv2-manual{flex:none;border:1px solid #E7D9AE;background:#FFF8E6;border-radius:999px;padding:0 10px;height:26px;font-size:11px;font-weight:800;color:#6B5320;cursor:pointer;white-space:nowrap}
 .chv2-manual:active{background:#FBF0D6}
 .chv2-manual:disabled{opacity:.7;cursor:progress}
+
+/* ---- 집 PC 원격 크롬(역터널) 상태 배지 — 2026-12-12 ---- */
+.home-agent-badge{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:900;letter-spacing:.01em;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:#eef2f7;color:#556;white-space:nowrap}
+.home-agent-badge.on{background:#e6f7ee;border-color:#bfe7d0;color:#0d7a4b}
+.home-agent-badge.off{background:#fdecec;border-color:#f3cfcf;color:#b3261e}
+.home-agent-status{margin:6px 0 2px;font-size:11.5px;font-weight:800;color:#b3261e;background:#fdecec;border:1px solid #f3cfcf;border-radius:9px;padding:6px 9px}
+.home-agent-status.on{color:#0d7a4b;background:#e6f7ee;border-color:#bfe7d0}
+@media (max-width:720px){.home-agent-badge{font-size:10px;padding:2px 7px}}
+.chv2-homeagent{display:flex;justify-content:flex-end;margin:2px 0 6px}

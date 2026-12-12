@@ -133,6 +133,7 @@ async function loadSettings() {
   // 아이디·비밀번호를 다룬다. 예전의 #setAcct-* 입력칸·channelAccounts 필드는 화면에서도
   // 서버에서도 쓰지 않아 없앴다(비밀번호는 data/channel-secrets.json 한 곳에만).
   renderBridgeStatus(s.bridge || bridgeInfo);
+  loadHomeAgentStatus();
   loadPartnerAccounts();
 }
 
@@ -377,6 +378,46 @@ if ($('#manualLoginKeepBtn')) $('#manualLoginKeepBtn').onclick = () => finishMan
 if ($('#manualLoginModal')) {
   $('#manualLoginModal').onclick = (e) => { if (e.target.id === 'manualLoginModal') finishManualLogin({ keep: true }); };
 }
+// ---- 집 PC 원격 크롬(역터널) 상태 배지 -------------------------------------
+// 집 PC 에이전트가 붙어 있으면 실행기가 집 PC 크롬(실회선·실제 프로필)을 쓴다.
+// 설정 화면 채널 영역과 채널 관리 카드 위에 '집 PC 연결됨 / 집 PC 끊김'을 실시간(SSE)으로 보여 준다.
+let homeAgentStatus = null;
+function renderHomeAgentStatus(st) {
+  if (st !== undefined) homeAgentStatus = st;
+  const v = homeAgentStatus || null;
+  const connected = Boolean(v && v.connected);
+  const enabled = Boolean(v && v.enabled);
+  const label = connected ? '🏠 집 PC 연결됨' : (enabled ? '🏠 집 PC 끊김' : '🏠 집 PC 미설정');
+  const agent = (v && v.agent) || null;
+  const title = connected
+    ? `집 PC 크롬을 원격으로 씁니다${agent && agent.hostname ? ` (${agent.hostname}${agent.chromePort ? ' · 포트 ' + agent.chromePort : ''})` : ''}`
+    : (enabled ? '집 PC 에서 StayOps 에이전트(start-stayops-agent.bat)를 실행하면 붙습니다.' : '서버에 STAYOPS_HOME_AGENT_TOKEN 이 없어 집 PC 연결을 받지 않습니다.');
+  const badge = $('#homeAgentBadge');
+  if (badge) {
+    badge.hidden = false;
+    badge.textContent = label;
+    badge.title = title;
+    badge.className = 'home-agent-badge ' + (connected ? 'on' : 'off');
+  }
+  const line = $('#homeAgentStatus');
+  if (line) {
+    const seen = connected && v && v.lastSeenAt ? String(v.lastSeenAt).replace('T', ' ').slice(5, 16) : null;
+    line.textContent = `집 PC 원격 크롬: ${connected ? '연결됨' : (enabled ? '끊김' : '미설정(서버 토큰 없음)')}${seen ? ` · 마지막 신호 ${seen}` : ''}${connected ? '' : ' · 집 PC에서 start-stayops-agent.bat 을 실행하세요'}`;
+    line.className = 'home-agent-status ' + (connected ? 'on' : 'off');
+    line.title = title;
+  }
+}
+async function loadHomeAgentStatus() {
+  try { renderHomeAgentStatus(await api('/api/home-agent/status')); }
+  catch (_) { renderHomeAgentStatus(null); }
+}
+function onHomeAgentFrame(ev) {
+  let data = null;
+  try { data = JSON.parse((ev && ev.data) || '{}'); } catch (_) { data = null; }
+  if (!data || data.type !== 'home-agent') return;
+  renderHomeAgentStatus(data);
+}
+
 function renderBridgeStatus(bridge) {
   const el = $('#bridgeStatus');
   if (!el) return;
@@ -555,6 +596,7 @@ function startStateStream() {
     const es = new EventSource('/api/events');
     stateEventSource = es;
     es.addEventListener('state-changed', onStateChangedFrame);
+    es.addEventListener('home-agent', onHomeAgentFrame);   // 집 PC 연결됨/끊김 배지
     es.onmessage = onStateChangedFrame;      // data-only 프레임도 같은 길로(onmessage)
     es.onopen = () => { streamRetryDelay = 1000; pollVersion(); };  // 다시 붙으면 놓친 변경을 당긴다
     es.onerror = () => {
@@ -656,6 +698,8 @@ async function loadAll() {
   compSchedule = st.competitorSchedule || compSchedule;
   await loadChannelStatus();
   await loadChannelJobs();
+  // 집 PC 원격 크롬이 붙어 있는지 — 채널 영역 배지(집 PC 연결됨/끊김)를 최신으로 둔다.
+  loadHomeAgentStatus();
   await loadChannelCalendar();
   await loadChannelBlocks();   // 채널 관리 7일 스트립의 '마감' 배지(15실 자동 마감 기록)
   await loadChannelLive();     // 채널 관리 카드(예약처 실시간 현황 + 저장 계획)

@@ -562,6 +562,13 @@ claim·complete·heartbeat·queue 는 모두 **401**로 거절한다(실수로 �
   `#pw` 포커스 + Enter(`Input.dispatchKeyEvent`) → `btn.click()` / `form.requestSubmit()` 폴백** 순서로 제출하고,
   실패 증거는 페이지 본문 없이 `clicked`(누른 버튼)·`afterUrl`(클릭 후 주소)·`errorText`(오류 요소 글자) 세 가지만 남긴다.
 
+- **집 PC 원격 크롬(아웃바운드 역터널, 2026-12-12)** — 데이터센터 IP 때문에 봇 검사에 막히는 채널을 위해,
+  집 PC 에서 크롬을 띄우고 그 CDP 를 **집 PC → 서버 아웃바운드 WSS 한 줄**로 넘긴다(`agent/home-pc-agent.mjs`,
+  서버 `lib/home-agent/*`). 집 PC 는 들어오는 포트를 새로 열지 않고, 서버는 `/json/version`·`/json/list` 읽기와
+  `/devtools/...` 탭 중계만 시킬 수 있다. 토큰(`STAYOPS_HOME_AGENT_TOKEN`)이 없으면 터널을 열지 않는다.
+  실행기는 `STAYOPS_HOME_AGENT_ENABLED=1|require` 로 집 PC 크롬을 고르고, 화면은 `집 PC 연결됨/끊김` 배지를
+  SSE 로 바로 반영한다. 자세한 설치·Caddy Basic Auth 예외: [`docs/home-pc-agent.md`](docs/home-pc-agent.md).
+
 ### 브리지 실행 순서(금콩)
 
 1. `POST /api/channels/bridge/heartbeat`로 채널별 `hasSession` 보고

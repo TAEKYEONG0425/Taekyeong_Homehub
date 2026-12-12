@@ -11,6 +11,8 @@ Thumbs.db
 .env
 .env.*
 *.key
+# 예외: 집 PC 에이전트의 '빈 양식'(.env.example)은 값이 없어 커밋해도 안전합니다.
+!stayops/agent/.env.example
 
 # 로그
 *.log

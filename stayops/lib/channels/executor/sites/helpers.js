@@ -14,6 +14,41 @@
 //    (실기기에서 한 번만 보고 셀렉터를 고칠 수 있게 — 추측으로 성공 꾸미지 않는다.)
 'use strict';
 
+const pageAgent = require('../page-agent');
+
+// ---- 페이지 도구(__s) 재주입 -------------------------------------------------
+// 2026-12-12 haemil 실서버: '직접 로그인' 창(cdp.attach)에서 자동 입력이
+//  `ReferenceError: __s is not defined` 로 통째로 실패했다. 원인은 페이지가 한 번 다시
+//  그려질 때(__s 가 지워질 때) 페이지 도구가 사라지는 것이었다.
+//  → 부르기 전에 한 번 확인해 없으면 넣고, `__s` 오류가 나면 넣고 **한 번 더** 시도한다.
+//  (cdp.bindPage 도 새 문서마다 넣지만, 그 경로를 쓰지 않는 호출도 있어 여기서도 막는다.)
+const AGENT_PRESENT = '(typeof window.__s !== "undefined" && window.__s && window.__s.version === 3)';
+function missingAgent(err) {
+  const m = String((err && err.message) || err || '');
+  if (/__s is not defined|__s is not a function/.test(m)) return true;
+  return /Cannot read propert.*of undefined \(reading '(isVisible|clickEl|setValue|bodyText|dialog|norm|textOf|all|byText)'\)/.test(m);
+}
+async function ensureAgent(page) {
+  try {
+    if ((await page.eval(AGENT_PRESENT)) === true) return false;
+  } catch (_) { /* 새 문서 로딩 중 — 그대로 넣는다 */ }
+  await page.eval(pageAgent.SOURCE);
+  return true;
+}
+async function evalWithAgent(page, expression, { retries = 1 } = {}) {
+  let lastErr = null;
+  for (let i = 0; i <= retries; i += 1) {
+    try {
+      return await page.eval(expression);
+    } catch (err) {
+      lastErr = err;
+      if (i >= retries || !missingAgent(err)) throw err;
+      try { await ensureAgent(page); } catch (_) { /* 다시 넣지 못하면 원래 오류를 돌려준다 */ }
+    }
+  }
+  throw lastErr;
+}
+
 const PANEL_SCOPE = ['[role="dialog"]', 'aside', '[class*="drawer"]', '[class*="Drawer"]', '[class*="panel"]', '[class*="Panel"]', '[class*="side"]', '[class*="Side"]'];
 
 function scopeExpr(scope) {
@@ -59,7 +94,7 @@ async function clickByText(page, labels, { exact = false, scope = null, last = f
     if (hit) { __s.clickEl(hit.el); return { clicked: true, label: hit.label }; }
     return { clicked: false, labels: nodes.map((el) => norm(el.innerText || el.value || '')).filter(Boolean).slice(0, 25) };
   })()`;
-  const r = await page.eval(script);
+  const r = await evalWithAgent(page, script);
   return r && typeof r === 'object' ? r : { clicked: false, labels: [] };
 }
 
@@ -114,7 +149,7 @@ async function chooseToggle(page, labels, { scope = PANEL_SCOPE } = {}) {
       .map((el) => norm(el.innerText)).filter(Boolean).slice(0, 20);
     return { chosen: false, labels: shown };
   })()`;
-  const r = await page.eval(script);
+  const r = await evalWithAgent(page, script);
   return r && typeof r === 'object' ? r : { chosen: false, labels: [] };
 }
 
@@ -163,7 +198,7 @@ async function fillNear(page, labels, value, { scope = PANEL_SCOPE, index = null
     const fallback = inputs(document.body);
     return { filled: false, inputs: fallback.map((i) => norm(i.getAttribute('placeholder') || i.getAttribute('name') || '')).filter(Boolean).slice(0, 15) };
   })()`;
-  const r = await page.eval(script);
+  const r = await evalWithAgent(page, script);
   return r && typeof r === 'object' ? r : { filled: false, inputs: [] };
 }
 
@@ -219,7 +254,7 @@ async function fillRow(page, { rowLabels = [], inputLabels = [], value, index = 
     const shown = [...document.querySelectorAll('tr,li')].filter(__s.isVisible).map((el) => norm(el.innerText || '').slice(0, 60)).filter(Boolean).slice(0, 10);
     return { filled: false, rows: shown };
   })()`;
-  const r = await page.eval(script);
+  const r = await evalWithAgent(page, script);
   return r && typeof r === 'object' ? r : { filled: false, rows: [] };
 }
 
@@ -228,7 +263,9 @@ async function fillRow(page, { rowLabels = [], inputLabels = [], value, index = 
 // 반환: { ok:true, idName, idPlaceholder, pwLength, why } 또는 { ok:false, code, reason, inputs }
 async function fillLogin(page, { loginId, password } = {}) {
   const loginForm = require('../login-form');
-  const desc = await page.eval(`(() => {
+  // 페이지 도구(__s)가 없으면 먼저 넣는다 — 없이 돌리면 ReferenceError 로 통째로 실패한다.
+  try { await ensureAgent(page); } catch (_) { /* 아래 evalWithAgent 가 다시 시도한다 */ }
+  const desc = await evalWithAgent(page, `(() => {
     return [...document.querySelectorAll('input')].map((el, i) => ({
       index: i,
       type: String(el.type || 'text').toLowerCase(),
@@ -248,7 +285,7 @@ async function fillLogin(page, { loginId, password } = {}) {
       inputs: (Array.isArray(desc) ? desc : []).filter((i) => i.visible).slice(0, 10),
     };
   }
-  const r = await page.eval(`(() => {
+  const r = await evalWithAgent(page, `(() => {
     const all = [...document.querySelectorAll('input')];
     const idEl = all[${pick.id}];
     const pwEl = all[${pick.pw}];
@@ -272,7 +309,7 @@ async function fillLogin(page, { loginId, password } = {}) {
 // 로그인 직후 화면에 남아 있는 오류 문구를 읽는다(예: "아이디를 입력해주세요.").
 async function loginErrorText(page) {
   try {
-    const r = await page.eval(`(() => {
+    const r = await evalWithAgent(page, `(() => {
       const t = __s.bodyText();
       const m = /([^\\n]{0,40}(?:입력\s*해\s*주세요|입력해주세요|일치하지|틀렸|확인해\s*주세요|오류|잠겨|잠겼)[^\\n]{0,60})/.exec(t);
       return (m ? m[1] : t.slice(0, 160)) || '';
@@ -314,7 +351,7 @@ function submitLabel(sel, id, text) {
 // CSS 후보(네이버 #loginBtn_row 등)를 먼저 보고, 없으면 보이는 버튼 글자로 찾는다.
 // 반환: { ok:true, label, tag, id, text, x, y, w, h, disabled } 또는 { ok:false, seen:[보이는 버튼 글자…] }
 async function loginSubmitControl(page, { selectors = LOGIN_SUBMIT_SELECTORS, labels = LOGIN_SUBMIT_LABELS } = {}) {
-  const r = await page.eval(`(() => {
+  const r = await evalWithAgent(page, `(() => {
     const selectors = ${JSON.stringify(selectors)};
     const labels = ${JSON.stringify(labels)};
     const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
@@ -362,7 +399,7 @@ async function loginSubmitControl(page, { selectors = LOGIN_SUBMIT_SELECTORS, la
 
 // 입력칸에 포커스를 준다(Enter 제출용). 반환: { ok, label }
 async function focusField(page, { selectors = ['#pw', 'input[type="password"]'] } = {}) {
-  const r = await page.eval(`(() => {
+  const r = await evalWithAgent(page, `(() => {
     const selectors = ${JSON.stringify(selectors)};
     for (const sel of selectors) {
       let el = null;
@@ -378,7 +415,7 @@ async function focusField(page, { selectors = ['#pw', 'input[type="password"]'] 
 
 // 마지막 수단 — 페이지 안에서 버튼.click() → form.requestSubmit()/form.submit().
 async function jsSubmitLogin(page, { selectors = LOGIN_SUBMIT_SELECTORS, labels = LOGIN_SUBMIT_LABELS } = {}) {
-  const r = await page.eval(`(() => {
+  const r = await evalWithAgent(page, `(() => {
     const selectors = ${JSON.stringify(selectors)};
     const labels = ${JSON.stringify(labels)};
     const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
@@ -419,7 +456,7 @@ async function jsSubmitLogin(page, { selectors = LOGIN_SUBMIT_SELECTORS, labels 
 async function loginSubmitState(page, { errorSelectors = LOGIN_ERROR_SELECTORS } = {}) {
   let r = null;
   try {
-    r = await page.eval(`(() => {
+    r = await evalWithAgent(page, `(() => {
       const errorSelectors = ${JSON.stringify(errorSelectors)};
       const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
       const seen = new Set();
@@ -560,7 +597,7 @@ async function submitLoginForm(page, {
 // 지금 화면의 증거(버튼 글자·본문 앞부분·주소) — 실패했을 때 그대로 남긴다.
 async function evidence(page) {
   try {
-    const r = await page.eval(`(() => {
+    const r = await evalWithAgent(page, `(() => {
       const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
       const buttons = [...document.querySelectorAll('button,a,[role="button"],label')].filter(__s.isVisible)
         .map((el) => norm(el.innerText || el.value || '')).filter(Boolean);
@@ -654,7 +691,7 @@ async function selectDays(page, days, month, { requireText = null } = {}) {
     }
     return { hits, via: 'none' };
   })()`;
-  const r = await page.eval(script);
+  const r = await evalWithAgent(page, script);
   const hits = r && Array.isArray(r.hits) ? r.hits : [];
   return { ok: hits.length > 0, hits, via: (r && r.via) || 'none' };
 }
@@ -697,13 +734,13 @@ async function clickInDay(page, { dates = [], month, labels = ['변경'] } = {})
     }
     return { clicked: false, days: found };
   })()`;
-  const r = await page.eval(script);
+  const r = await evalWithAgent(page, script);
   return r && typeof r === 'object' ? r : { clicked: false, days: [] };
 }
 
 // 화면 아래 확인창(확인/적용/저장)을 누른다. 없으면 false.
 async function confirmDialog(page, labels = ['확인', '적용', '저장', '예', '네', 'OK', 'Save']) {
-  const clicked = await page.eval(`(() => {
+  const clicked = await evalWithAgent(page, `(() => {
     const labels = ${JSON.stringify(labels)};
     const norm = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
     const d = __s.dialog();
@@ -719,6 +756,8 @@ async function confirmDialog(page, labels = ['확인', '적용', '저장', '예'
 module.exports = {
   clickByText, chooseToggle, fillNear, fillRow, fillLogin, loginErrorText, evidence, evidenceLine,
   selectDays, clickInDay, confirmDialog, PANEL_SCOPE,
+  // 페이지 도구(__s) 재주입 — cdp.attach 로 붙은 창에서도 자동 입력이 실패하지 않게.
+  evalWithAgent, ensureAgent, missingAgent, AGENT_PRESENT,
   // 로그인 폼 실제 제출(네이버 nidlogin.login 처럼 합성 클릭으로 제출되지 않는 화면)
   loginSubmitControl, submitLoginForm, loginSubmitState, focusField, jsSubmitLogin,
   LOGIN_SUBMIT_SELECTORS, LOGIN_SUBMIT_LABELS, LOGIN_ERROR_SELECTORS,
