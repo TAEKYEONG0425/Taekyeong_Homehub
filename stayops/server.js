@@ -1309,14 +1309,12 @@ async function runCompetitorCollection(radiusKm) {
 //    competitorMeta를 갱신하고(persist) 연결된 화면에 broadcastStateChanged로 알린다.
 //  - 언제든 [지금 가격 새로고침] → POST /api/competitors/refresh 로 즉시 다시 받는다.
 //  - 테스트(임시 STATE_FILE)에서는 돌지 않는다. STAYOPS_COMPETITOR_AUTOCOLLECT=1 강제 / =0 정지.
+//    (판정은 lib/competitor-schedule.js autoCollectEnabled — 운영 STATE_FILE 은 켜짐이다.)
 const DAILY_SCHEDULE_LOG = '[competitors] 매일 17:00 정기 자동 수집';
 // /api/status 로 화면·점검 스크립트가 스케줄을 확인할 수 있게 남긴다.
 let competitorDailyTimer = null;
 function startCompetitorAutoCollect() {
-  const flag = process.env.STAYOPS_COMPETITOR_AUTOCOLLECT;
-  const defaultFile = !process.env.STATE_FILE;
-  const enabled = flag === '0' ? false : (flag === '1' ? true : defaultFile);
-  if (!enabled) return;
+  if (!competitorSchedule.autoCollectEnabled(process.env)) return;
 
   const plan = competitorSchedule.planDailySchedule({
     now: new Date(),

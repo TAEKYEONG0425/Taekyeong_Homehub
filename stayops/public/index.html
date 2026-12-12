@@ -43,11 +43,13 @@
        웹 상단은 서브 탭 4개만: 통합 달력 · 가격 엔진 · 경쟁가 대시보드 · 예약 · 작업
        (설정은 헤밀 앱 하단 [설정]과 겹쳐서 웹 서브 탭에서도 뺐다 — 태경님 2026-12-12 #39216.
         /api/settings·/api/channels/credentials 백엔드는 그대로 둔다.) -->
+  <!-- 4개 탭은 폰(390px·폴드7 접힘)에서도 접지 않는다(태경 님 2026-12-12: "4개뿐이니
+       접지 말고 그냥 옆으로 펼쳐놔"). 넓은 화면은 긴 이름, 좁은 화면은 짧은 이름(.tab-short). -->
   <nav id="subNav" class="subtabs">
-    <button class="tab active" data-tab="calendar">통합 달력</button>
-    <button class="tab" data-tab="pricing">가격 엔진</button>
-    <button class="tab" data-tab="competitors">경쟁가 대시보드</button>
-    <button class="tab" data-tab="work">예약 · 작업</button>
+    <button class="tab active" data-tab="calendar"><span class="tab-full">통합 달력</span><span class="tab-short">달력</span></button>
+    <button class="tab" data-tab="pricing"><span class="tab-full">가격 엔진</span><span class="tab-short">가격</span></button>
+    <button class="tab" data-tab="competitors"><span class="tab-full">경쟁가 대시보드</span><span class="tab-short">경쟁가</span></button>
+    <button class="tab" data-tab="work"><span class="tab-full">예약 · 작업</span><span class="tab-short">예약·작업</span></button>
   </nav>
 </header>
 

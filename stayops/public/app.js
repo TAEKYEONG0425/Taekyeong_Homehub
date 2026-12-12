@@ -627,6 +627,17 @@ async function loadCalendarEvents(day) {
 
 // 날짜를 누르면 아래 호실 카드판(3층·5층)도 그 날짜로 바뀐다.
 // 화면에서도 바로 보이게 카드판으로 이동 + 잠깐 테두리를 밝혀 '그 날짜로 넘어갔다'를 보여 준다.
+// 2026-12-12 태경 님: "주간 달력에서 중간에 있는 날짜(오늘)를 눌렀을 때 아래 호실 카드판으로
+// 화면이 내려가는 기능이 안 된다" — 원인은 setWeekExpanded(true) 직후의 높이 재계산과
+// scrollIntoView 가 Android WebView 에서 겹쳐 스크롤이 통째로 누락되는 것.
+// 레이아웃이 안정된 뒤(60ms) 좌표로 내려가고, 그래도 제자리면 더 확실한 방법으로 한 번 더 내려간다.
+function pageScrollY() {
+  return window.scrollY != null ? window.scrollY : (window.pageYOffset || document.documentElement.scrollTop || 0);
+}
+// 카드판 카드의 상단이 헤더에 가리지 않게 조금(64px) 위에서 멈춘다.
+function roomBoardScrollTop(card) {
+  return Math.max(0, card.getBoundingClientRect().top + pageScrollY() - 64);
+}
 function focusRoomBoard() {
   const board = $('#roomBoard');
   const card = board && board.closest ? board.closest('.card') : null;
@@ -635,7 +646,27 @@ function focusRoomBoard() {
   void card.offsetWidth; // 애니메이션 다시 시작
   card.classList.add('date-jump');
   setTimeout(() => card.classList.remove('date-jump'), 1000);
-  try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { try { card.scrollIntoView(); } catch (_) { /* 무시 */ } }
+  // 달력 펼침·카드판 다시 그리기가 끝난 뒤에 잰다(같은 틱에 재면 옛 높이로 계산된다).
+  setTimeout(() => {
+    try {
+      const startY = pageScrollY();
+      const top = roomBoardScrollTop(card);
+      if (window.scrollTo) {
+        try { window.scrollTo({ top, behavior: 'smooth' }); } catch (_) { window.scrollTo(0, top); }
+      }
+      // WebView 가 smooth 이동을 무시해 제자리인 경우 — 450ms 뒤 한 번 더, 더 확실하게.
+      setTimeout(() => {
+        const moved = Math.abs(pageScrollY() - startY) > 4;
+        if (moved) return;                       // 이미 내려가는 중이거나 도착함 — 건드리지 않는다
+        try { window.scrollTo(0, roomBoardScrollTop(card)); } catch (_) { /* 무시 */ }
+        if (Math.abs(pageScrollY() - roomBoardScrollTop(card)) > 6) {
+          try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { try { card.scrollIntoView(); } catch (_) { /* 무시 */ } }
+        }
+      }, 450);
+    } catch (_) {
+      try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { try { card.scrollIntoView(); } catch (_) { /* 무시 */ } }
+    }
+  }, 60);
 }
 
 // 기준일 변경 — 주간 달력에서 날짜 칸을 누르면 그 날의 일간 객실판으로 바뀐다.

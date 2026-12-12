@@ -7,6 +7,9 @@
 // 계산은 KST(+09:00, 서머타임 없음) 고정 오프셋으로 한다. 서버 TZ가 무엇이든
 // (systemd는 TZ=Asia/Seoul, 테스트는 임의) 같은 시각에 돌게 하려는 것이다.
 // 순수 함수만 두어 타이머 없이 테스트한다 — 실제 타이머는 server.js가 건다.
+const path = require('path');
+const os = require('os');
+
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const DAILY_HOUR_KST = 17; // 오후 5시
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -47,6 +50,21 @@ function isDailyRunMissed(now, lastCollectedAt, hour = DAILY_HOUR_KST) {
   const t = new Date(lastCollectedAt).getTime();
   if (!Number.isFinite(t)) return true;
   return t < boundary.getTime();
+}
+
+// 자동 수집을 켜 둁지 정한다.
+//  · STAYOPS_COMPETITOR_AUTOCOLLECT=0 → 끔 / =1 → 강제로 켜기
+//  · 지정이 없으면 운영(haemil)에서는 켜고, 테스트처럼 STATE_FILE 을 임시 폴더로 돌렸을 때만 끈다.
+//    (2026-12-12 전에는 STATE_FILE 이 있으면 무조건 꺼서, 운영 /etc/stayops.env 가
+//     STATE_FILE 을 넘기는 바람에 3시간 자동 수집이 한 번도 안 돌았다 — 매일 17:00도 그대로 죽었을 것이다.)
+function autoCollectEnabled(env = process.env, opts = {}) {
+  const flag = env.STAYOPS_COMPETITOR_AUTOCOLLECT;
+  if (flag === '0') return false;
+  if (flag === '1') return true;
+  const tmp = path.resolve(opts.tmpdir || os.tmpdir());
+  const sf = env.STATE_FILE;
+  if (sf && path.resolve(sf).startsWith(tmp + path.sep)) return false;
+  return true;
 }
 
 // 사람이 읽는 KST 표기 — '2026-12-12 17:00'
@@ -91,5 +109,5 @@ function planDailySchedule({ now = new Date(), lastCollectedAt = null, hasData =
 module.exports = {
   KST_OFFSET_MS, DAILY_HOUR_KST, DAY_MS,
   kstDateParts, kstAt, nextDailyRunAt, lastDailyRunAt, isDailyRunMissed,
-  formatKst, humanizeDelay, planDailySchedule,
+  formatKst, humanizeDelay, planDailySchedule, autoCollectEnabled,
 };
