@@ -361,7 +361,12 @@ const BRIDGE_TOKEN = process.env.STAYOPS_BRIDGE_TOKEN || '';
 // 창이 열려 있는 동안에는 state.bridgePaused 로 브리지가 새 작업을 claim하지 못하게 한다
 // (같은 프로필을 두 크롬이 동시에 쓰면 Chromium 잠금 때문에 깨진다).
 function newManualLoginState(extra = {}) {
-  return { active: false, channelId: null, startedAt: null, pid: null, url: null, endedAt: null, ...extra };
+  return {
+    active: false, channelId: null, startedAt: null, pid: null, url: null, endedAt: null,
+    // 저장 계정 자동 입력 결과 — 'filled' | 'no_credentials' | 'no_fields' | 'cdp_unavailable' | 'failed' | 'skipped'
+    autofill: null, autofillNote: null,
+    ...extra,
+  };
 }
 if (!state.manualLogin || typeof state.manualLogin !== 'object') state.manualLogin = newManualLoginState();
 if (typeof state.bridgePaused !== 'boolean') state.bridgePaused = state.manualLogin.active === true;
@@ -369,6 +374,8 @@ const manualLoginManager = manualLogin.createManager({
   dataDir: process.env.STAYOPS_DATA_DIR ? path.resolve(process.env.STAYOPS_DATA_DIR) : path.join(__dirname, 'data'),
   // 테스트·크롬 없는 환경: STAYOPS_MANUAL_LOGIN_FAKE=1 이면 가짜 프로세스로 API만 검증한다.
   spawn: process.env.STAYOPS_MANUAL_LOGIN_FAKE === '1' ? manualLogin.createFakeSpawn() : undefined,
+  // 저장 계정 자동 입력 — 기본 켜짐, STAYOPS_MANUAL_LOGIN_AUTOFILL=0 이면 끈다.
+  autofill: process.env.STAYOPS_MANUAL_LOGIN_AUTOFILL !== '0',
   log: (m) => console.log(`[stayops][manual-login]${m}`),
 });
 // 서버를 다시 켰을 때: state.json 의 pid 가 아직 그 채널 프로필의 크롬이면 이어서 관리하고,
@@ -418,6 +425,9 @@ function manualLoginView(run = null) {
     xauthority: active ? (r.xauthority || null) : null,
     profile: active ? r.profile : null,
     bridgePaused: active,
+    // 저장 계정 자동 입력 결과 — 창이 열린 뒤에도 화면이 그대로 보여 줄 수 있게 state 에도 남긴다.
+    autofill: active ? (r.autofill || null) : ((state.manualLogin || {}).autofill || null),
+    autofillNote: active ? (r.autofillNote || null) : ((state.manualLogin || {}).autofillNote || null),
     lastExit: r.lastExit || null,
   };
 }
@@ -1749,15 +1759,22 @@ const server = http.createServer(async (req, res) => {
       }
       state.manualLogin = newManualLoginState({
         active: true, channelId, startedAt: result.startedAt, pid: result.pid, url: result.url,
+        autofill: result.autofill || null, autofillNote: result.autofillNote || null,
       });
       state.bridgePaused = true;
       persist();
+      // 자동 입력 결과를 안내 문구에 붙인다(비밀번호는 어디에도 쓰지 않는다).
+      const autoNote = result.autofill === 'filled'
+        ? ' 저장된 계정으로 아이디·비밀번호를 미리 채워 두었습니다 — 캡차·인증만 풀고 [로그인]을 눌러 주세요(자동으로 누르지 않았습니다).'
+        : (result.autofill === 'no_credentials'
+          ? ' 저장된 계정이 없어 입력칸을 비워 두었습니다 — 화면에서 직접 입력해 주세요.'
+          : '');
       return send(res, 200, {
         ok: true, reused: Boolean(result.reused),
         ...manualLoginView(),
         note: result.reused
           ? `${manualLogin.LABELS[channelId]} 직접 로그인 창이 이미 열려 있습니다. 화면에서 로그인한 뒤 [로그인 완료 · 닫기]를 눌러 주세요.`
-          : `${manualLogin.LABELS[channelId]} 직접 로그인 창을 열었습니다. 원격 화면에서 로그인한 뒤 [로그인 완료 · 닫기]를 누르면 쿠키가 브리지 프로필에 저장됩니다.`,
+          : `${manualLogin.LABELS[channelId]} 직접 로그인 창을 열었습니다. 원격 화면에서 로그인한 뒤 [로그인 완료 · 닫기]를 누르면 쿠키가 브리지 프로필에 저장됩니다.${autoNote}`,
       });
     }
     if (p === '/api/channels/manual-login/stop' && req.method === 'POST') {

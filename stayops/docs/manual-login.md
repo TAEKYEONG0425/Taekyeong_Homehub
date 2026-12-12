@@ -18,6 +18,10 @@
   3) DISPLAY=:99 + XAUTHORITY(/tmp/xvfb-run.*/Xauthority 중 가장 최근 것)로
      화면 있는 크롬을 띄운다
      --user-data-dir=<STAYOPS_DATA_DIR>/browser/<채널>   ← 브리지와 100% 같은 경로
+     --remote-debugging-port=<비어 있는 포트>            ← 저장 계정 자동 입력용(127.0.0.1, 창이 뜬 동안만)
+  3-1) data/channel-secrets.json 에 그 채널의 loginId/password 가 있으면 그 포트로 붙어(CDP)
+       로그인 화면의 **아이디·비밀번호 입력칸만** 미리 채운다. 로그인 버튼은 누르지 않는다
+       (캡차·봇 확인·2차 인증만 사장님이 풀고 직접 누른다). 비밀번호는 로그·응답에 남기지 않는다.
       ▼
 [noVNC] /vnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=vnc/websockify 를 iframe 모달로 표시
       │  사장님이 화면에서 로그인
@@ -32,9 +36,32 @@ API:
 
 | 경로 | 설명 |
 | --- | --- |
-| `GET /api/channels/manual-login/status` | `{ active, channelId, url, vncUrl, startedAt, bridgePaused, pid, display, xauthority, profile }` |
+| `GET /api/channels/manual-login/status` | `{ active, channelId, url, vncUrl, startedAt, bridgePaused, pid, display, xauthority, profile, autofill, autofillNote }` |
 | `POST /api/channels/manual-login/start` | `{ channelId }` — `nol`·`naver`·`agoda`·`yeogi`·`kkulstay` 외에는 400 `bad_channel` |
 | `POST /api/channels/manual-login/stop` | `{ sync?: true }` — 창을 닫고 브리지 재개(+세션 확인 sync 1회) |
+
+## 저장 계정 자동 입력
+
+설정(설정 → 채널 파트너 계정)에 저장해 둔 아이디·비밀번호를 **입력칸에 미리 채워** 둡니다.
+이미 저장해 둔 계정을 원격 화면에서 또 타이핑하지 않게 하려는 것입니다.
+
+- 채우는 곳: `data/channel-secrets.json` 의 해당 채널 `loginId` / `password` (서버 로컬, GitHub 미포함)
+- 입력칸 고르기·채우기는 실행기와 같은 코드(`login-form.pickLoginFields`, `helpers.fillLogin`)를 씁니다
+  — 숨은 '휴대폰 인증' 칸 같은 것을 아이디 칸으로 잘못 고르지 않습니다.
+- **자동 제출 금지**: 로그인 버튼·Enter 를 누르지 않습니다. 캡차·봇 확인·인증을 풀고 사장님이 직접 누릅니다.
+- **비밀번호는 로그에도 API 응답에도 남기지 않습니다**(상태 문자열만).
+- 무슨 일이 있어도 **창을 죽이지 않고** 조용히 건너뜁니다. 결과는 `autofill` 상태로 알려 줍니다.
+
+| `autofill` | 뜻 |
+| --- | --- |
+| `filled` | 저장된 계정으로 아이디·비밀번호 칸을 채웠다 |
+| `no_credentials` | 저장된 계정이 없다 — 화면에서 직접 입력 |
+| `no_fields` | 로그인 입력칸이 없다(이미 로그인된 화면 등) — 그냥 넘어감 |
+| `cdp_unavailable` | 원격 화면(CDP) 연결 실패·시간 초과 — 화면에서 직접 입력 |
+| `failed` | 사이트가 입력을 되돌렸다 등 — 화면에서 직접 입력 |
+| `skipped` | 자동 입력을 껐다(`createManager({ autofill: false })`) |
+
+필요하면 서버를 띄울 때 `STAYOPS_MANUAL_LOGIN_AUTOFILL=0` 으로 끌 수 있습니다(`server.js` 가 그 값을 `autofill` 옵션으로 넘깁니다).
 
 브리지(`bridge/worker.js`)는 매 회차 시작 때 이 status 를 보고 `active` 면 claim 을 건너뜁니다.
 혹시 그 사이 claim 을 시도하면 서버가 `409 bridge_paused` 로 막습니다.
@@ -94,6 +121,8 @@ cd stayops && TZ=Asia/Seoul npm test
 `test/manual-login.test.js` 는 실제 크롬을 띄우지 않습니다:
 
 - 매니저 단위: 가짜 spawn 으로 실행 인자(`--user-data-dir`·`DISPLAY`·`XAUTHORITY`·`--test-type`), 재사용·전환·잠금·종료·인증 재시도
+- 자동 입력: 가짜 CDP 로 `filled`·`no_credentials`·`no_fields`·`cdp_unavailable`·`failed` 상태, 로그인 버튼을 누르지 않음, 비밀번호가 로그·응답에 없음
+- 가짜 DevTools 서버(진짜 WebSocket): `cdp.attach` 가 `/json/version` 을 읽고 붙어 `Target.attachToTarget`·`Runtime.evaluate` 만 쓰는지(`Page.close`·`Page.navigate`·`Input.*` 없음)
 - `resolveXauthority`: `/tmp/xvfb-run.*` 최신 선택, 환경변수 우선
 - 서버 API: `STAYOPS_MANUAL_LOGIN_FAKE=1` 로 status/start/stop·`409 bridge_paused`·브리지 재개
 - 브리지: 직접 로그인 중 `worker.runOnce` 가 claim 을 건너뛰는지

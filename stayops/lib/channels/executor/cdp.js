@@ -216,6 +216,11 @@ class Page {
     try { this.conn.close(); } catch (_) { /* ignore */ }
     return killChrome(this.proc);
   }
+
+  // 붙어 있던 세션만 놓는다 — 크롬(사용자가 보는 창)은 그대로 둔다.
+  //  직접 로그인 창처럼 '이미 떠 있는 크롬'에 붙었을 때는 close() 를 부르면 안 된다
+  //  (Page.close 는 그 탭을 닫아 버린다).
+  async detach() { try { this.conn.close(); } catch (_) { /* ignore */ } }
 }
 
 function killChrome(proc) {
@@ -304,26 +309,87 @@ async function launch({
     ws.addEventListener('error', (e) => { clearTimeout(timer); reject(new Error(`DevTools WebSocket 오류: ${e.message || 'error'}`)); });
   });
   const conn = new Conn(ws);
+  try {
+    return await bindPage(conn, {
+      proc, userDataDir, log, timezone, locale,
+      viewport: { width, height }, enableStealth: stealth,
+    });
+  } catch (err) {
+    await killChrome(proc);
+    throw err;
+  }
+}
 
+// DevTools 연결(conn)에 페이지 하나를 붙여 조작할 수 있게 돌려준다.
+//  - preferHttpPage: about:blank 대신 실제 http(s) 탭을 고른다(이미 떠 있는 크롬에 붙을 때).
+//  - viewport: null 이면 창 크기를 건드리지 않는다(사용자가 보는 원격 화면을 줄이지 않으려고).
+async function bindPage(conn, {
+  proc = null, userDataDir = null, log = () => {},
+  preferHttpPage = false, timezone = 'Asia/Seoul', locale = 'ko-KR',
+  viewport = null, enableStealth = false,
+} = {}) {
   const targets = await conn.send('Target.getTargets');
-  const pageTarget = (targets.targetInfos || []).find((t) => t.type === 'page');
-  if (!pageTarget) { await killChrome(proc); throw new Error('브라우저에 페이지 대상을 만들지 못했습니다.'); }
+  const pages = (targets.targetInfos || []).filter((t) => t.type === 'page');
+  const pageTarget = (preferHttpPage ? pages.find((t) => /^https?:/i.test(String(t.url || ''))) : null) || pages[0];
+  if (!pageTarget) throw new Error('브라우저에 페이지 대상을 만들지 못했습니다.');
   const attached = await conn.send('Target.attachToTarget', { targetId: pageTarget.targetId, flatten: true });
-  const sessionId = attached.sessionId;
-  const page = new Page({ conn, sessionId, proc, userDataDir, log });
+  const page = new Page({ conn, sessionId: attached.sessionId, proc, userDataDir, log });
   await page.send('Page.enable');
   await page.send('Runtime.enable');
-  try { await page.send('Emulation.setTimezoneOverride', { timezoneId: timezone }); } catch (_) { /* 구버전 무시 */ }
-  try { await page.send('Emulation.setLocaleOverride', { locale }); } catch (_) { /* 무시 */ }
-  await page.setViewport(width, height);
+  if (timezone) { try { await page.send('Emulation.setTimezoneOverride', { timezoneId: timezone }); } catch (_) { /* 구버전 무시 */ } }
+  if (locale) { try { await page.send('Emulation.setLocaleOverride', { locale }); } catch (_) { /* 무시 */ } }
+  if (viewport && viewport.width && viewport.height) await page.setViewport(viewport.width, viewport.height);
   // navigator.webdriver 같은 자동화 표시를 지운다(모든 새 문서에 먼저 넣는다).
-  if (stealth) {
+  if (enableStealth) {
     try {
       await page.send('Page.addScriptToEvaluateOnNewDocument', { source: STEALTH_SOURCE });
       await page.eval(STEALTH_SOURCE);
     } catch (_) { /* 무시 */ }
   }
   return page;
+}
+
+// 이미 떠 있는 크롬(--remote-debugging-port)에 붙는다 — 크롬을 띄우지도, 죽이지도 않는다.
+//  쓰는 곳: 채널 '직접 로그인' 창에서 저장된 아이디/비밀번호를 미리 채워 두기.
+//  실패는 전부 Error 로 던진다 — 부르는 쪽이 조용히 건너뛰고 창은 그대로 살아 있어야 한다.
+async function attach({
+  port,
+  proc = null,
+  log = () => {},
+  isAlive = null,
+  connectTimeoutMs = 8000,
+  wsTimeoutMs = 8000,
+  timezone = null,
+  locale = null,
+  preferHttpPage = true,
+} = {}) {
+  const p = Number(port);
+  if (!p || p <= 0) throw new Error('DevTools 포트가 없습니다.');
+  const start = Date.now();
+  let wsUrl = null;
+  while (Date.now() - start < connectTimeoutMs) {
+    if (isAlive && isAlive() === false) throw new Error('크롬이 이미 종료되었습니다.');
+    if (proc && proc.exitCode != null) throw new Error(`크롬이 이미 종료되었습니다(exit ${proc.exitCode}).`);
+    try {
+      const res = await fetch(`http://127.0.0.1:${p}/json/version`, { signal: AbortSignal.timeout(1500) });
+      if (res.ok) {
+        const info = await res.json();
+        if (info && info.webSocketDebuggerUrl) { wsUrl = info.webSocketDebuggerUrl; break; }
+      }
+    } catch (_) { /* 아직 뜨는 중 */ }
+    await sleep(200);
+  }
+  if (!wsUrl) throw new Error(`DevTools 접속 실패(포트 ${p})`);
+
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('DevTools WebSocket 연결 시간 초과')), wsTimeoutMs);
+    ws.addEventListener('open', () => { clearTimeout(timer); resolve(); });
+    ws.addEventListener('error', (e) => { clearTimeout(timer); reject(new Error(`DevTools WebSocket 오류: ${e.message || 'error'}`)); });
+  });
+  const conn = new Conn(ws);
+  // 붙기만 한다 — proc 은 넘기지 않는다(detach/close 가 이 창을 죽이면 안 된다).
+  return bindPage(conn, { proc: null, userDataDir: null, log, preferHttpPage, timezone, locale, viewport: null });
 }
 
 // 봇 검사 완화용 최소 스크립트 — 자동화 흔적만 지운다(사이트를 속여 조작하지 않는다).
@@ -423,4 +489,4 @@ async function applyStorageState(page, state, { log = () => {}, settleMs = 400 }
   return { cookies: set, origins: originsSet };
 }
 
-module.exports = { launch, freePort, sleep, applyStorageState, normalizeStorageState, STEALTH_SOURCE, DEFAULT_CHROME, DEFAULT_UA, KEYS, Conn, Page };
+module.exports = { launch, attach, freePort, sleep, applyStorageState, normalizeStorageState, STEALTH_SOURCE, DEFAULT_CHROME, DEFAULT_UA, KEYS, Conn, Page };
