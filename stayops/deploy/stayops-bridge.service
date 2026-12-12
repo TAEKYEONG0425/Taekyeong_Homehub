@@ -5,7 +5,7 @@
 # 설치:
 #   sudo cp deploy/stayops-bridge.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now stayops-bridge
-# 토큰: /etc/stayops-bridge.env (STAYOPS_BRIDGE_TOKEN=...) — stayops.service 와 같은 값.
+# 토큰: /etc/stayops.env 의 STAYOPS_BRIDGE_TOKEN (stayops.service 와 같은 파일·같은 값).
 Description=StayOps channel executor (headless Chrome bridge)
 After=network-online.target stayops.service
 Wants=network-online.target stayops.service
@@ -15,7 +15,7 @@ Type=simple
 User=ubuntu
 Group=ubuntu
 WorkingDirectory=/home/ubuntu/stayops
-EnvironmentFile=-/etc/stayops-bridge.env
+EnvironmentFile=-/etc/stayops.env
 Environment=STAYOPS_URL=http://127.0.0.1:3000
 Environment=STAYOPS_BRIDGE_ALLOW_LIVE=1
 Environment=STAYOPS_DATA_DIR=/home/ubuntu/stayops/data
