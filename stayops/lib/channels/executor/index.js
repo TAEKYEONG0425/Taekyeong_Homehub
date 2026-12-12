@@ -86,6 +86,9 @@ async function withPage(channelId, opts, fn) {
 
 // 로그인 보장: 세션이 죽었으면 저장된 계정으로 1회 시도.
 async function ensureSession(page, site, opts) {
+  // 먼저 파트너센터로 들어가서 세션이 살아 있는지 본다.
+  // (안 들어가고 isLoggedIn을 부르면 about:blank를 보고 '세션 없음'으로 잘못 판단한다.)
+  try { await page.goto(site.partnerUrl, { settleMs: 2000 }); } catch (err) { /* 아래 판단에서 걸러진다 */ }
   const first = await site.isLoggedIn(page);
   if (first.ok) return { ok: true, loggedIn: false, url: first.url };
   const secrets = (opts.secrets || {})[site.id] || {};
