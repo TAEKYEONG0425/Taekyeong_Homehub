@@ -2626,6 +2626,7 @@ function setDropHover(el) {
   if (el && el.classList) el.classList.add('drop-hover');
 }
 function endDragSession() {
+  stopEdgeScroll(); // 마우스 드래그가 끝났으면 오토스크롤도 즉시 정지
   dragPayload = null;
   setUnassignTargetActive(false);
   clearDropHighlight();
@@ -4338,6 +4339,89 @@ function touchDropTargetAt(x, y) {
   const cell = el.closest('#roomBoard .droptarget');
   return cell || null;
 }
+// ---- 드래그 가장자리 오토스크롤 (태경님 요청 2026-12-13) ----
+// 호실 카드를 끈 채 손가락(마우스)을 화면 위/아래 끝 72px 안에 머물게 하면, rAF 루프가
+// window.scrollBy 로 화면을 부드럽게 따라 올린다/내린다. 가장자리에 가까울수록 빠르고
+// 한 프레임 최대 14px. 방향·속도·끝 정리 규칙은 drag-edge-scroll.js(순수 계산)가 갖고,
+// 여기서는 '지금 어디를 가리키는가'와 rAF 루프 수명만 관리한다.
+const EdgeScroll = (typeof window !== 'undefined' && window.StayOpsDragEdgeScroll) || null;
+const EDGE_SCROLL_PX = (EdgeScroll && EdgeScroll.EDGE_PX) || 72;
+const EDGE_SCROLL_MAX_PX = (EdgeScroll && EdgeScroll.MAX_STEP_PX) || 14;
+let edgeScroll = { raf: 0, x: 0, y: 0, live: false, hover: null };
+
+function edgeScrollStepNow() {
+  const h = EdgeScroll
+    ? EdgeScroll.viewportHeight(window)
+    : ((window.visualViewport && window.visualViewport.height) || window.innerHeight || 0);
+  const st = {
+    clientY: edgeScroll.y, viewportHeight: h, edgePx: EDGE_SCROLL_PX,
+    maxStepPx: EDGE_SCROLL_MAX_PX, dragging: edgeScroll.live,
+  };
+  if (EdgeScroll && EdgeScroll.stepPx) return EdgeScroll.stepPx(st);
+  // 모듈을 못 읽은 경우(옛 캐시)에도 같은 규칙으로 움직인다
+  const edge = EDGE_SCROLL_PX, max = EDGE_SCROLL_MAX_PX;
+  if (!(h > 0)) return 0;
+  const fromTop = edgeScroll.y;
+  const fromBottom = h - edgeScroll.y;
+  const step = (d) => Math.min(max, Math.max(1, Math.ceil((edge - Math.max(0, d)) / edge * max)));
+  if (fromTop < edge) return -step(fromTop);
+  if (fromBottom < edge) return step(fromBottom);
+  return 0;
+}
+// 스크롤이 실제로 움직인 뒤 — 손가락(마우스) 밑의 드롭 대상·하이라이트를 최신 위치로 맞춘다.
+function refreshDragTargetAfterScroll() {
+  if (!dragPayload) return;
+  const x = edgeScroll.x, y = edgeScroll.y;
+  if (touchDrag) { moveTouchDrag(x, y); return; } // 고스트 위치·드롭 대상 판정을 한 번에 다시 계산
+  const cell = touchDropTargetAt(x, y);
+  if (cell === edgeScroll.hover) return;
+  if (edgeScroll.hover) applyDropHints(edgeScroll.hover, { preview: true }); // 벗어난 칸은 후보 점선으로
+  setDropHover(cell);
+  if (cell) applyDropHints(cell);
+  edgeScroll.hover = cell;
+}
+function edgeScrollLoop() {
+  edgeScroll.raf = 0;
+  if (!edgeScroll.live) return; // 드래그가 끝났으면 아무것도 하지 않는다
+  if (!dragPayload && !touchDrag) { edgeScroll.live = false; edgeScroll.hover = null; return; } // 카드 드래그가 아님
+  const px = edgeScrollStepNow();
+  if (!px) { edgeScroll.hover = null; return; } // 가장자리에서 벗어남 — 다음 이동 때 다시 시작
+  // 다음 프레임을 **먼저** 예약한다 — 아래 refresh 안에서 updateEdgeScrollPointer가 다시 불려도
+  // 두 개의 루프가 생기지 않게(속도가 두 배가 되는 일 방지).
+  if (edgeScroll.live) edgeScroll.raf = requestAnimationFrame(edgeScrollLoop);
+  const before = window.scrollY || (document.documentElement && document.documentElement.scrollTop) || 0;
+  window.scrollBy(0, px);
+  const after = window.scrollY || (document.documentElement && document.documentElement.scrollTop) || 0;
+  if (after !== before) refreshDragTargetAfterScroll();
+}
+// 드래그가 시작된 순간 — 이 위치를 기준으로 가장자리 판정을 시작한다.
+function beginEdgeScrollTracking(x, y) {
+  if (Number.isFinite(Number(x))) edgeScroll.x = Number(x);
+  if (Number.isFinite(Number(y))) edgeScroll.y = Number(y);
+  edgeScroll.hover = null;
+  edgeScroll.live = true;
+  if (!edgeScroll.raf && typeof requestAnimationFrame === 'function') {
+    edgeScroll.raf = requestAnimationFrame(edgeScrollLoop);
+  }
+}
+// 드래그 중 이동 — 마지막 포인터 위치만 갱신하고, 루프가 멈춰 있으면 다시 켠다.
+function updateEdgeScrollPointer(x, y) {
+  if (!edgeScroll.live) return; // 드래그 중일 때만 동작한다
+  if (Number.isFinite(Number(x))) edgeScroll.x = Number(x);
+  if (Number.isFinite(Number(y))) edgeScroll.y = Number(y);
+  if (!edgeScroll.raf && typeof requestAnimationFrame === 'function') {
+    edgeScroll.raf = requestAnimationFrame(edgeScrollLoop);
+  }
+}
+// 드래그가 끝나는 모든 경로(pointerup·pointercancel·touchend·dragend·drop·blur)에서 즉시 정리
+function stopEdgeScroll() {
+  edgeScroll.live = false;
+  edgeScroll.hover = null;
+  if (edgeScroll.raf) {
+    try { cancelAnimationFrame(edgeScroll.raf); } catch (_) { /* 구형 WebView */ }
+    edgeScroll.raf = 0;
+  }
+}
 function startTouchDrag(el, x, y) {
   const p = dragPayloadOf(el);
   if (!p || !p.id) return null;
@@ -4357,12 +4441,14 @@ function startTouchDrag(el, x, y) {
   // 잡히는 순간 — 손으로 확실히 느껴지는 두 번 진동 + 놓을 수 있는 모든 방에 점선
   vibrate(HAPTIC.grab);
   paintDropHints();
+  beginEdgeScrollTracking(x, y); // 끌기 시작 위치부터 가장자리 판정(가장자리면 바로 따라 스크롤)
   return { el, kind: p.kind, id: p.id, ghost, target: null };
 }
 function moveTouchDrag(x, y) {
   if (!touchDrag) return;
   touchDrag.ghost.style.left = x + 'px';
   touchDrag.ghost.style.top = y + 'px';
+  updateEdgeScrollPointer(x, y); // 위/아래 가장자리에 머물면 화면이 따라 스크롤된다
   const cell = touchDropTargetAt(x, y);
   // 후보 점선은 드래그가 끝날 때까지 그대로 두고, 지금 손가락 밑의 방만 더 진하게.
   if (cell !== touchDrag.target) {
@@ -4374,6 +4460,7 @@ function moveTouchDrag(x, y) {
 }
 function endTouchDrag() {
   if (!touchDrag) return;
+  stopEdgeScroll(); // 오토스크롤 루프를 먼저 끈다(놓은 뒤 화면이 더 흐르지 않게)
   const { el, kind, id, ghost, target } = touchDrag;
   // 놓기 전에 판정(dragPayload가 살아 있을 때) — 성공/실패를 진동으로도 알린다
   const dropState = target ? dropStateFor(target) : null;
@@ -4392,6 +4479,7 @@ function endTouchDrag() {
 }
 function cancelTouchDrag() {
   if (!touchDrag) return;
+  stopEdgeScroll();
   touchDrag.ghost.remove();
   touchDrag.el.classList.remove('dragging');
   document.body.classList.remove('dragging-active');
@@ -4456,6 +4544,7 @@ function resetDragArtifacts() {
   if (document.body) document.body.classList.remove('dragging-active');
   try { clearDropHighlight(); } catch (_) { /* 아직 방판이 없을 때 */ }
   try { setUnassignTargetActive(false); } catch (_) { /* 아직 미배정 칸이 없을 때 */ }
+  try { stopEdgeScroll(); } catch (_) { /* 아직 준비 전 */ }
   dragPayload = null;
 }
 // 길게 누르기·드래그는 **문서(document)** 에 한 번만 붙인다.
@@ -4575,6 +4664,18 @@ function initTouchDnD() {
   document.addEventListener('dragend', () => { releaseTouchHold(); resetDragArtifacts(); endDragSession(); });
   document.addEventListener('drop', () => { releaseTouchHold(); resetDragArtifacts(); });
   window.addEventListener('blur', finishTouchGesture);
+  // 마우스(HTML5) 드래그 경로의 가장자리 오토스크롤 배선 — 칸마다 stopPropagation을 하므로 캡처 단계에서 받는다.
+  document.addEventListener('dragstart', (e) => beginEdgeScrollTracking(e.clientX, e.clientY), true);
+  document.addEventListener('dragover', (e) => updateEdgeScrollPointer(e.clientX, e.clientY), true);
+  // 드래그가 끝나는 모든 경로 — 오토스크롤 rAF 루프를 캡처 단계에서 즉시 정지한다.
+  ['pointerup', 'touchend', 'touchcancel', 'mouseup'].forEach(ev => {
+    document.addEventListener(ev, stopEdgeScroll, true);
+  });
+  // 마우스 드래그가 막 시작할 때 오는 pointercancel은 '끝'으로 보지 않는다(오토스크롤이 곷 꺼짐).
+  document.addEventListener('pointercancel', (e) => {
+    if (e && e.pointerType === 'mouse') return;
+    stopEdgeScroll();
+  }, true);
   document.addEventListener('visibilitychange', () => { if (document.hidden) finishTouchGesture(); });
   // 안드로이드 WebView·크롬은 1초 꾹 누르면 글자 선택/컨텍스트 메뉴를 띄우면서
   // 터치 제스처를 취소해 버린다(그래서 드래그가 "사라진" 것처럼 보였다).
