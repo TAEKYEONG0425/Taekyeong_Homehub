@@ -32,6 +32,34 @@
   6) 그 채널 sync 작업 1건을 큐에 넣어 새 세션이 실제로 잡혔는지 확인
 ```
 
+## 창이 스스로 닫혔을 때 — 자동 재개 (2026-12-12 긴급)
+
+`[로그인 완료 · 닫기]` 를 누르지 않고 **noVNC 안 크롬의 X 를 눌러 닫거나, 크롬이 어떤 이유로든 종료**되면
+예전에는 `state.bridgePaused` 가 선 채로 남아 채널 조회·새로고침이 영원히 `조회 중…` 에 머물렀습니다.
+이제는 다음 두 경로로 **즉시** 풀립니다.
+
+| 경로 | 언제 | 하는 일 |
+| --- | --- | --- |
+| 크롬 `exit` / `close` 이벤트 | 창이 사라지는 순간 | 매니저가 `current` 를 비우고 `onExit` 콜백 → 서버가 `bridgePaused=false` · `manualLogin`(꺼짐, `endedReason:'window_closed'`) · `persist()`(=SSE `state-changed`) |
+| 상태 조회 시 pid 생존 확인 | 서버 재기동으로 이어받은(adopt) 창이거나 늦게 확인된 경우 | `process.kill(pid, 0)` 로 죽었으면 `endedReason:'pid_gone'` 로 같은 정리 |
+
+- 우리가 `stop()`(닫기 버튼)·채널 전환으로 죽인 것은 `entry.stopping` 표시로 구분해 **중복 알림을 보내지 않습니다**.
+- 서버는 상태를 볼 때(`syncManualLogin`) `state.manualLogin.pid` 가 죽어 있는지도 한 번 더 확인합니다 —
+  브리지가 몇 초마다 이 API 를 읽으므로, 창이 사라지면 브리지도 곧 다시 움직입니다.
+- `state.manualLogin` 은 `null` 이 아니라 **꺼진 객체**(`active:false`)로 되돌립니다 — 화면·API 가 `autofill` 같은 필드를 그대로 읽기 때문입니다.
+
+`GET /api/channels/manual-login/status` 응답에는 `endedAt` · `endedReason`(`user`/`window_closed`/`pid_gone`) · `statusNote` 가 함께 실립니다.
+
+## 화면의 대기 표시 — 이유 + 60초 타임아웃
+
+조회/새로고침이 브리지 때문에 대기 중이면 카드 버튼이 `조회 중…` 대신 **이유**를 보여 줍니다.
+
+- 수동 로그인 창이 열려 있음 → `앞선 작업 대기 중 (야놀자 수동 로그인이 열려 있음)`
+- 브리지만 멈춤 → `앞선 작업 대기 중 (브리지 일시 중지)`
+- `POST /api/channels/live-status/refresh` 응답도 `bridgePaused` · `waitReason` 을 함께 돌려줍니다.
+- 기다리는 상한은 **60초**(`CHV_WAIT_TIMEOUT_MS`, `public/app.js`)입니다. 넘기면 무한 `조회 중…` 대신
+  `조회 시간 초과 — 잠시 후 다시 시도해 주세요 (앞선 작업 대기 중 …)` 를 화면에 남깁니다.
+
 API:
 
 | 경로 | 설명 |
@@ -126,3 +154,10 @@ cd stayops && TZ=Asia/Seoul npm test
 - `resolveXauthority`: `/tmp/xvfb-run.*` 최신 선택, 환경변수 우선
 - 서버 API: `STAYOPS_MANUAL_LOGIN_FAKE=1` 로 status/start/stop·`409 bridge_paused`·브리지 재개
 - 브리지: 직접 로그인 중 `worker.runOnce` 가 claim 을 건너뛰는지
+
+`test/manual-login-autorelease.test.js` 는 **창이 스스로 닫힌 경우**를 봅니다(2026-12-12 긴급):
+
+- 크롬 `exit`/`close` 이벤트 → 즉시 해제 + `onExit` 한 번만 / `stop()`·전환은 알리지 않음
+- adopt 한 창의 pid 가 죽으면 상태 조회만으로 `pid_gone` 해제(실제 프로세스를 띄워 `--user-data-dir` 로 adopt)
+- 서버 API: `STAYOPS_MANUAL_LOGIN_FAKE_AUTO_EXIT_MS` 로 "X 를 눌러 닫힘"을 재현 → `active:false`·`bridgePaused:false`·`state.json` 저장·SSE `state-changed`·브리지 재개
+- 화면: 대기 이유 문구, 60초 타임아웃 문구, 캐시 버스트(`?v=20261212w`)

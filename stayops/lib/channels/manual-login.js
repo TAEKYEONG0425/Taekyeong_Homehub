@@ -17,6 +17,11 @@
 //     크롬이 "Authorization required, but no authorization protocol specified" 로 죽는다.
 //  4) 종료는 SIGTERM → 기다림(쿠키 flush) → 그래도 살아 있으면 SIGKILL.
 //     종료 뒤 서버가 그 채널 sync 작업을 1건 큐에 넣어 새 세션을 바로 확인한다.
+//  4-b) **[로그인 완료 · 닫기] 를 누르지 않고 창이 사라진 경우**(사장님이 noVNC 안 크롬의 X 를 눌렀거나
+//     크롬이 스스로 죽음)에는 브리지가 멈춘 채로 남으면 안 된다. 그래서 exit/close 이벤트가 오는 즉시
+//     (그리고 상태를 볼 때마다 이어받은 창의 pid 생존을 확인해) 서버에 onExit 로 알린다 —
+//     서버는 state.bridgePaused=false·state.manualLogin=null 로 되돌리고 persist()+SSE(state-changed)를 보낸다.
+//     우리가 stop()/switch 로 죽인 것은 '스스로 닫힌 것'이 아니므로 알리지 않는다.
 //  5) 저장된 계정(data/channel-secrets.json 의 loginId/password)이 있으면, 창이 로그인 화면을 연 뒤
 //     CDP 로 **아이디·비밀번호 입력칸만** 미리 채워 둔다(자동 제출 금지 — 사장님이 캡차·인증만 풀고
 //     직접 [로그인]을 누른다). 이미 로그인된 화면·계정 없음·CDP 실패는 조용히 건너뛰고 창은 그대로 둔다.
@@ -180,6 +185,8 @@ function createManager(options = {}) {
   const locale = options.locale || process.env.STAYOPS_LOCALE || 'ko-KR';
   // XAUTHORITY 를 명시하면 그걸 쓰고, 아니면 xvfb-run 이 만든 것 중 가장 최근 것을 쓴다.
   const xauthorityOption = options.xauthority != null ? String(options.xauthority) : null;
+  // 창이 스스로 닫혔을 때 서버에 알리는 콜백(서버가 브리지 일시 중지를 풀고 SSE 를 보낸다).
+  const onExit = typeof options.onExit === 'function' ? options.onExit : null;
   // 저장 계정 자동 입력 — 기본 켜짐. 테스트는 connect/readSecrets 를 갈아 끼운다.
   const autofillEnabled = options.autofill !== false;
   const connect = options.connect || cdp.attach;
@@ -199,6 +206,24 @@ function createManager(options = {}) {
 
   let current = null; // { channelId, pid, url, startedAt, proc|null, alive, exit, adopted }
   let lastExit = null;
+
+  // 창이 **스스로** 닫혔을 때(사장님이 X 를 눌렀거나 크롬이 죽었을 때) 한 번만 서버에 알린다.
+  //  - stop()/switch 로 우리가 죽인 것(entry.stopping)은 알리지 않는다.
+  //  - 열려던 순간(probe)에 곧바로 죽은 것(entry.starting)은 start 실패라 서버가 따로 정리한다.
+  //  - 콜백이 던져도 창 상태 정리는 그대로 끝낸다(서버는 다음 상태 조회에서도 같은 정리를 한다).
+  function notifyExit(entry, { code = null, signal = null, reason = 'window_closed' } = {}) {
+    if (!entry || entry.notified) return false;
+    if (entry.stopping || entry.starting) return false;
+    entry.notified = true;
+    const at = (entry.exit && entry.exit.at) || new Date().toISOString();
+    lastExit = { ...(entry.exit || {}), at, code, signal, reason, unexpected: true };
+    if (current === entry) current = null;
+    log(`  ${entry.channelId}: 직접 로그인 창이 스스로 닫혔습니다 (${reason}${code != null ? `, code ${code}` : ''}${signal ? `, ${signal}` : ''}) — 브리지를 다시 재개합니다`);
+    if (onExit) {
+      try { onExit({ channelId: entry.channelId, pid: entry.pid || null, code, signal, at, reason, alive: false }); } catch (_) { /* 알림 실패는 무시 */ }
+    }
+    return true;
+  }
 
   function profileFor(channelId) { return executor.profileDir(dataDir, channelId); }
 
@@ -287,9 +312,22 @@ function createManager(options = {}) {
   }
 
   function statusOf() {
+    // 서버를 다시 켠 뒤 이어받은(adopt) 창은 exit 이벤트를 받을 프로세스 핸들이 없다 —
+    //  상태를 볼 때마다 pid 가 살아 있는지 직접 확인해(process.kill(pid, 0)) 죽었으면 그 자리에서 해제한다.
+    //  (브리지가 몇 초마다 이 상태를 읽으므로, 창이 사라지면 브리지도 곧 다시 움직인다.)
+    if (current && current.alive !== false && current.adopted && !isAlive(current.pid)) {
+      current.alive = false;
+      current.exit = { at: new Date().toISOString(), code: null, signal: null, reason: 'pid_gone', unexpected: true };
+    }
     if (current && current.alive === false) {
+      const dead = current;
       lastExit = current.exit || { at: new Date().toISOString(), code: null, signal: null };
       current = null;
+      notifyExit(dead, {
+        code: (dead.exit && dead.exit.code) || null,
+        signal: (dead.exit && dead.exit.signal) || null,
+        reason: (dead.exit && dead.exit.reason) || 'window_closed',
+      });
     }
     if (!current) {
       return {
@@ -369,6 +407,8 @@ function createManager(options = {}) {
   async function stop({ waitMs = stopWaitMs, reason = 'user' } = {}) {
     if (!current) return { ok: true, alreadyStopped: true, channelId: null, pid: null, flushed: true, waitedMs: 0 };
     const job = current;
+    // 우리가 닫는 중이라는 표시 — exit 이벤트가 와도 '스스로 닫힘'으로 서버에 알리지 않는다.
+    job.stopping = true;
     const started = now();
     const signal = (sig) => {
       try {
@@ -471,17 +511,26 @@ function createManager(options = {}) {
       const entry = {
         channelId, pid: proc.pid || null, url, startedAt: new Date().toISOString(),
         proc, profile, alive: true, exit: null, adopted: false, xauthority: authPath || null,
+        // 시작 확인(probe) 중 / 우리가 닫는 중에는 '스스로 닫힘'으로 보지 않는다.
+        starting: true, stopping: false, notified: false,
       };
       current = entry;
-      proc.on('exit', (code, signal) => {
-        entry.alive = false;
-        entry.exit = { at: new Date().toISOString(), code, signal };
-      });
+      // exit·close 어느 쪽이 먼저 와도 한 번만 처리한다 — 창이 사라지면 즉시 브리지를 재개한다.
+      const onGone = (code, signal) => {
+        if (entry.alive !== false) {
+          entry.alive = false;
+          entry.exit = { at: new Date().toISOString(), code, signal };
+        }
+        notifyExit(entry, { code, signal });
+      };
+      proc.on('exit', onGone);
+      proc.on('close', onGone);
       proc.on('error', (err) => { spawnError = err && err.message ? err.message : String(err); entry.alive = false; });
       if (probeMs > 0) {
         const deadline = now() + probeMs;
         while (now() < deadline && entry.alive !== false) await sleep(100);
       }
+      entry.starting = false;
       if (entry.alive === false) {
         current = null;
         lastExit = entry.exit;
@@ -524,11 +573,14 @@ function createManager(options = {}) {
     if (!channelId || !pid) return { active: false, reason: 'no_pid' };
     if (!isAlive(pid)) return { active: false, reason: 'gone', pid, channelId };
     if (!pidUsesProfile(pid, profileFor(channelId))) return { active: false, reason: 'pid_reused', pid, channelId };
-    return {
+    // 이어받은 창도 '관리 중인 창'으로 올린다 — status() 가 pid 생존을 확인해, 죽었으면 즉시 해제한다.
+    current = {
       channelId, pid, url: LOGIN_URLS[channelId], startedAt: desc.startedAt || null,
       proc: null, profile: profileFor(channelId), alive: true, exit: null, adopted: true, xauthority: null,
+      starting: false, stopping: false, notified: false,
+      autofill: desc.autofill || null, autofillNote: desc.autofillNote || null,
     };
-    return { active: true, ...statusOf() };
+    return statusOf();
   }
 
   return {
@@ -538,7 +590,9 @@ function createManager(options = {}) {
 }
 
 // 크롬 없이 API·화면을 검증할 때 쓰는 가짜 spawn — kill 하면 exit 이벤트를 보낸다.
-function createFakeSpawn({ pid = 46001, exitDelayMs = 5 } = {}) {
+//  autoExitMs 를 주면 띄운 지 그 시간 뒤에 스스로 exit 한다 — '사장님이 창 X 를 눌러 닫은' 경우를
+//  실제 서버(API·SSE)에서 검증하기 위한 것이다(우리가 kill 한 것이 아니다).
+function createFakeSpawn({ pid = 46001, exitDelayMs = 5, autoExitMs = 0 } = {}) {
   let nextPid = Number(pid) || 46001;
   const calls = [];
   const spawnFn = (cmd, args, opts) => {
@@ -554,6 +608,14 @@ function createFakeSpawn({ pid = 46001, exitDelayMs = 5 } = {}) {
       return true;
     };
     calls.push({ cmd, args, env: (opts && opts.env) || {}, pid: proc.pid });
+    if (Number(autoExitMs) > 0) {
+      const t = setTimeout(() => {
+        if (proc.killed) return;
+        proc.killed = true;
+        proc.emit('exit', 0, null);
+      }, Number(autoExitMs));
+      if (t.unref) t.unref();
+    }
     return proc;
   };
   spawnFn.calls = calls;
@@ -562,5 +624,5 @@ function createFakeSpawn({ pid = 46001, exitDelayMs = 5 } = {}) {
 
 module.exports = {
   LOGIN_URLS, LABELS, CHANNEL_IDS, VNC_URL, WINDOW_WIDTH, WINDOW_HEIGHT, AUTOFILL_NOTE,
-  createManager, createFakeSpawn, autofillLogin, labelOf, isAlive, pidUsesProfile, resolveXauthority,
+  createManager, createFakeSpawn, autofillLogin, labelOf, isAlive, isPidAlive: isAlive, pidUsesProfile, resolveXauthority,
 };

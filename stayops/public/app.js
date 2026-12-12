@@ -3360,8 +3360,11 @@ let chvLive = null;        // GET /api/channels/live-status?date=… 응답
 let chvPlan = null;        // GET /api/channels/calendar?month=… 응답(StayOps 저장 계획)
 let chvBlocks = [];        // GET /api/channels/blocks — 15실 자동 마감 기록
 let chvStatus = null;      // GET /api/channels/status?date= — 실행기가 실제로 적용한 마감 여부(todayClosed)
+let chvStatusMeta = null;  // 같은 응답의 머리말 — { bridgePaused, manualLogin } 대기 이유 표시용
 let chvBusy = false;       // 저장 중복 클릭 방지
 const chvRefreshBusy = {};  // [↻ 다시 로그인/새로고침] 진행 중인 채널(카드 1곳만)
+// 조회·새로고침을 기다리는 최대 시간 — 넘기면 무한 '조회 중…' 대신 실패 사유를 보여 준다.
+const CHV_WAIT_TIMEOUT_MS = 60000;
 let chvPriceTarget = null; // 금액 수정 중인 { ch, type }
 let chvPickMonth = null;   // [달력] 모달이 보는 달 'YYYY-MM'
 let chvNote = '';          // 카드 위 안내 문구
@@ -3611,8 +3614,37 @@ function chvStateOf(liveCh) {
   return fallback;
 }
 // 카드 버튼: 인증·세션 문제면 [↻ 다시 로그인], 값이 낡았으면 [↻ 새로고침].
+// 기다리는 동안에는 '조회 중…'만 보여 주지 않는다 — 브리지가 직접 로그인 창 때문에 멈춰 있으면
+// 그 이유를 버튼에 그대로 적어, 사장님이 왜 멈춰 있는지 화면에서 바로 알게 한다.
+function chvPausedReason(meta) {
+  const m = meta || chvStatusMeta || {};
+  const ml = m.manualLogin || null;
+  if (ml && ml.active) {
+    const name = chvChannelName(ml.channelId) || '';
+    return `앞선 작업 대기 중 (${name ? name + ' ' : ''}수동 로그인이 열려 있음)`;
+  }
+  if (m.bridgePaused) return '앞선 작업 대기 중 (브리지 일시 중지)';
+  return null;
+}
+function chvBusyReason(meta) { return chvPausedReason(meta) || '조회 중…'; }
+// 조회 대기 시간 초과 — 실행기(브리지)가 응답하지 않을 때 화면에 남길 문구.
+function chvTimeoutText(reason) {
+  return `조회 시간 초과 — 잠시 후 다시 시도해 주세요${reason ? ` (${reason})` : ''}`;
+}
+// 대기 이유에 맞는 다음 행동 — 수동 로그인 창이면 [로그인 완료 · 닫기], 브리지 정지면 실행기 확인.
+function chvWaitHint(reason) {
+  if (!reason) return '';
+  return /수동 로그인/.test(reason)
+    ? '로그인 창을 닫으면 조회가 이어집니다.'
+    : '실행기(브리지)가 다시 움직이면 이어서 읽습니다.';
+}
+function chvChannelName(id) {
+  const m = id ? CHV_META[id] : null;
+  if (m && m.name) return m.name;
+  return id ? manualLoginName(id) : null;
+}
 function chvRetryLabel(ch, state) {
-  if (chvRefreshBusy[ch]) return '조회 중…';
+  if (chvRefreshBusy[ch]) return chvBusyReason(chvStatusMeta);
   return state && state.action === 'refresh' ? '↻ 새로고침' : '↻ 다시 로그인';
 }
 
@@ -3702,6 +3734,12 @@ async function loadChannelLive() {
   chvPlan = plan;
   chvStatus = {};
   for (const c of ((status && status.channels) || [])) chvStatus[c.id] = c;
+  // 대기 이유 — 직접 로그인 창이 열려 있거나 브리지가 멈춰 있으면 카드 버튼에 그 이유를 적는다.
+  const ml = (status && status.manualLogin) || (data && data.manualLogin) || null;
+  chvStatusMeta = {
+    bridgePaused: Boolean((status && status.bridgePaused) || (ml && ml.active)),
+    manualLogin: ml,
+  };
   try { chvBlocks = ((await api('/api/channels/blocks')) || {}).blocks || []; } catch (_) { chvBlocks = []; }
   renderChv2();
 }
@@ -3824,12 +3862,21 @@ function chvLiveSignal(ch) {
   if (!c) return '';
   return [c.at || '', c.error || '', c.stateCode || '', c.sessionCode || '', c.status || ''].join('|');
 }
-async function chvWaitLive(ch, before, timeoutMs) {
+// 그 채널 값이 before 와 달라질 때까지 기다린다. 기본 상한은 CHV_WAIT_TIMEOUT_MS(60초) —
+//  넘기면 false 로 끝나고, 부르는 쪽이 '조회 시간 초과'를 화면에 적는다(무한 '조회 중…' 금지).
+async function chvWaitLive(ch, before, opts = {}) {
+  const o = opts || {};
+  const timeoutMs = Number.isFinite(o.timeoutMs) ? o.timeoutMs
+    : (Number.isFinite(opts) ? Number(opts) : CHV_WAIT_TIMEOUT_MS);
+  const pollMs = Number.isFinite(o.pollMs) && o.pollMs > 0 ? o.pollMs : 3000;
+  const readSignal = typeof o.readSignal === 'function' ? o.readSignal : () => chvLiveSignal(ch);
+  const reload = typeof o.reload === 'function' ? o.reload : () => loadChannelLive();
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 3000));
-    try { await loadChannelLive(); } catch (_) { /* 다음 차례에 다시 */ }
-    if (chvLiveSignal(ch) !== before) return true;
+    const left = deadline - Date.now();
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(pollMs, left))));
+    try { await reload(); } catch (_) { /* 다음 차례에 다시 */ }
+    if (readSignal() !== before) return true;
   }
   return false;
 }
@@ -3839,7 +3886,11 @@ async function chvRefreshChannel(ch) {
   const state = chvStateOf(chvLiveChannel(ch));
   chvRefreshBusy[ch] = true;
   renderChvCards();
-  chvMsg(`${meta.name} ${state.action === 'refresh' ? '현황을 새로 읽는' : '다시 로그인하는'} 중…`);
+  // 브리지가 직접 로그인 창 때문에 멈춰 있으면 '조회 중…' 대신 그 이유를 바로 보여 준다.
+  const pausedNow = chvPausedReason(chvStatusMeta);
+  chvMsg(pausedNow
+    ? `${meta.name}: ${pausedNow} ${chvWaitHint(pausedNow)}`
+    : `${meta.name} ${state.action === 'refresh' ? '현황을 새로 읽는' : '다시 로그인하는'} 중…`);
   const before = chvLiveSignal(ch);
   try {
     const r = await api('/api/channels/live-status/refresh', {
@@ -3850,14 +3901,18 @@ async function chvRefreshChannel(ch) {
       }),
     });
     const n = r && Array.isArray(r.jobs) ? r.jobs.length : 0;
+    // 서버가 대기 이유(수동 로그인 창)를 함께 주면 화면에 그대로 적는다.
+    const waitReason = (r && r.waitReason) || pausedNow;
     await loadChannelLive();
-    chvMsg(n
+    if (waitReason) chvMsg(`${meta.name}: ${waitReason} ${chvWaitHint(waitReason)}`);
+    else chvMsg(n
       ? `${meta.name} ${state.action === 'refresh' ? '현황 조회' : '다시 로그인'}를 실행기에 넣었어요. 끝나면 이 카드가 바로 바뀝니다.`
       : `${meta.name}: 이미 대기 중인 조회가 있어 그 결과를 기다립니다.`);
-    const changed = await chvWaitLive(ch, before, 90000);
+    const changed = await chvWaitLive(ch, before);
     const now = chvStateOf(chvLiveChannel(ch));
     if (changed) chvMsg(now.label ? `${meta.name}: ${now.label}` : `${meta.name} 현황을 다시 읽었습니다.`, now.tone === 'err');
-    else chvMsg(`${meta.name}: 아직 결과가 오지 않았습니다. 실행기(브리지) 연결을 확인해 주세요 — 잠시 뒤 새로고침해 주세요.`, true);
+    else if (waitReason) chvMsg(`${meta.name}: ${chvTimeoutText(waitReason)}`, true);
+    else chvMsg(`${meta.name}: ${chvTimeoutText(null)}`, true);
   } catch (err) {
     chvMsg(`${meta.name} 다시 로그인 실패: ${err.message}`, true);
   } finally {
@@ -3902,6 +3957,9 @@ if (typeof window !== 'undefined') {
     get live() { return chvLive; },
     get note() { return chvNote; },
     get refreshBusy() { return { ...chvRefreshBusy }; },
+    get waitTimeoutMs() { return CHV_WAIT_TIMEOUT_MS; },
+    get statusMeta() { return chvStatusMeta; },
+    pausedReason: chvPausedReason,
     stateOf: chvStateOf,
   };
 }
