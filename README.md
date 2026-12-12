@@ -210,6 +210,10 @@ monchhichi-homehub/        몬치치 2D 거실 무대(정적 웹) — /monchhich
 monchhichi-responses.json  상황별 대사
 test/*.test.mjs            API·타이머·음성·릴레이 테스트
 docs/API.md                프론트 계약 + 확장 규격
+scripts/deploy-oracle.sh   오라클 VM 원클릭 배포 (클론·env·systemd·Caddy·상태 확인)
+deploy/homehub.service     systemd 템플릿 (메모리 상한 180M)
+deploy/Caddyfile.snippet   https 역프록시 블록 템플릿
+docs/oracle-deploy.md      오라클 배포 실행법·문제 해결
 ```
 
 ### 이번에 더한 것
@@ -313,6 +317,20 @@ data/timetree-upload.ics    올린 ICS 파일(쓸 때만)
 - 캘린더 선택을 끄거나 연동을 끄면 그 캘린더의 타임트리 일정은 저장 즉시 사라집니다(수동 일정은 그대로). 빈 캘린더 목록은 '전체'라는 뜻이라 하나도 지우지 않습니다.
 - **ICS 주소는 안쪽 주소로 나가지 않습니다(SSRF 차단).** `http:`/`https:`만 받고, `localhost`·`*.local`·`*.internal`·사설/루프백/링크로컬 IP(127/8, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10, `::1`, `fc00::/7`, `fe80::/10` 등)는 저장 단계에서 400으로 거절합니다. 동기화 직전에는 이름을 실제 IP까지 풀어(`dns.lookup all`) 하나라도 안쪽이면 요청하지 않고, 리다이렉트는 `redirect: 'manual'`로 매 홉을 같은 검사에 통과시키며 최대 3홉까지만 따라갑니다. 이 차단은 환경변수로 풀리지 않습니다(테스트만 로컬 가짜 ICS 서버용 허용 목록을 주입).
 - API·curl 예시(오라클에서 바로 연결)는 [`docs/API.md`](docs/API.md) 11절에 있습니다.
+
+## 배포 (오라클 VM)
+
+거실 홈허브를 오라클 VM(`168.110.12.217`)에 올려 `https://home.168-110-12-217.sslip.io` 로 띄우는 원클릭 스크립트가 있습니다.
+
+```bash
+bash scripts/deploy-oracle.sh --dry-run   # 먼저 미리 보기(변경 없음)
+sudo bash scripts/deploy-oracle.sh        # 코드 pull → env·systemd·Caddy → 상태 확인
+```
+
+- `scripts/deploy-oracle.sh` — 클론·갱신, `/etc/homehub/homehub.env`(0600, `HOMEHUB_RELAY_KEY` 자동 생성·기존 키 유지), `homehub.service` 설치, Caddy 블록 안전 추가, `/api/health` 확인
+- `deploy/homehub.service`, `deploy/Caddyfile.snippet` — systemd·Caddy 템플릿 (1GB VM 메모리 상한 180M)
+- 자세한 실행법·문제 해결: [`docs/oracle-deploy.md`](docs/oracle-deploy.md)
+
 
 ## 수정 지점
 

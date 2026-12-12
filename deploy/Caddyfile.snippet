@@ -1,0 +1,7 @@
+# --- homehub (Taekyeong_Homehub) : scripts/deploy-oracle.sh 가 넣은 블록 ---
+# 홈허브만 127.0.0.1:8787 로 넘깁니다. 기존 norr 등 다른 블록은 건드리지 않습니다.
+# 이 블록만 지우고 `sudo systemctl reload caddy` 하면 원래대로 돌아갑니다.
+home.168-110-12-217.sslip.io {
+	encode gzip
+	reverse_proxy 127.0.0.1:8787
+}
