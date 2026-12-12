@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261212r">
+<link rel="stylesheet" href="style.css?v=20261212s">
 </head>
 <body>
 <header class="app-header">
@@ -180,13 +180,14 @@
     </section>
 
     <!-- 공용 메모: 통합 달력의 마지막 카드. state.json에 저장돼 가족 폰에서 모두 같이 보인다. -->
+    <!-- 2026-12-12: 지금 보고 있는 날짜(영업일) 메모만 보이고, 📌로 고정한 메모는 날짜가 바뀌어도 맨 위에 남는다. -->
     <section class="card memo-card" id="memoCard">
       <div class="card-head">
-        <h2>메모 <span class="sub">가족 공용 · 모든 폰에 같이 보임</span></h2>
+        <h2>메모 <span class="sub">가족 공용 · <span id="memoDayLabel" class="memo-day">오늘</span> 메모</span></h2>
         <span id="memoCount" class="memo-badge">0</span>
       </div>
       <div class="memo-form">
-        <textarea id="memoInput" rows="2" maxlength="1000" placeholder="인수인계할 내용을 적어 주세요 (예: 305호 조기 퇴실 · 13시 청소, 502호 연박 확인)"></textarea>
+        <textarea id="memoInput" rows="2" maxlength="1000" placeholder="이 날짜에 인수인계할 내용 (예: 305호 조기 퇴실 · 13시 청소). 📌를 누르면 날짜가 바뀌어도 계속 보입니다"></textarea>
         <button id="memoAddBtn" type="button" class="btn-gold">메모 추가</button>
       </div>
       <div id="memoMsg" class="memo-msg" hidden></div>
@@ -584,15 +585,16 @@
   </div>
 </div>
 
-<script src="unassigned-filter.js?v=20261212r"></script>
-<script src="business-day.js?v=20261212r"></script>
-<script src="board-meta.js?v=20261212r"></script>
-<script src="room-card.js?v=20261212r"></script>
-<script src="daily-view.js?v=20261212r"></script>
-<script src="rules-view.js?v=20261212r"></script>
-<script src="competitors-view.js?v=20261212r"></script>
-<script src="calendar-events-view.js?v=20261212r"></script>
-<script src="touch-dnd.js?v=20261212r"></script>
-<script src="app.js?v=20261212r"></script>
+<script src="unassigned-filter.js?v=20261212s"></script>
+<script src="business-day.js?v=20261212s"></script>
+<script src="board-meta.js?v=20261212s"></script>
+<script src="room-card.js?v=20261212s"></script>
+<script src="daily-view.js?v=20261212s"></script>
+<script src="rules-view.js?v=20261212s"></script>
+<script src="competitors-view.js?v=20261212s"></script>
+<script src="calendar-events-view.js?v=20261212s"></script>
+<script src="memo-view.js?v=20261212s"></script>
+<script src="touch-dnd.js?v=20261212s"></script>
+<script src="app.js?v=20261212s"></script>
 </body>
 </html>

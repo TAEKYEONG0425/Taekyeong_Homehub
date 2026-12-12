@@ -366,8 +366,8 @@ test('화면 연결: 카드마다 [다시 로그인/새로고침] 버튼과 상�
   assert.match(app, /조회 중…/, '로딩 문구');
   assert.match(app, /chvWaitLive/, '완료까지 폴링(SSE 보조)');
   assert.match(css, /\.chv2-retry/, '버튼 스타일');
-  assert.match(html, /app\.js\?v=20261212r/, '캐시 버스트');
-  assert.match(html, /style\.css\?v=20261212r/);
+  assert.match(html, /app\.js\?v=20261212[a-z]/, '캐시 버스트');
+  assert.match(html, /style\.css\?v=20261212[a-z]/);
 });
 
 test('브리지 유닛: STAYOPS_HEADLESS=0 + xvfb-run 헤드풀 설정이 유닛 파일에 반영되어 있다', () => {

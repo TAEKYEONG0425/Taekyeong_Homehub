@@ -1209,7 +1209,15 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .memo-msg{margin-top:7px;font-size:11.5px;font-weight:700;color:var(--green);background:var(--green-bg);border:1px solid var(--green-line);border-radius:9px;padding:5px 9px}
 .memo-msg.err{color:#a3231f;background:#fdecec;border-color:#f0b9b7}
 .memo-list{list-style:none;margin:9px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
-.memo-item{background:#fff;border:1px solid var(--line);border-left:3px solid var(--gold-2);border-radius:11px;padding:7px 10px;box-shadow:var(--shadow-sm)}
+/* 2026-12-12: 카드 왼쪽 위 모서리의 압정(📌) — 누르면 고정/해제. 텍스트는 왼쪽 27px부터 시작해 겹치지 않는다. */
+.memo-item{position:relative;background:#fff;border:1px solid var(--line);border-left:3px solid var(--gold-2);border-radius:11px;padding:7px 10px 7px 27px;box-shadow:var(--shadow-sm)}
+.memo-item.pinned{background:linear-gradient(180deg,#FFFCF2,#FFF8E6);border-left-color:var(--gold);box-shadow:0 2px 9px rgba(201,162,74,.20)}
+.memo-pin{position:absolute;left:3px;top:2px;width:22px;height:22px;display:flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:7px;background:transparent;font-size:12px;line-height:1;cursor:pointer;opacity:.35;filter:grayscale(1);transition:opacity .12s,transform .12s}
+.memo-pin:hover{opacity:.8;filter:none;background:#f6eedb}
+.memo-pin:focus-visible{outline:2px solid var(--gold);outline-offset:1px;opacity:1;filter:none}
+.memo-pin[aria-pressed="true"]{opacity:1;filter:none;background:#f7ecd0;box-shadow:inset 0 0 0 1px #e7d3a4;transform:rotate(-14deg)}
+.memo-date{flex:none;font-size:9.5px;font-weight:900;color:#7d6222;background:#f1e6cd;border-radius:999px;padding:1px 6px;letter-spacing:-.02em}
+.memo-day{color:#7d6222;font-weight:900}
 .memo-top{display:flex;align-items:center;gap:6px}
 .memo-time{font-size:10px;font-weight:800;color:var(--muted);letter-spacing:-.01em}
 .memo-del{margin-left:auto;flex:none;border:0;background:transparent;color:#b3a794;font-size:13px;line-height:1;padding:4px 6px;border-radius:8px;cursor:pointer}
