@@ -17,9 +17,14 @@
 //     크롬이 "Authorization required, but no authorization protocol specified" 로 죽는다.
 //  4) 종료는 SIGTERM → 기다림(쿠키 flush) → 그래도 살아 있으면 SIGKILL.
 //     종료 뒤 서버가 그 채널 sync 작업을 1건 큐에 넣어 새 세션을 바로 확인한다.
+//  5) 저장된 계정(data/channel-secrets.json 의 loginId/password)이 있으면, 창이 로그인 화면을 연 뒤
+//     CDP 로 **아이디·비밀번호 입력칸만** 미리 채워 둔다(자동 제출 금지 — 사장님이 캡차·인증만 풀고
+//     직접 [로그인]을 누른다). 이미 로그인된 화면·계정 없음·CDP 실패는 조용히 건너뛰고 창은 그대로 둔다.
+//     비밀번호는 로그·응답 어디에도 남기지 않는다(상태 문자열만).
 //
 // 테스트
 //  createManager({ spawn }) 로 크롬 실행/종료를 갈아 끼울 수 있다(createFakeSpawn 참고).
+//  createManager({ connect }) 로 CDP 붙는 부분도 갈아 끼울 수 있다 — 실제 크롬 없이 자동 입력을 검증한다.
 //  실서버에서 STAYOPS_MANUAL_LOGIN_FAKE=1 이면 서버도 가짜 spawn 을 쓴다(크롬 없이 API 검증).
 'use strict';
 const fs = require('fs');
@@ -27,6 +32,8 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const cdp = require('./executor/cdp');
 const executor = require('./executor');
+const pageAgent = require('./executor/page-agent');
+const helpers = require('./executor/sites/helpers');
 
 // 채널별 로그인 화면 — lib/channels 의 파트너 URL 과 같은 곳을 연다.
 const LOGIN_URLS = {
@@ -51,6 +58,24 @@ const CHANNEL_IDS = Object.keys(LOGIN_URLS);
 const VNC_URL = '/vnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=vnc/websockify';
 const WINDOW_WIDTH = 1280;
 const WINDOW_HEIGHT = 900;
+
+// ---- 저장 계정 자동 입력 ----------------------------------------------------
+// 상태 문자열은 화면·API 가 그대로 보여 준다(비밀번호는 절대 넣지 않는다).
+const AUTOFILL_NOTE = {
+  filled: '저장된 계정으로 아이디·비밀번호를 채워 두었습니다. 캡차·인증만 풀고 [로그인]을 눌러 주세요.',
+  no_fields: '로그인 입력칸이 없어(이미 로그인된 화면) 자동 입력을 건너뛰었습니다.',
+  no_credentials: '저장된 계정이 없어 자동 입력을 건너뛰었습니다. 화면에서 직접 입력해 주세요.',
+  cdp_unavailable: '원격 화면 연결(CDP)이 되지 않아 자동 입력을 건너뛰었습니다. 화면에서 직접 입력해 주세요.',
+  failed: '자동 입력이 되지 않아 건너뛰었습니다. 화면에서 직접 입력해 주세요.',
+  skipped: '자동 입력을 껐습니다.',
+};
+
+// 오류 문구에 비밀번호가 섞일 가능성을 막는다(로그·응답에는 상태만 남긴다).
+function redact(text, secret) {
+  const s = String(text == null ? '' : text);
+  const clean = secret ? s.split(String(secret)).join('***') : s;
+  return clean.slice(0, 300);
+}
 
 function labelOf(channelId) { return LABELS[channelId] || channelId || '(없음)'; }
 
@@ -98,6 +123,50 @@ function resolveXauthority({ dir = '/tmp', env = process.env } = {}) {
   return { path: found[0].path, source: 'xvfb-run', candidates: found.length };
 }
 
+// 로그인 화면의 아이디·비밀번호 칸만 채운다 — **제출(로그인 버튼)은 절대 누르지 않는다**.
+//  기존 실행기의 입력칸 고르기(login-form.pickLoginFields)와 채우기(helpers.fillLogin)를 그대로 쓴다.
+//  반환: { status, note, ... } — status 는 'filled'|'no_fields'|'failed' (자격 증명 판단은 부르는 쪽).
+//  페이지가 아직 안 그려졌을 수 있으므로(SPA·느린 망) 조금씩 다시 시도한다.
+async function autofillLogin(page, { loginId, password } = {}, {
+  readyTimeoutMs = 6000, fieldTimeoutMs = 8000, sleep = cdp.sleep, now = () => Date.now(),
+} = {}) {
+  if (!loginId || !password) return { status: 'no_credentials', note: AUTOFILL_NOTE.no_credentials };
+  // 1) 페이지가 다 그려질 때까지 기다린다(이미 끝났으면 바로 넘어간다).
+  const readyBy = now() + readyTimeoutMs;
+  while (now() < readyBy) {
+    try { if ((await page.eval('document.readyState')) === 'complete') break; } catch (_) { /* 로딩 중 */ }
+    await sleep(250);
+  }
+  // 2) 입력칸이 나타날 때까지 조금 기다리며 채운다. 아이디가 안 들어가면 그 자리에서 멈춘다.
+  const by = now() + fieldTimeoutMs;
+  let last = null;
+  let lastError = null;
+  do {
+    try {
+      last = await helpers.fillLogin(page, { loginId, password });
+      lastError = null;
+    } catch (err) {
+      last = null;
+      lastError = err;
+    }
+    if (last && last.ok) {
+      return {
+        status: 'filled', note: AUTOFILL_NOTE.filled,
+        // 이름·placeholder·길이만 — 값은 돌려주지 않는다.
+        idName: last.idName || null, idPlaceholder: last.idPlaceholder || null, why: last.why || null,
+      };
+    }
+    if (last && last.code === 'id_not_filled') {
+      return { status: 'failed', note: AUTOFILL_NOTE.failed, code: 'id_not_filled' };
+    }
+    await sleep(400);
+  } while (now() < by);
+  if (last == null && lastError) {
+    return { status: 'failed', note: redact(`${AUTOFILL_NOTE.failed} (${lastError.message})`, password), code: 'page_error' };
+  }
+  return { status: 'no_fields', note: AUTOFILL_NOTE.no_fields };
+}
+
 function createManager(options = {}) {
   const spawn = options.spawn || require('child_process').spawn;
   const sleep = options.sleep || cdp.sleep;
@@ -111,6 +180,14 @@ function createManager(options = {}) {
   const locale = options.locale || process.env.STAYOPS_LOCALE || 'ko-KR';
   // XAUTHORITY 를 명시하면 그걸 쓰고, 아니면 xvfb-run 이 만든 것 중 가장 최근 것을 쓴다.
   const xauthorityOption = options.xauthority != null ? String(options.xauthority) : null;
+  // 저장 계정 자동 입력 — 기본 켜짐. 테스트는 connect/readSecrets 를 갈아 끼운다.
+  const autofillEnabled = options.autofill !== false;
+  const connect = options.connect || cdp.attach;
+  const readSecrets = options.readSecrets || ((dir) => executor.readSecrets(dir));
+  // CDP 연결·입력에 통으로 쓰는 시간(이 시간을 넘기면 조용히 건너뛰고 창은 그대로 둔다).
+  const autofillBudgetMs = options.autofillBudgetMs == null ? 12000 : Number(options.autofillBudgetMs);
+  const autofillReadyWaitMs = options.autofillReadyWaitMs == null ? 6000 : Number(options.autofillReadyWaitMs);
+  const autofillFieldWaitMs = options.autofillFieldWaitMs == null ? 8000 : Number(options.autofillFieldWaitMs);
   // 프로필 잠금이 실제로 풀리기를 기다리는 시간(브리지 작업 1건이 보통 수십 초 안에 끝난다).
   const lockWaitMs = options.lockWaitMs == null ? 15000 : Number(options.lockWaitMs);
   // SIGTERM 뒤 쿠키를 디스크에 쓰고 스스로 끝날 때까지 기다리는 시간.
@@ -179,9 +256,12 @@ function createManager(options = {}) {
     return { free: !info.locked, lock: info, cleared, waitedMs: now() - started };
   }
 
-  function chromeArgs(profile, url) {
+  function chromeArgs(profile, url, debugPort = null) {
     return [
       '--start-maximized',
+      // DevTools 포트 — 자동 입력(CDP)으로 아이디·비번 칸을 채우는 길.
+      //  127.0.0.1 에만 열리고, 이 창이 떠 있는 동안만 열린다(종료하면 같이 사라진다).
+      ...(debugPort ? [`--remote-debugging-port=${debugPort}`] : []),
       `--user-data-dir=${profile}`,
       '--no-first-run',
       '--no-default-browser-check',
@@ -214,7 +294,7 @@ function createManager(options = {}) {
     if (!current) {
       return {
         active: false, channelId: null, url: null, vncUrl, startedAt: null, pid: null,
-        display, profile: null, xauthority: null, lastExit,
+        display, profile: null, xauthority: null, lastExit, autofill: null, autofillNote: null,
       };
     }
     return {
@@ -229,11 +309,62 @@ function createManager(options = {}) {
       xauthority: current.xauthority || null,
       profile: current.profile,
       adopted: Boolean(current.adopted),
+      // 자동 입력 결과 — 'filled' | 'no_credentials' | 'no_fields' | 'cdp_unavailable' | 'failed' | 'skipped'
+      autofill: current.autofill || null,
+      autofillNote: current.autofillNote || null,
       lastExit: null,
     };
   }
 
   function forget() { current = null; }
+
+  // 저장된 계정으로 아이디·비밀번호를 미리 채운다.
+  //  - 어떤 오류도 밖으로 던지지 않는다 — 실패는 상태 문자열(autoFill)로만 돌려주고 창은 그대로 둔다.
+  //  - 비밀번호는 로그·반환값·오류 문구에 남기지 않는다.
+  async function runAutofill({ channelId, port }) {
+    if (!autofillEnabled) return { status: 'skipped', note: AUTOFILL_NOTE.skipped };
+    let creds = null;
+    try { creds = (readSecrets(dataDir) || {})[channelId] || null; } catch (_) { creds = null; }
+    if (!creds || !creds.loginId || !creds.password) {
+      return { status: 'no_credentials', note: AUTOFILL_NOTE.no_credentials };
+    }
+    if (!port) return { status: 'cdp_unavailable', note: AUTOFILL_NOTE.cdp_unavailable };
+
+    let finished = false;
+    const task = (async () => {
+      const page = await connect({
+        port,
+        // 크롬이 이미 죽었으면 기다리지 않고 바로 포기한다.
+        isAlive: () => Boolean(current && current.alive !== false),
+        log,
+      });
+      try {
+        if (finished) return { status: 'skipped', note: AUTOFILL_NOTE.skipped };
+        // 실행기와 같은 페이지 도구(__s.isVisible·__s.setValue)를 먼저 넣는다.
+        try { await page.eval(pageAgent.SOURCE); } catch (_) { /* 무시 — fillLogin 이 실패를 돌려준다 */ }
+        return await autofillLogin(page, creds, {
+          readyTimeoutMs: autofillReadyWaitMs, fieldTimeoutMs: autofillFieldWaitMs, sleep,
+        });
+      } finally {
+        // 창(탭)은 그대로 두고 DevTools 연결만 끊는다.
+        try { await page.detach(); } catch (_) { /* 무시 */ }
+      }
+    })().catch((err) => ({
+      status: 'cdp_unavailable',
+      note: redact(`${AUTOFILL_NOTE.cdp_unavailable} (${err && err.message})`, creds.password),
+    }));
+
+    let timer = null;
+    const budget = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ status: 'cdp_unavailable', note: AUTOFILL_NOTE.cdp_unavailable, timedOut: true }), autofillBudgetMs);
+    });
+    try {
+      return await Promise.race([task, budget]);
+    } finally {
+      finished = true;
+      clearTimeout(timer);
+    }
+  }
 
   async function stop({ waitMs = stopWaitMs, reason = 'user' } = {}) {
     if (!current) return { ok: true, alreadyStopped: true, channelId: null, pid: null, flushed: true, waitedMs: 0 };
@@ -315,6 +446,11 @@ function createManager(options = {}) {
 
     const url = LOGIN_URLS[channelId];
     const xauth = xauthorityNow();
+    // DevTools 포트를 하나 먼저 비워 둔다 — 크롬이 이 포트로만 디버거를 연다(자동 입력용).
+    let debugPort = null;
+    if (autofillEnabled) {
+      try { debugPort = await cdp.freePort(); } catch (_) { debugPort = null; }
+    }
 
     // 한 번 시도: 주어진 XAUTHORITY(또는 없음)로 크롬을 띄우고, 곧바로 죽는지(/디스플레이·인증 오류) 본다.
     const attempt = async (authPath) => {
@@ -323,7 +459,7 @@ function createManager(options = {}) {
       else delete env.XAUTHORITY;
       let proc;
       try {
-        proc = spawn(chromePath, chromeArgs(profile, url), { env, stdio: ['ignore', 'ignore', 'pipe'] });
+        proc = spawn(chromePath, chromeArgs(profile, url, debugPort), { env, stdio: ['ignore', 'ignore', 'pipe'] });
       } catch (err) {
         return { ok: false, reason: `크롬을 실행하지 못했습니다: ${err.message}` };
       }
@@ -372,7 +508,11 @@ function createManager(options = {}) {
       };
     }
     if (usedAuth) current.xauthority = null;
-    log(`  ${channelId}: 직접 로그인 창 열림 (pid ${current.pid}, DISPLAY=${display}, XAUTHORITY=${current.xauthority || '없음'}, ${url})`);
+    // 저장된 계정이 있으면 아이디·비번 칸만 채워 둔다(로그인 버튼은 사장님이 누른다).
+    const entry = current;
+    const auto = await runAutofill({ channelId, port: debugPort });
+    if (entry) { entry.autofill = auto.status; entry.autofillNote = auto.note || null; }
+    log(`  ${channelId}: 직접 로그인 창 열림 (pid ${entry ? entry.pid : '-'}, DISPLAY=${display}, XAUTHORITY=${(entry && entry.xauthority) || '없음'}, ${url}) · 자동 입력 ${auto.status}`);
     return { ok: true, reused: false, ...statusOf() };
   }
 
@@ -421,6 +561,6 @@ function createFakeSpawn({ pid = 46001, exitDelayMs = 5 } = {}) {
 }
 
 module.exports = {
-  LOGIN_URLS, LABELS, CHANNEL_IDS, VNC_URL, WINDOW_WIDTH, WINDOW_HEIGHT,
-  createManager, createFakeSpawn, labelOf, isAlive, pidUsesProfile, resolveXauthority,
+  LOGIN_URLS, LABELS, CHANNEL_IDS, VNC_URL, WINDOW_WIDTH, WINDOW_HEIGHT, AUTOFILL_NOTE,
+  createManager, createFakeSpawn, autofillLogin, labelOf, isAlive, pidUsesProfile, resolveXauthority,
 };
