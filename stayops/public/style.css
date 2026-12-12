@@ -1230,3 +1230,116 @@ body.large-text-mode .modal-box{font-size:16px}
   .chcal-bdg{font-size:8px;padding:0 2px}
   .chcal-quick button{font-size:11.5px;padding:5px 9px}
 }
+
+/* =========================================================================
+   채널 관리 v2 — 태경 님 확정 카드 UI (2026-12-12, stayops-shots/spacious-clean.png)
+   넉넉한 여백 · 얇은 구분선(#EFECE6) · 둥근 화이트 카드 + 웜 아이보리 바탕.
+   예약처 카드가 세로로 이어지고, 화면이 길어지면 그냥 스크롤해서 본다.
+   ========================================================================= */
+.chv2{background:transparent;border:0;box-shadow:none;padding:0;margin:0 0 12px}
+.chv2-top{background:#fff;border-radius:18px;padding:16px;box-shadow:0 1px 2px rgba(90,72,40,.05),0 10px 24px -20px rgba(90,72,40,.45);display:flex;flex-direction:column}
+.chv2-msg{order:9;display:block;margin-top:10px;font-size:11.5px;line-height:1.45;color:#8E8A82}
+.chv2-msg:empty{display:none}
+.chv2-msg.err{color:#B3261E}
+.chv2-badges{display:none}
+.chv2-topline{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.chv2-date{font-size:17px;font-weight:800;letter-spacing:-.3px;color:#1F1D1A;min-width:0}
+.chv2-tools{display:flex;gap:6px;flex:none}
+.chv2-pill{border:0;background:#F3EFE8;color:#2A2620;font-size:11.5px;font-weight:800;padding:8px 11px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.chv2-pill:active{transform:scale(.97)}
+.chv2-striprow{display:flex;align-items:center;gap:2px;margin-top:14px}
+.chv2-arrow{flex:none;width:20px;height:44px;border:0;background:transparent;color:#CFC8B9;font-size:20px;line-height:1;cursor:pointer;padding:0}
+.chv2-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;flex:1;min-width:0}
+.chv2-day{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;border:0;background:transparent;border-radius:13px;padding:8px 0 9px;cursor:pointer;min-width:0}
+.chv2-day b{font-size:14px;font-weight:700;color:#2A2620;line-height:1.1}
+.chv2-day span{font-size:9.5px;font-weight:700;color:#8E8A82;white-space:nowrap;letter-spacing:-.2px}
+.chv2-day span.ok{color:#2E9E5B}
+.chv2-day span.full{color:#E53935}
+.chv2-day span.closed{color:#8E8A82}
+.chv2-day.sel{background:#1F1D1A}
+.chv2-day.sel b{color:#fff}
+.chv2-day.sel span{color:#E3A018}
+.chv2-day.sel span.full{color:#FF9C9C}
+.chv2-day.today:not(.sel) b{color:#B8860B}
+.chv2-sum{margin-top:16px}
+.chv2-sumlabel{display:block;font-size:11px;font-weight:700;color:#9B968C}
+.chv2-sumtext b{display:block;margin-top:4px;font-size:15px;font-weight:800;letter-spacing:-.3px;color:#1F1D1A}
+.chv2-quick{display:flex;gap:6px;margin-top:13px;flex-wrap:wrap}
+.chv2-btn{flex:1 1 96px;border-radius:12px;padding:11px 8px;font-size:12.5px;font-weight:800;cursor:pointer;white-space:nowrap}
+.chv2-btn.danger{background:#FDECEC;color:#B3261E;border:1px solid #F6CDCD}
+.chv2-btn.ok{background:#EAF7F0;color:#1B7F4B;border:1px solid #BFE7D2}
+.chv2-btn:active{transform:scale(.98)}
+.chv2-mini{flex:none;border:1px solid #E3DCCD;background:#fff;border-radius:12px;padding:11px 10px;font-size:11.5px;font-weight:700;color:#574C3C;cursor:pointer}
+
+.chv2-cards{margin-top:14px;display:flex;flex-direction:column;gap:12px}
+.chv2-loading{padding:26px 0;text-align:center;font-size:12px;color:#8E8A82}
+.chv2-ch{background:#fff;border-radius:18px;padding:15px 16px 6px;box-shadow:0 1px 2px rgba(90,72,40,.05),0 10px 24px -20px rgba(90,72,40,.45)}
+.chv2-chhead{display:flex;align-items:center;gap:8px;min-width:0}
+.chv2-brand{display:inline-block;padding:6px 11px;border-radius:9px;font-size:12.5px;font-weight:800;letter-spacing:-.2px;white-space:nowrap}
+.chv2-state{font-size:12.5px;font-weight:800;white-space:nowrap}
+.chv2-state.on{color:#2E9E5B}
+.chv2-state.off{color:#E53935}
+.chv2-state.un{color:#9B968C;font-weight:700;font-size:11.5px}
+.chv2-switch{margin-left:auto;flex:none;width:46px;height:26px;border-radius:999px;border:0;background:#E4E1DA;position:relative;cursor:pointer;transition:background .15s;padding:0}
+.chv2-switch i{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:left .15s}
+.chv2-switch.on{background:#2E9E5B}
+.chv2-switch.on i{left:23px}
+.chv2-rows{margin-top:4px}
+.chv2-row{display:grid;grid-template-columns:54px minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:13px 0;border-top:1px solid #EFECE6}
+.chv2-row:first-child{border-top:0}
+.chv2-tname{font-size:12.5px;font-weight:800;color:#1F1D1A;white-space:nowrap}
+.chv2-pn{font-size:12.5px;font-weight:700;color:#2A2620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chv2-pn.off{color:#E53935}
+.chv2-pn.muted{color:#B0AAA0}
+.chv2-src{display:inline-block;margin-left:5px;font-size:9.5px;font-weight:800;color:#9A7B3A;background:#FBF3E2;border-radius:6px;padding:1px 5px;vertical-align:1px}
+.chv2-step{display:inline-flex;align-items:center;border-radius:10px;background:#F5F2EC;overflow:hidden}
+.chv2-step button{width:33px;height:32px;border:0;background:transparent;font-size:16px;font-weight:700;color:#3A342C;cursor:pointer;line-height:1;padding:0}
+.chv2-step .chv2-plus{border-left:1px solid #E7E1D5}
+.chv2-price{border:1px solid #EAE4DA;background:#FCFAF6;border-radius:10px;padding:0 11px;height:32px;font-size:12px;font-weight:700;color:#2A2620;cursor:pointer;white-space:nowrap}
+.chv2-pricebox{min-width:0}
+.chv2-chfoot{padding:0 0 9px;font-size:10.5px;line-height:1.4;color:#9B968C}
+.chv2-warn{color:#B3261E;font-weight:700}
+.chv2-note{font-size:11px;color:#8E8A82;line-height:1.6;padding:12px 4px 0;margin:0}
+
+/* 시트(모달) — 폰에서는 아래에서 올라오는 시트, 넓은 화면에서는 가운데 상자 */
+.chv2-modal{align-items:flex-end;padding:0}
+.chv2-modal .chv2-sheet{max-width:520px;width:100%;border-radius:20px 20px 0 0;max-height:92vh;padding:16px 16px 22px}
+.chv2-modal .chv2-sheet.small{max-width:420px}
+@media (min-width:700px){
+  .chv2-modal{align-items:center;padding:18px 14px}
+  .chv2-modal .chv2-sheet{border-radius:20px;max-height:88vh}
+}
+.chv2-sheethead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.chv2-sheethead h3{margin:0;font-size:16px;font-weight:800}
+.chv2-x{flex:none;border:0;background:#F3EFE8;width:30px;height:30px;border-radius:50%;font-size:12px;color:#574C3C;cursor:pointer}
+.chv2-range{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 2px}
+.chv2-range label{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:700;color:#7A6E5B}
+.chv2-range input{width:100%;padding:9px 10px;border:1px solid #E3DCCD;border-radius:10px;font-size:13px;background:#fff;color:#2A2620}
+.chv2-priceform{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.chv2-priceform #chuvPriceInput,.chv2-priceform input[type="number"]{width:100%;padding:12px;border:1px solid #E3DCCD;border-radius:12px;font-size:17px;font-weight:800;text-align:right;background:#fff;color:#2A2620}
+.chv2-pricechips{display:flex;gap:6px;flex-wrap:wrap}
+.chv2-pricechips button{flex:1;border:1px solid #EAE4DA;background:#FCFAF6;border-radius:10px;padding:9px 0;font-size:12px;font-weight:700;cursor:pointer;color:#2A2620}
+.chv2-priceacts{display:flex;gap:8px}
+.chv2-priceacts button{flex:1}
+.chv2-pickgrid .chcal-cell{min-height:46px}
+
+/* 아주 좁은 폰(갤럭시 폴드 접힘 등) — 카드 한 줄이 넘치지 않게 */
+@media (max-width:370px){
+  .chv2-row{grid-template-columns:46px minmax(0,1fr) auto auto;gap:6px}
+  .chv2-step button{width:28px}
+  .chv2-price{padding:0 7px;font-size:11.5px}
+  .chv2-brand{padding:5px 8px;font-size:11.5px}
+  .chv2-state{font-size:11.5px}
+  .chv2-pill{padding:7px 9px;font-size:11px}
+}
+.chv2-pn i{font-style:normal;color:#B4AEA3}
+.chv2-price{min-width:84px}
+.chv2-price.empty{color:#B4AEA3}
+.chv2-sheet .chcal-cell{min-height:40px;padding:5px 0}
+.chv2-sheet .chcal-dnum{font-size:12px}
+/* 넓은 화면: 예약처 카드는 두 칸으로 — 한 줄이 너무 길게 늘어지지 않게 */
+@media (min-width:1000px){
+  .chv2{max-width:1040px;margin-left:auto;margin-right:auto}
+  .chv2-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+  .chv2-row{grid-template-columns:56px minmax(0,1fr) auto auto}
+}

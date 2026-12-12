@@ -33,10 +33,17 @@ function jobFor(state, id) { return (state.channelJobs || []).find((j) => j.id =
 
 // 같은 날짜·같은 채널·같은 동작의 미완료 작업이 있으면 중복 생성하지 않는다.
 // bulk-apply는 날짜 배열까지 같아야 같은 작업으로 본다.
-function hasOpenDuplicate(state, { channel, action, date, dates }) {
-  return (state.channelJobs || []).some((j) => j.channel === channel && j.action === action && j.date === date
-    && (action !== 'bulk-apply' || String((j.dates || []).join(',')) === String((dates || []).join(',')))
-    && ['needs_approval', 'pending_bridge', 'claimed', 'running'].includes(j.status));
+function hasOpenDuplicate(state, { channel, action, date, dates, rules }) {
+  return (state.channelJobs || []).some((j) => {
+    if (j.channel !== channel || j.action !== action || j.date !== date) return false;
+    if (!['needs_approval', 'pending_bridge', 'claimed', 'running'].includes(j.status)) return false;
+    if (action !== 'bulk-apply') return true;
+    if (String((j.dates || []).join(',')) !== String((dates || []).join(','))) return false;
+    // 같은 날짜라도 바꾸려는 값(판매/금액/객실 수)이 다르면 다른 작업이다 —
+    // 예전에는 날짜만 같으면 중복으로 봐서, [-]/[+]로 두 번째부터 바꾼 값이
+    // 실행기에 전달되지 않았다(2026-12-12 수정).
+    return JSON.stringify(j.roomRules || null) === JSON.stringify(rules || null);
+  });
 }
 
 function createJobs(state, { channels = [], action, date, dates = null, rules = null, dryRun = false, approved = false, requestedBy = 'ui', note = null }) {
@@ -47,7 +54,7 @@ function createJobs(state, { channels = [], action, date, dates = null, rules = 
   const skipped = [];
   const now = Date.now();
   for (const adapter of channels) {
-    if (hasOpenDuplicate(state, { channel: adapter.id, action, date, dates })) { skipped.push({ channel: adapter.id, reason: 'duplicate' }); continue; }
+    if (hasOpenDuplicate(state, { channel: adapter.id, action, date, dates, rules })) { skipped.push({ channel: adapter.id, reason: 'duplicate' }); continue; }
     const plan = adapter.plan(action, { date, dates, rules });
     if (!plan) { skipped.push({ channel: adapter.id, reason: 'no-plan' }); continue; }
     const status = dryRun ? 'done' : (approved ? 'pending_bridge' : 'needs_approval');
@@ -166,6 +173,28 @@ function completeJob(state, id, { leaseToken, ok = false, applied = false, evide
   return { ok: true, job };
 }
 
+// 15실 자동 마감 규칙(rule-5)이 만든 '승인 대기' 마감 작업을 브리지 대기로 올린다.
+// 설정에서 자동 마감(autoCloseChannels)을 켜면, 그 전에 이미 15실이 되어 승인 대기로
+// 쌓여 있던 날짜의 마감 작업도 바로 실행되게 하려는 것(태경 님 2026-12-12).
+//  - 오늘(영업일) 이후 날짜만, 아직 실행·만료되지 않은 needs_approval 작업만.
+//  - 같은 날짜·채널에 이미 브리지 대기 작업이 있으면 건드리지 않는다(중복 방지).
+function promoteAutoCloseJobs(state, { today = null, now = Date.now() } = {}) {
+  ensureState(state);
+  const promoted = [];
+  for (const j of state.channelJobs) {
+    if (j.status !== 'needs_approval' || j.action !== 'close-today' || j.requestedBy !== 'rule-5') continue;
+    if (today && j.date && j.date < today) continue;
+    if ((state.channelJobs || []).some((o) => o !== j && o.channel === j.channel && o.action === j.action
+      && o.date === j.date && ['pending_bridge', 'claimed', 'running'].includes(o.status))) continue;
+    j.status = 'pending_bridge';
+    j.approved = true;
+    j.updatedAt = new Date(now).toISOString();
+    j.note = `${j.note || '15실 자동 마감'} — 자동 마감 켜짐으로 브리지 대기`;
+    promoted.push(j.id);
+  }
+  return promoted;
+}
+
 // 브리지 생존·세션 보유 보고.
 function bridgeSeen(state, { bridgeId = null, channel = null, hasSession = null, lastSyncAt = null, now = Date.now() } = {}) {
   ensureState(state);
@@ -202,4 +231,4 @@ function channelStatus(state, channelId, { today } = {}) {
   };
 }
 
-module.exports = { ACTIONS, STATUSES, LEASE_MS, createJobs, listJobs, claimJob, heartbeatJob, completeJob, bridgeSeen, channelStatus, expireLeases, jobFor, newId };
+module.exports = { ACTIONS, STATUSES, LEASE_MS, createJobs, listJobs, claimJob, heartbeatJob, completeJob, bridgeSeen, channelStatus, expireLeases, promoteAutoCloseJobs, jobFor, newId };
