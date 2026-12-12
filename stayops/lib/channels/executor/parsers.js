@@ -33,6 +33,7 @@ const YEOGI_ROOMS = [
   { match: /^미니룸/, type: 'mini' },
   { match: /^디럭스\s*\(도보전용\)/, type: 'deluxe' },
   { match: /^디럭스/, type: 'deluxe' },
+  { match: /^긴대실|^대실/, type: 'dayuse' },
 ];
 
 function yeogiRoomOf(token) {
@@ -40,7 +41,10 @@ function yeogiRoomOf(token) {
   return null;
 }
 
-function parseYeogiCell(lines) {
+// tab: 'stay' | 'dayuse'. 파트너센터의 대실 탭(/reservation/calendar/hire)은 **숙박 탭과 객실 이름이 같고**
+//   판매 유형(대실)만 다르다 — 그래서 대실 탭에서 읽은 상품은 이름과 상관없이 전부 dayuse 로 묶는다.
+//   (숙박 탭에서는 이름 그대로: 미니룸=mini, 디럭스=deluxe, '대실'이 적힌 상품만 dayuse)
+function parseYeogiCell(lines, { tab } = {}) {
   const tokens = normLines(lines);
   const products = [];
   let current = null;
@@ -53,6 +57,13 @@ function parseYeogiCell(lines) {
       continue;
     }
     if (!current) continue;
+    // 화면의 한 줄 표기 「판매 1」「잔여 0」 (ul --room-list > li)
+    const compact = /^(판매|잔여)\s*([0-9]+)$/.exec(tok);
+    if (compact) {
+      if (compact[1] === '판매') current.sold = toNumber(compact[2]);
+      else current.remaining = toNumber(compact[2]);
+      continue;
+    }
     if (current.state == null && STATES.includes(tok)) {
       // 상태 배지. 단 '판매 N' 의 '판매' 는 숫자가 뒤따르므로 배지로 보지 않는다.
       const next = tokens[i + 1];
@@ -71,7 +82,8 @@ function parseYeogiCell(lines) {
       if (p != null) { current.price = p; continue; }
     }
   }
-  return products.map((p) => ({ ...p, open: stateOpen(p.state) }));
+  const forced = tab === 'dayuse' ? 'dayuse' : null;
+  return products.map((p) => ({ ...p, type: forced || p.type, open: stateOpen(p.state) }));
 }
 
 // ---------- 놀(NOL) (partner.yanolja.com/sale/motel/calendar) ----------------
@@ -144,7 +156,9 @@ function kkulRoomOf(token) {
   for (const r of KKUL_ROOMS) if (r.match.test(tok)) return r.type;
   return null;
 }
-function parseKkulstayCell(lines) {
+// tab: 'stay' | 'dayuse'. 꿀스테이 대실 탭(/motel-biz-pc/calendar 의 「대실」)은 숙박 탭과 객실 이름이
+//   같고(디럭스·미니룸) 판매 유형만 다르다 — 대실 탭에서 읽은 상품은 전부 dayuse 로 묶는다.
+function parseKkulstayCell(lines, { tab } = {}) {
   const tokens = normLines(lines);
   const products = [];
   let current = null;
@@ -185,7 +199,8 @@ function parseKkulstayCell(lines) {
       if (p != null) current.price = p;
     }
   }
-  return products.map((p) => ({ ...p, open: p.open == null ? stateOpen(p.state) : p.open }));
+  const forced = tab === 'dayuse' ? 'dayuse' : null;
+  return products.map((p) => ({ ...p, type: forced || p.type, open: p.open == null ? stateOpen(p.state) : p.open }));
 }
 
 // ---------- 아고다 (portal.agoda.com ARI Calendar) --------------------------
