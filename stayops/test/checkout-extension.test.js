@@ -205,10 +205,14 @@ function fnBody(name) {
 }
 
 test('UI: checkout-extension.js를 불러오고 캐시 버스트를 올렸다', () => {
-  assert.match(html, /<script src="checkout-extension\.js\?v=20261213c"><\/script>/);
-  assert.match(html, /<script src="room-card\.js\?v=20261213c"><\/script>[\s\S]*checkout-extension\.js/, 'room-card 다음에 불러온다');
-  assert.match(html, /src="app\.js\?v=20261213c"/);
-  assert.match(html, /style\.css\?v=20261213c/);
+  // 정확한 버전은 고정하지 않는다 — 다음 배포에서 또 올려도 깨지지 않게 하한만 본다.
+  const ceVer = /<script src="checkout-extension\.js\?v=(\d{8}[a-z])"><\/script>/.exec(html);
+  assert.ok(ceVer && ceVer[1] >= '20261213c', 'checkout-extension.js 캐시 버스트가 낡음');
+  assert.match(html, /<script src="room-card\.js\?v=\d{8}[a-z]"><\/script>[\s\S]*checkout-extension\.js/, 'room-card 다음에 불러온다');
+  const appVer = /src="app\.js\?v=(\d{8}[a-z])"/.exec(html);
+  const cssVer = /style\.css\?v=(\d{8}[a-z])/.exec(html);
+  assert.ok(appVer && appVer[1] >= '20261213c', 'app.js 캐시 버스트가 낡음');
+  assert.ok(cssVer && cssVer[1] >= '20261213c', 'style.css 캐시 버스트가 낡음');
   assert.doesNotMatch(html, /\?v=20261213a/, '예전 캐시 버전이 남아 있으면 안 된다');
 });
 

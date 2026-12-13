@@ -366,8 +366,11 @@ test('화면 연결: 카드마다 [다시 로그인/새로고침] 버튼과 상�
   assert.match(app, /조회 중…/, '로딩 문구');
   assert.match(app, /chvWaitLive/, '완료까지 폴링(SSE 보조)');
   assert.match(css, /\.chv2-retry/, '버튼 스타일');
-  assert.match(html, /app\.js\?v=20261213c/, '캐시 버스트');
-  assert.match(html, /style\.css\?v=20261213c/);
+  // 캐시 버스트 — 정확한 버전은 고정하지 않는다(다음 배포에서 또 올려도 깨지지 않게 하한만 본다).
+  const appVer = /app\.js\?v=(\d{8}[a-z])/.exec(html);
+  const cssVer = /style\.css\?v=(\d{8}[a-z])/.exec(html);
+  assert.ok(appVer && appVer[1] >= '20261213c', 'app.js 캐시 버스트가 낡음');
+  assert.ok(cssVer && cssVer[1] >= '20261213c', 'style.css 캐시 버스트가 낡음');
 });
 
 test('브리지 유닛: STAYOPS_HEADLESS=0 + xvfb-run 헤드풀 설정이 유닛 파일에 반영되어 있다', () => {

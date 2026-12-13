@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261213d"></head>
+<link rel="stylesheet" href="style.css?v=20261213e"></head>
 <body>
 <header class="app-header">
   <div class="hdr-top">
@@ -105,6 +105,8 @@
               <button id="dailyTodayBtn" class="dv-pill" type="button" title="오늘 날짜 일정으로 이동" hidden>오늘 보기</button>
             </div>
             <div id="dailyList" class="dv-list"></div>
+            <!-- 오늘 일정에서 미배정 카드를 눌러 바로 배정할 때의 안내(배정 완료·오류) -->
+            <div id="dailyMsg" class="dv-msg" style="display:none" role="status" aria-live="polite"></div>
           </div>
         </section>
       </section>
@@ -624,18 +626,19 @@
   </div>
 </div>
 
-<script src="dayuse-time.js?v=20261213c"></script>
-<script src="unassigned-filter.js?v=20261213c"></script>
-<script src="business-day.js?v=20261213c"></script>
-<script src="board-meta.js?v=20261213c"></script>
-<script src="room-card.js?v=20261213c"></script>
-<script src="checkout-extension.js?v=20261213c"></script>
-<script src="daily-view.js?v=20261213c"></script>
-<script src="rules-view.js?v=20261213c"></script>
-<script src="competitors-view.js?v=20261213c"></script>
-<script src="calendar-events-view.js?v=20261213c"></script>
-<script src="memo-view.js?v=20261213c"></script>
-<script src="drag-edge-scroll.js?v=20261213c"></script>
-<script src="touch-dnd.js?v=20261213c"></script>
-<script src="app.js?v=20261213c"></script></body>
+<script src="dayuse-time.js?v=20261213e"></script>
+<script src="unassigned-filter.js?v=20261213e"></script>
+<script src="business-day.js?v=20261213e"></script>
+<script src="board-meta.js?v=20261213e"></script>
+<script src="room-card.js?v=20261213e"></script>
+<script src="checkout-extension.js?v=20261213e"></script>
+<script src="daily-view.js?v=20261213e"></script>
+<script src="assign-options.js?v=20261213e"></script>
+<script src="rules-view.js?v=20261213e"></script>
+<script src="competitors-view.js?v=20261213e"></script>
+<script src="calendar-events-view.js?v=20261213e"></script>
+<script src="memo-view.js?v=20261213e"></script>
+<script src="drag-edge-scroll.js?v=20261213e"></script>
+<script src="touch-dnd.js?v=20261213e"></script>
+<script src="app.js?v=20261213e"></script></body>
 </html>

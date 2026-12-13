@@ -12,6 +12,7 @@ let baseDate = null; // 주간 달력 기준일 (첫 로드에서 오늘로 초�
 let todayStr = null;
 let selectedUnassignedId = null; // 터치 배정: 선택된 미배정 예약
 let dailyOpen = false; // [오늘 일정] 일간 일정 패널 펼침 여부
+let dailyAssignOpenId = null; // [오늘 일정]에서 호실 선택 드롭다운을 펼친 미배정 카드 id
 // 구글 캘린더 일반 일정(점검·청소·비품·메모성) — 지금 보고 있는 날짜치만 들고 있는다.
 let generalEvents = [];
 let generalEventsDate = null;
@@ -38,6 +39,9 @@ function dayuseTimeLabel(b) {
 }
 // 일간 일정(오늘 일정) 계산은 daily-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const DailyView = (typeof window !== 'undefined' && window.StayOpsDailyView) || null;
+// [오늘 일정] 미배정 카드 → 호실 후보(빈 방 우선·사용 중 구분) 계산은 assign-options.js 한 곳에서만
+// (서버 테스트도 같은 파일을 쓴다. 겹침 기준은 서버 assign-room과 같다.)
+const AssignOptions = (typeof window !== 'undefined' && window.StayOpsAssignOptions) || null;
 // 캘린더 일반 일정(메모 위 카드) 그리기는 calendar-events-view.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const CalEventsView = (typeof window !== 'undefined' && window.StayOpsCalEventsView) || null;
 // 영업일(11:00 KST 기준) 계산은 business-day.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
@@ -971,12 +975,46 @@ function setDailyOpen(on) {
   if (dailyOpen) renderDailyView();
   else dailyButtonLabel();
 }
+// ---- [오늘 일정] 미배정 카드 → 바로 호실 배정 (태경님 2026-12-13) -------------
+// 미배정 카드를 누르면 그 자리에서 호실 드롭다운이 펼쳐지고, 고른 뒤 [배정 확정]을 누르면
+// 호실 카드판의 드래그·탭 배정과 똑같이 POST /api/bookings/:id/assign-room 으로 간다
+// (빈 방=그냥 배정 · 사용 중=겹쳐 배정 {stack:true} · 1박 이동=서버가 1박 손님을 옮긴 뒤 배정).
+// 이미 호실이 있는 카드는 예전 그대로 아무 동작도 하지 않는다(카드판 클릭·드래그가 맡는다).
+function dailyAssignPanelHtml(u, r, opts) {
+  const info = AssignOptions
+    ? AssignOptions.roomChoices({ booking: u, rooms, bookings })
+    : null;
+  const groups = info ? info.groups : [];
+  const open = opts && opts.open === true;
+  const id = escHtml(r.id);
+  if (!info || !groups.length) {
+    return `<div class="dv-assign none" id="dvAssign-${id}" data-assign-for="${id}"${open ? '' : ' hidden'}>
+      <span class="dv-assign-empty">배정할 수 있는 호실이 없습니다.</span>
+    </div>`;
+  }
+  const free = info.counts.free || 0;
+  const typeLabel = typeId => (types.find(t => t.id === typeId) || {}).name || '';
+  return `<div class="dv-assign" id="dvAssign-${id}" data-assign-for="${id}"${open ? '' : ' hidden'}>
+    <select class="dv-assign-select" aria-label="배정할 호실 선택">
+      <option value="">${free ? `빈 방 ${free}실 — 호실 선택` : '호실 선택'}</option>
+      ${AssignOptions.selectOptionsHtml(info, { typeLabel })}
+    </select>
+    <button type="button" class="dv-assign-go" data-assign-go="${id}">배정 확정</button>
+  </div>`;
+}
 function dailyRowHtml(r) {
   // 대실은 상품 타입 라벨이 이미 '대실'이라 같은 배지를 두 번 붙이지 않는다
   const kindLabel = r.kind === 'unassigned' ? '미배정' : (r.kind === 'dayuse' && r.typeLabel !== '대실' ? '대실' : '');
   const ext = r.extensionText
     ? `<div class="dv-ext${r.extensionPaid ? ' paid' : ''}">${escHtml(r.extensionText)}</div>` : '';
-  return `<article class="dv-row ${r.kind}${r.extensionText ? ' ext' : ''}${r.checkedOut ? ' out' : ''}" data-booking="${escHtml(r.id)}">
+  // 미배정 카드만 '호실 배정' 버튼과 드롭다운을 가진다 (배정된 카드는 그대로).
+  const u = r.kind === 'unassigned' ? unassigned.find(x => x.id === r.id) : null;
+  const open = !!(u && dailyAssignOpenId === r.id);
+  const assign = u
+    ? `<div class="dv-assign-line"><button type="button" class="dv-assign-btn" data-assign-open="${escHtml(r.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="dvAssign-${escHtml(r.id)}" title="이 미배정 예약을 빈 호실에 바로 배정">호실 배정 <span class="chev" aria-hidden="true">▾</span></button></div>
+    ${dailyAssignPanelHtml(u, r, { open })}`
+    : '';
+  return `<article class="dv-row ${r.kind}${r.extensionText ? ' ext' : ''}${r.checkedOut ? ' out' : ''}${u ? ' assignable' : ''}${open ? ' open' : ''}" data-booking="${escHtml(r.id)}">
     <div class="dv-line">
       <span class="dv-room${r.kind === 'unassigned' ? ' un' : ''}">${escHtml(r.roomLabel)}</span>
       ${r.typeLabel ? `<span class="dv-type k-${escHtml(r.typeKind || 'x')}">${escHtml(r.typeLabel)}</span>` : ''}
@@ -988,7 +1026,67 @@ function dailyRowHtml(r) {
     <p class="dv-title">${escHtml(r.title)}</p>
     ${r.priceText ? `<div class="dv-meta">${escHtml(r.priceText)}</div>` : ''}
     ${ext}
+    ${assign}
   </article>`;
+}
+// 드롭다운 펼침 상태만 바꾼다 — 목록을 다시 그리지 않고 카드·버튼 표시만 맞춘다.
+function setDailyAssignOpen(id) {
+  dailyAssignOpenId = id || null;
+  document.querySelectorAll('#dailyList .dv-row.assignable').forEach(row => {
+    const open = !!dailyAssignOpenId && row.dataset.booking === dailyAssignOpenId;
+    row.classList.toggle('open', open);
+    const btn = row.querySelector('[data-assign-open]');
+    if (btn) btn.setAttribute('aria-expanded', String(open));
+    const panel = row.querySelector('.dv-assign');
+    if (panel) panel.hidden = !open;
+    if (open) {
+      // 카드가 화면 밖이면 그 자리로 — 오늘 일정은 길어질 수 있다
+      setTimeout(() => { if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 40);
+    }
+  });
+}
+// [배정 확정] — 고른 호실 상태(빈 방/사용 중/1박 이동)에 맞춰 기존 배정 API로 보낸다.
+function confirmDailyAssign(id) {
+  const u = unassigned.find(x => x.id === id);
+  if (!u) return showAssignMsg('배정할 미배정 예약을 찾을 수 없어요.', true);
+  const panel = document.querySelector(`#dailyList .dv-assign[data-assign-for="${id}"]`);
+  const sel = panel ? panel.querySelector('.dv-assign-select') : null;
+  const roomId = sel ? sel.value : '';
+  if (!roomId) {
+    showAssignMsg('배정할 호실을 먼저 선택해 주세요.', true);
+    if (sel) sel.focus();
+    return;
+  }
+  const opt = sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0] : null;
+  const state = opt ? opt.dataset.state : '';
+  // 목록은 배정이 끝나면 renderDailyView가 다시 그리면서 이 카드가 사라진다(그때 펼침 상태도 닫힌다).
+  // 실패해서 카드가 남으면 고른 호실 그대로 두어 바로 다시 고를 수 있게 한다.
+  // 사용 중인 방은 '겹쳐 배정'(2단·3단) — 같은 동작을 카드판에 끌어다 놓을 때도 쓴다.
+  return assignRoom(id, roomId, { stack: state === 'busy' });
+}
+// 목록은 renderDailyView마다 innerHTML로 갈아 끼우므로, 클릭은 #dailyList 한 곳에서 받는다.
+function initDailyAssign() {
+  const list = $('#dailyList');
+  if (!list || list.dataset.assignBound) return;
+  list.dataset.assignBound = '1';
+  list.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-assign-go]');
+    if (go) { e.stopPropagation(); e.preventDefault(); confirmDailyAssign(go.dataset.assignGo); return; }
+    if (e.target.closest('.dv-assign')) return; // 드롭다운 안 클릭으로 접히지 않게
+    const row = e.target.closest('.dv-row.assignable');
+    if (!row) return; // 호실이 배정된 카드는 예전 그대로 — 아무 동작도 하지 않는다
+    const id = row.dataset.booking;
+    if (!id || !unassigned.some(x => x.id === id)) return;
+    setDailyAssignOpen(dailyAssignOpenId === id ? null : id);
+  });
+  // 호실을 고르면 [배정 확정]을 진하게 — 아직 안 고르면 흐리게 둔다.
+  list.addEventListener('change', (e) => {
+    const sel = e.target.closest('.dv-assign-select');
+    if (!sel) return;
+    const panel = sel.closest('.dv-assign');
+    const btn = panel ? panel.querySelector('[data-assign-go]') : null;
+    if (btn) btn.classList.toggle('ready', !!sel.value);
+  });
 }
 function renderDailyView() {
   const body = $('#dailyBody'), list = $('#dailyList'), title = $('#dailyTitle'), sum = $('#dailySummary');
@@ -1010,11 +1108,14 @@ function renderDailyView() {
   if (body) body.hidden = false;
   if (title) title.textContent = DailyView.headerText(day, schedule.summary) + (day === todayStr ? ' · 오늘' : '');
   if (sum) sum.textContent = DailyView.summaryText(schedule.summary);
+  // 펼쳐 둔 드롭다운의 미배정 카드가 사라졌으면(배정·삭제) 상태를 닫는다.
+  if (dailyAssignOpenId && !schedule.rows.some(r => r.id === dailyAssignOpenId && r.kind === 'unassigned')) dailyAssignOpenId = null;
   list.innerHTML = schedule.rows.length
     ? schedule.rows.map(dailyRowHtml).join('')
     : `<div class="dv-empty">${escHtml(DailyView.emptyText(day))}</div>`;
   const todayBtn = $('#dailyTodayBtn');
   if (todayBtn) todayBtn.hidden = day === todayStr;
+  initDailyAssign();
 }
 
 if ($('#dailyToggle')) $('#dailyToggle').onclick = (e) => {
@@ -1022,6 +1123,8 @@ if ($('#dailyToggle')) $('#dailyToggle').onclick = (e) => {
   setDailyOpen(!dailyOpen);
   if (dailyOpen) setTimeout(() => $('#dailyBody')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
 };
+// 미배정 카드 클릭·호실 선택·[배정 확정]은 #dailyList 위임 하나로 (목록을 다시 그려도 살아 있다)
+initDailyAssign();
 if ($('#dailyTodayBtn')) $('#dailyTodayBtn').onclick = (e) => {
   e.stopPropagation();
   if (!todayStr) return;
@@ -1179,6 +1282,14 @@ function showAssignMsg(text, isErr) {
   el.style.display = 'block';
   el.textContent = text;
   el.style.borderColor = isErr ? '#ef9a9a' : '#a5d6a7';
+  // [오늘 일정]에서 바로 배정할 때는 그 자리에서도 같은 안내가 보이게 한다
+  // (호실 카드판의 안내 줄은 화면 아래쪽이라 오늘 일정에서 배정하면 안 보인다).
+  const dm = $('#dailyMsg');
+  if (dm) {
+    dm.style.display = 'block';
+    dm.textContent = text;
+    dm.classList.toggle('err', !!isErr);
+  }
 }
 
 // ---- 호실 연장 (태경님 2026-12-11) ------------------------------------------
