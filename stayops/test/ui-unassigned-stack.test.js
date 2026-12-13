@@ -68,7 +68,7 @@ test('3단 이상 쌓인 방은 multi-tier로 그린다 (칸 수만큼 세로로
   const r = app.slice(app.indexOf('function renderBoard() {'), app.indexOf('function renderBoard() {') + 3600);
   assert.match(r, /const tierCls = cells\.length > 2 \? ' multi-tier two-tier'/);
   assert.match(r, /data-tiers="\$\{cells\.length\}"/);
-  assert.match(css, /\.room-group\.multi-tier\{min-height:calc\(var\(--rc-slot,56px\) \* 3 \+ 8px\)/);
+  assert.match(css, /\.room-group\.multi-tier\{min-height:calc\(var\(--rc-slot,\d+px\) \* 3 \+ 8px\)/);
   assert.match(css, /\.room-group\.multi-tier \.room-card\{flex:1 1 auto\}/);
 });
 

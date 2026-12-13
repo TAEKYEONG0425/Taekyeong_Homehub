@@ -68,16 +68,17 @@ test('윗칸은 대실 정보만, 아랫칸은 숙박 배지만 — 디럭스-�
 
 test('2단 묶음은 1단 카드와 같은 행에서 세로 가운데 — 위 반틈·아래 반틈', () => {
   // "2단 카드만 밑으로 튀어나오지 않고 위로 반틈·아래로 반틈씩" (태경님 2026-12-12)
-  assert.match(css, /\.board\{--rc-slot:56px;[^}]*align-items:center/, '같은 행 1단 카드는 세로 가운데 정렬');
+  // 1단 슬롯 높이(--rc-slot)는 글씨 크기 조정 때마다 바뀐다 — 값을 고정하지 않고 구조만 본다.
+  assert.match(css, /\.board\{--rc-slot:\d+px;[^}]*align-items:center/, '같은 행 1단 카드는 세로 가운데 정렬');
   assert.doesNotMatch(css, /\.board\{[^}]*align-items:start/);
   // 1단 슬롯 높이는 .board 변수 한 곳 — 2단 묶음은 그 두 배(칸 두 장 + 사이 4px)
-  assert.match(css, /\.room-card\{[^}]*min-height:var\(--rc-slot,56px\)/);
-  assert.match(css, /\.room-group\.two-tier\{min-height:calc\(var\(--rc-slot,56px\) \* 2 \+ 4px\)\}/);
+  assert.match(css, /\.room-card\{[^}]*min-height:var\(--rc-slot,\d+px\)/);
+  assert.match(css, /\.room-group\.two-tier\{min-height:calc\(var\(--rc-slot,\d+px\) \* 2 \+ 4px\)\}/);
   assert.match(css, /\.room-group\{[^}]*justify-content:center/);
   // 행 높이는 가장 높은 카드가 정하므로 아래 행과 겹치지 않는다(그리드 gap 유지)
   assert.match(css, /\.board\{[^}]*gap:7px/);
   // 큰글씨 모드도 같은 변수를 키운다(2단 = 변수 × 2 그대로)
-  assert.match(css, /body\.large-text-mode \.board\{--rc-slot:86px;/);
+  assert.match(css, /body\.large-text-mode \.board\{--rc-slot:\d+px;/);
 });
 
 test('방 이동 경고는 숙박+숙박만 — 대실 때문에 경고가 붙지 않는다', () => {
