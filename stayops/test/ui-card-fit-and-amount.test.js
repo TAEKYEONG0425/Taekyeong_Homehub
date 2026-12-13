@@ -107,3 +107,69 @@ test('이번 변경으로 정적 파일 버전을 올렸다 (모든 ?v= 한 값)
   assert.equal(new Set(vers).size, 1, `버전이 섞여 있다: ${[...new Set(vers)].join(', ')}`);
   assert.ok(vers[0] >= '20261213g', `버전이 낡음: ${vers[0]}`);
 });
+
+// ---- 5) 큰글씨 모드: 첫 줄 한 줄 고정 + 노란 연장 카드 글씨 확대 (태경 님 2026-12-13) ----
+//  실폰 캡처: 301·303 은 `301 [미니룸↑]` / `[여기어때]` 처럼 두 줄로 접혀 손님 이름이
+//  아래로 밀렸고(305 처럼 한 줄이어야 함), 306·503 노란 연장 카드는 주변 카드보다
+//  호실번호·이름·연장 문구가 작았다(기본 압축값이 큰글씨에서도 그대로 남아 있었다).
+//  폭 계산은 한글 1.0em · 숫자 0.56em · 화살표 0.78em 어림값으로 한다(기기 폰트 차이 여유 포함).
+const px = (re, src = css) => {
+  const m = src.match(re);
+  assert.ok(m, `규칙을 찾지 못함: ${re}`);
+  return parseFloat(m[1]);
+};
+const rule = (sel) => {
+  const i = css.indexOf(sel + '{');
+  assert.ok(i >= 0, `규칙이 없다: ${sel}`);
+  return css.slice(i + sel.length + 1, css.indexOf('}', i));
+};
+const num = (body, prop) => {
+  const m = body.match(new RegExp(prop + ':(-?[\\d.]+)px'));
+  assert.ok(m, `${prop} 없음: ${body}`);
+  return parseFloat(m[1]);
+};
+
+test('큰글씨 모드 첫 줄(호실번호 · 상품배지 · 예약처)은 두 줄로 접히지 않는다', () => {
+  assert.match(rule('body.large-text-mode #roomBoard .rc-top'), /flex-wrap:nowrap/, '첫 줄은 한 줄 고정');
+  const head = rule('body.large-text-mode #roomBoard .rc-head');
+  assert.match(head, /flex-wrap:nowrap/, '호실번호+상품배지도 한 줄 — 미니룸↑가 아래로 내려가지 않는다');
+  assert.match(head, /min-width:0/, '자리가 모자라면 줄지어 말줄임으로 받는다');
+  // 접힌 폰 2열(360px) 기준 카드 안쪽 폭 ≈ 129px, 펼친 폴드 4열(673dp) ≈ 125px
+  const SLOT = 125;
+  const no = rule('body.large-text-mode #roomBoard .rc-no');
+  const type = rule('body.large-text-mode #roomBoard .rc-type');
+  const ch = rule('body.large-text-mode #roomBoard .rc-ch');
+  const noW = 3 * num(no, 'font-size') * 0.56;
+  // padding:1px 4px → 가로 여백 4px*2
+  const typePad = parseFloat(type.match(/padding:1px ([\d.]+)px/)[1]);
+  const chPad = parseFloat(ch.match(/padding:1px ([\d.]+)px/)[1]);
+  const typeText = 3 * num(type, 'font-size') + num(type, 'font-size') * 0.78;
+  const chText = 4 * num(ch, 'font-size');
+  const tracking = (num(type, 'font-size') * 0.05 * 4) + (num(ch, 'font-size') * 0.04 * 4);
+  const total = noW + typeText + 2 * typePad + chText + 2 * chPad - tracking + 4; // +4 = rc-top/rc-head 간격
+  assert.ok(total <= SLOT, `첫 줄 폭 ${total.toFixed(1)}px > 카드 안쪽 ${SLOT}px — 두 줄로 접힌다`);
+  // 호실 번호·손님 이름은 큰글씨 그대로 (배지만 미세 축소)
+  assert.ok(num(no, 'font-size') >= 18, '호실 번호는 큰글씨 유지');
+  assert.ok(px(/body\.large-text-mode \.rc-name\{font-size:([\d.]+)px/) >= 15, '손님 이름은 큰글씨 유지');
+});
+
+test('큰글씨 모드 노란 연장 카드(306·503)는 주변 카드만큼 크게, 슬롯 86px은 넘지 않는다', () => {
+  const P = 'body.large-text-mode #roomBoard .room-card.carry-over ';
+  const no = num(rule(P + '.rc-no'), 'font-size');
+  const name = num(rule(P + '.rc-name'), 'font-size');
+  const ext = num(rule(P + '.rc-ext'), 'font-size');
+  const tag = num(rule(P + '.rc-carry-tag'), 'font-size');
+  // 기본 압축값(12.5 · 11.5 · 8.5 · 8)보다 확실히 크다
+  assert.ok(no >= 17, `호실 번호 ${no}px`);
+  assert.ok(name >= 13.5, `이름 ${name}px`);
+  assert.ok(ext >= 10.5, `연장 문구 ${ext}px`);
+  assert.ok(tag >= 9.5, `[연장] 배지 ${tag}px`);
+  // 503처럼 두 칸이 세로로 서도 칸 높이(접힌 폰 2단 80px · 펼친 화면 86px)를 넘지 않는다
+  const box = rule('body.large-text-mode #roomBoard .room-card.carry-over');
+  const padY = num(box, 'padding');
+  const lineTop = no * 1.45;          // 호실번호 줄
+  const lineName = name * 1.14;       // 이름 줄
+  const lineExt = ext * 1.16 * 2;     // 연장 안내 최대 2줄(rc-ext line-clamp:2)
+  const height = lineTop + lineName + lineExt + 2 * padY + 2 /*gap*/ + 2 /*테두리*/;
+  assert.ok(height <= 80, `노란 카드 높이 ${height.toFixed(1)}px > 2단 칸 80px — 잘린다`);
+});
