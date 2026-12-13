@@ -1024,6 +1024,7 @@ function dailyRowHtml(r) {
       ${r.typeLabel ? `<span class="dv-type k-${escHtml(r.typeKind || 'x')}">${escHtml(r.typeLabel)}</span>` : ''}
       ${kindLabel ? `<span class="dv-kind">${kindLabel}</span>` : ''}
       ${r.checkedOut ? '<span class="dv-kind out">퇴실</span>' : ''}
+      ${r.carryOver ? '<span class="dv-kind ext-carry" title="퇴실일 연장 — 연장 끝 시각까지만 보입니다">연장</span>' : ''}
       <span class="dv-ch ${chBadgeClass(r.channelId)}" title="${escHtml(r.channelName)}">${escHtml(r.channelName)}</span>
       <span class="dv-when">${escHtml(r.when)}</span>
     </div>
@@ -1101,6 +1102,8 @@ function renderDailyView() {
     date: day,
     bookings,
     unassigned: unassignedOn(day),
+    // 퇴실일 연장 손님도 오늘 일정에 보인다 — 연장 내역·요금이 체크아웃 당일 집계에 함께 살힌다(태경님 2026-12-13).
+    carryOver: carryOverOn(day),
     rooms,
     types,
     channelName: chFull,
@@ -1354,24 +1357,21 @@ function applyExtension(bookingId, sel) {
   const msg = $('#extendMsg'); if (msg) msg.textContent = '';
   $('#extendModal').style.display = 'flex';
 }
-// 연장이 적힐 날 = 지금 보고 있는 기준일(baseDate). 단 그 예약이 그 날 실제로 묵는 경우만
-//   숙박: 입실일 <= baseDate < 퇴실일, 대실: baseDate === 입실일.
-//   기간 밖이면 null을 돌려 서버가 입실일로 정하게 둔다(엉뚱한 날에 적히지 않게).
+// 연장이 적힐 날 = **체크아웃 당일(checkOut)** — 연장이 실제로 일어나는 다음 날 영업일.
+//   태경님 정정(2026-12-13): "토요일에 숙박한 사람이 연장하면 다음 날(체크아웃 당일, 일요일)에 연장 적어."
+//   대실은 입실일=체크아웃일이라 그대로 그 날. 날짜를 읽을 수 없으면 null을 보내 서버가 정하게 둔다.
 function extensionBoardDate(b) {
-  const day = String(baseDate || '').slice(0, 10);
-  if (!b || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
-  const checkIn = String(b.checkIn || '').slice(0, 10);
-  const checkOut = String(b.checkOut || '').slice(0, 10);
-  if (b.kind === 'dayuse') return checkIn && day === checkIn ? day : null;
-  if (checkIn && day < checkIn) return null;
-  if (checkOut && day >= checkOut) return null;
-  return day;
+  if (!b) return null;
+  const ymdOf = (v) => {
+    const s = String(v || '').slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+  };
+  return ymdOf(b.checkOut) || ymdOf(b.checkIn);
 }
 async function postExtension(bookingId, payload) {
   const b = bookings.find(x => x.id === bookingId);
-  // 연장은 '보고 있던 그 영업일'의 일이다(태경님 2026-12-12) — 금요일(12/11)을 보며 연장하면
-  // 토요일(12/12 퇴실일)이 아니라 금요일에 적힌다. 그래서 지금 화면 기준일(baseDate)을 함께 보낸다.
-  // (기준일이 그 예약의 숙박 기간 밖이면 보내지 않는다 — 서버가 입실일로 정한다.)
+  // 연장은 체크아웃 당일(손님이 실제로 더 묵는 날)의 일이다(태경님 2026-12-13 정정) —
+  // 화면이 어느 날을 보고 있든 그 예약의 체크아웃 날짜를 함께 보낸다.
   const body = payload && !payload.cancel
     ? { ...payload, date: payload.date || extensionBoardDate(b) }
     : payload;
@@ -2247,8 +2247,15 @@ function occupiedCellHtml(p) {
   const outBtn = carry
     ? `<button type="button" class="rc-out-btn" data-checkout-btn="${escHtml(b.id)}" title="지금 퇴실 처리 — 연장 줄이 바로 사라집니다">퇴실</button>`
     : '';
+  // 첫 줄 구성 — 호실 번호는 절대 배지에 가리지 않는다(태경님 2026-12-13 지적).
+  //   연장 카드는 좁은 칸(폰 4열 ≈ 83px)에 번호·[연장]·[퇴실]·채널을 한 줄에 다 넣을 수 없어
+  //   번호가 배지 밑으로 깔렸다. 연장 카드는 번호 + [연장] + [퇴실]만 두고
+  //   채널·상품 타입은 title(툴팁)에 남긴다 — 채널 색은 왼쪽 막대(border-left)로 그대로 보인다.
+  const headHtml = `<span class="rc-head">${p.showRoomNo ? `<span class="rc-no">${room.number}</span>` : ''}${carry ? '' : typeTag}</span>`;
+  const chHtml = carry ? '' : `<span class="rc-ch ${chBadgeClass(b.channel)}" title="${escHtml(chName(b.channel))}">${escHtml(chFull(b.channel))}</span>`;
+  const carryTagHtml = carry ? '<span class="rc-carry-tag" title="퇴실일 연장 — 연장 끝 시각까지만 보입니다">연장</span>' : '';
   return `<div class="${cls}" style="--ch:${chColor(b.channel)}" title="${tip}" draggable="${(out || carry) ? 'false' : 'true'}" data-booking-id="${escHtml(b.id)}" data-room="${room.id}" data-date="${p.date}">
-      <div class="rc-top"><span class="rc-head">${p.showRoomNo ? `<span class="rc-no">${room.number}</span>` : ''}${typeTag}</span>${carry ? '<span class="rc-carry-tag" title="퇴실일 연장 — 연장 끝 시각까지만 보입니다">연장</span>' : ''}${outBtn}<span class="rc-ch ${chBadgeClass(b.channel)}" title="${escHtml(chName(b.channel))}">${escHtml(chFull(b.channel))}</span></div>
+      <div class="rc-top">${headHtml}${carryTagHtml}${outBtn}${chHtml}</div>
       <div class="rc-line"><span class="rc-name">${name}</span>${label.amountText ? `<span class="rc-amt">${escHtml(label.amountText)}</span>` : ''}${dayTime ? `<span class="rc-time">${escHtml(dayTime)}</span>` : ''}${out ? `<span class="rc-tag out" title="조기 퇴실${outTime ? ' · ' + escHtml(outTime) : ''}">퇴실</span>` : ''}${p.move ? '<span class="rc-tag move">이동</span>' : ''}</div>
       ${p.extText ? `<div class="rc-ext${p.extPaid ? ' paid' : ''}">${escHtml(p.extText)}</div>` : ''}
     </div>`;
@@ -3438,9 +3445,31 @@ function syncAddPrice(force) {
     else hint.textContent = wonText(filled) + '원 — 직접 고칠 수 있어요';
   }
 }
-function openAddModal() {
+// 호실 선택 칸(#fRoom) — 기본은 '미배정'(value="").
+//   태경님 요청(2026-12-13, 금콩 전달): "+ 예약 추가를 열면 호실이 첫 방(301호)으로 잡혀 있어
+//   고르지 않고 등록하면 그 방에 들어간다 — 기본을 미배정으로 두고, 필요할 때만 방을 고르게."
+//   그래서 이 화면에서 방을 고르지 않으면 서버에 noAutoAssign을 실어 보내 빈 방을 임의로
+//   잡지 않고 미배정으로 저장한다(타입 단위 자동 배정은 다른 경로·API 기본값으로 그대로 둔다).
+function renderAddRoomOptions() {
+  const sel = $('#fRoom');
+  if (!sel) return;
+  const prev = sel.value;
+  const label = (r) => {
+    const t = types.find(x => x.id === r.typeId);
+    return r.number + '호' + (t ? ' · ' + t.name : '');
+  };
+  const list = (Array.isArray(rooms) ? rooms : []).slice()
+    .sort((a, b) => String(a.number).localeCompare(String(b.number), 'ko'));
+  // 첫 항목은 늘 '미배정' — 방을 고르지 않은 상태가 기본값이다.
+  sel.innerHTML = '<option value="">미배정</option>' + list.map(r => `<option value="${escHtml(r.id)}">${escHtml(label(r))}</option>`).join('');
+  sel.value = prev && list.some(r => r.id === prev) ? prev : '';
+}
+function openAddModal(roomId) {
   // 비어 있으면 오늘/내일로 채워 두고 요금을 바로 계산한다.
   const today = todayStr || todayLocal();
+  // 호실 카드에서 특정 방을 지정해 열면 그 방을 골라 두고, 일반 [+ 예약 추가]로 열면 미배정.
+  renderAddRoomOptions();
+  if ($('#fRoom')) $('#fRoom').value = roomId && rooms.some(r => r.id === roomId) ? roomId : '';
   if ($('#fIn') && !$('#fIn').value) $('#fIn').value = baseDate || today;
   if ($('#fOut') && !$('#fOut').value) $('#fOut').value = addDays($('#fIn').value || today, 1);
   // 대실로 열면 시간도 지금 기준으로 새로 채운다(5시간 대실).
@@ -3469,8 +3498,8 @@ function syncDayuseEndFromStart() {
   e.value = DayUseTime.formatHHMM(DayUseTime.addHours(start, DayUseTime.DEFAULT_HOURS));
 }
 if ($('#fStartTime')) $('#fStartTime').onchange = syncDayuseEndFromStart;
-$('#addOpenBtn').onclick = openAddModal;
-$('#fabAdd').onclick = openAddModal;
+$('#addOpenBtn').onclick = () => openAddModal();
+$('#fabAdd').onclick = () => openAddModal();
 $('#kpiUnassigned').onclick = () => {
   const el = $('#unassignedCard');
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -3479,12 +3508,27 @@ $('#addCloseBtn').onclick = () => { $('#addModal').style.display = 'none'; };
 $('#addModal').onclick = (e) => { if (e.target.id === 'addModal') $('#addModal').style.display = 'none'; };
 $('#fType').onchange = () => {
   const isDayuse = $('#fType').value === 'DAYUSE';
+  // 상품 타입을 바꿨는데 골라 둔 호실이 다른 타입이면 '미배정'으로 되돌린다(타입·호실이 어긋나지 않게).
+  const roomSel = $('#fRoom');
+  if (roomSel && roomSel.value && !isDayuse) {
+    const picked = rooms.find(r => r.id === roomSel.value);
+    if (picked && picked.typeId && picked.typeId !== $('#fType').value) roomSel.value = '';
+  }
   $('#fTimeWrap').style.display = isDayuse ? '' : 'none';
   if (isDayuse) {
     if ($('#fIn').value) $('#fOut').value = $('#fIn').value;
     applyDayuseTimeDefaults(); // 대실로 바꿀 때마다 지금 기준 5시간으로 새로 채운다
   }
   syncAddPrice();
+};
+// 호실을 고르면 상품 타입을 그 방의 타입으로 맞춰 준다(가격도 그 타입 기본가로 다시 채움).
+if ($('#fRoom')) $('#fRoom').onchange = () => {
+  const picked = rooms.find(r => r.id === $('#fRoom').value);
+  const typeSel = $('#fType');
+  if (picked && picked.typeId && typeSel && typeSel.value !== 'DAYUSE' && typeSel.value !== picked.typeId) {
+    typeSel.value = picked.typeId;
+    syncAddPrice();
+  }
 };
 // 날짜를 바꾸면 그 기준으로 금액을 다시 채운다(직접 고친 금액은 그대로 둔다).
 ['#fIn', '#fOut'].forEach(sel => { const el = $(sel); if (el) el.onchange = () => syncAddPrice(); });
@@ -3499,7 +3543,12 @@ $('#addForm').onsubmit = async e => {
   const checkIn = $('#fIn').value, checkOut = isDayuse ? checkIn : $('#fOut').value;
   const typedPrice = wonInt($('#fPrice').value);
   // 대실도 요금을 함께 보낸다 — 비우면 서버가 기본 30,000원으로 채운다(태경님 2026-12-13).
-  const body = { typeId: isDayuse ? null : type, kind: isDayuse ? 'dayuse' : 'stay', channel: $('#fChannel').value, guestName: $('#fGuest').value, checkIn, checkOut, pricePerNight: typedPrice > 0 ? typedPrice : null };
+  // 호실을 골랐으면 그 방으로 저장하고, '미배정'이면 방을 임의로 잡지 말라고 서버에 알린다.
+  const roomId = $('#fRoom') ? ($('#fRoom').value || '') : '';
+  const pickedRoom = roomId ? rooms.find(r => r.id === roomId) : null;
+  const body = { typeId: isDayuse ? null : ((pickedRoom && pickedRoom.typeId) || type), kind: isDayuse ? 'dayuse' : 'stay', channel: $('#fChannel').value, guestName: $('#fGuest').value, checkIn, checkOut, pricePerNight: typedPrice > 0 ? typedPrice : null };
+  if (roomId) body.roomId = roomId;
+  else body.noAutoAssign = true; // 미배정으로 저장 — 빈 방 자동 배정 안 함
   if (!isDayuse && (!checkOut || checkOut <= checkIn)) { $('#addMsg').textContent = '체크아웃이 체크인보다 빠릅니다.'; return; }
   if (!isDayuse && !typedPrice) { $('#addMsg').textContent = '1박 요금을 넣어 주세요.'; return; }
   if (isDayuse) {
@@ -3519,7 +3568,9 @@ $('#addForm').onsubmit = async e => {
         ? ' · 캘린더 일정은 30분 백업이 만듭니다'
         : '';
     // 서버가 빈 방을 자동 배정했을 수도 있다 — 늘 '미배정'이라고 적지 않는다.
-    const whereMsg = r && r.roomId ? (roomNo(r.roomId) + '에 배정했어요') : '미배정으로 들어갔어요';
+    const whereMsg = r && r.roomId
+      ? (roomNo(r.roomId) + '에 배정했어요')
+      : '미배정으로 들어갔어요 — [오늘 일정]이나 호실 카드에서 배정하세요';
     $('#addMsg').textContent = '예약 추가됨 (' + whereMsg + ')' + calMsg;
     $('#addModal').style.display = 'none';
     $('#fGuest').value = '';
