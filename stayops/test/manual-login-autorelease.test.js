@@ -345,7 +345,10 @@ test('화면: 대기 타임아웃은 60초이고, 넘기면 실패 사유를 화
 });
 
 test('화면: index.html 캐시 버스트를 올려 예전 app.js 가 계속 쓰이지 않게 한다', () => {
-  assert.match(html, /app\.js\?v=20261213c/);
-  assert.match(html, /style\.css\?v=20261213c/);
+  // 정확한 버전은 고정하지 않는다 — 다음 배포에서 또 올려도 깨지지 않게 하한만 본다.
+  const appVer = /app\.js\?v=(\d{8}[a-z])/.exec(html);
+  const cssVer = /style\.css\?v=(\d{8}[a-z])/.exec(html);
+  assert.ok(appVer && appVer[1] >= '20261213c', 'app.js 캐시 버스트가 낡음');
+  assert.ok(cssVer && cssVer[1] >= '20261213c', 'style.css 캐시 버스트가 낡음');
   assert.ok(!/\?v=20261212[uvwxy]/.test(html), '예전 캐시 버전이 남아 있다');
 });
