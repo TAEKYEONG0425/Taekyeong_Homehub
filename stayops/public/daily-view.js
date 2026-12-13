@@ -155,6 +155,15 @@
       // 미배정 목록은 normalizeUnassigned()를 거친 객체라 roomId가 없다 → 그대로 미배정 행.
       rows.push(rowOf({ ...u, roomId: null, assignment: 'unassigned' }, date, o));
     }
+    // 퇴실일 연장(카드판 노란 연장 줄) — 체크아웃 당일 11시~연장 끝 시각까지만 목록에도 보인다.
+    //   카드판과 '오늘 일정'이 같은 얼굴을 하고, 그 날 연장 내역·요금이 집계에 함께 잡힌다(태경님 2026-12-13).
+    //   연장 끝 시각이 지나면 목록에서도 저절로 빠진다(carryOver 목록은 화면이 시간을 보고 만든다).
+    for (const c of (Array.isArray(o.carryOver) ? o.carryOver : [])) {
+      if (!c) continue;
+      const row = rowOf(c, date, o);
+      row.carryOver = true;
+      rows.push(row);
+    }
     rows.sort(sortRows);
     return { date, rows, summary: summarize(rows) };
   }

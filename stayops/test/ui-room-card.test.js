@@ -73,7 +73,9 @@ test('2단 묶음은 1단 카드와 같은 행에서 세로 가운데 — 위 �
   assert.doesNotMatch(css, /\.board\{[^}]*align-items:start/);
   // 1단 슬롯 높이는 .board 변수 한 곳 — 2단 묶음은 그 두 배(칸 두 장 + 사이 4px)
   assert.match(css, /\.room-card\{[^}]*min-height:var\(--rc-slot,\d+px\)/);
-  assert.match(css, /\.room-group\.two-tier\{min-height:calc\(var\(--rc-slot,\d+px\) \* 2 \+ 4px\)\}/);
+  // 두 배 높이를 '최소'로 두고 '고정'한다 — 연장 안내가 길어도 카드가 커져 다른 방을 밀지 않는다(2026-12-13)
+  assert.match(css, /\.room-group\.two-tier\{min-height:calc\(var\(--rc-slot,\d+px\) \* 2 \+ 4px\);height:calc\(var\(--rc-slot,\d+px\) \* 2 \+ 4px\)\}/);
+  assert.match(css, /\.room-group\.two-tier \.room-card\{flex:1 1 0;min-height:0;overflow:hidden\}/);
   assert.match(css, /\.room-group\{[^}]*justify-content:center/);
   // 행 높이는 가장 높은 카드가 정하므로 아래 행과 겹치지 않는다(그리드 gap 유지)
   assert.match(css, /\.board\{[^}]*gap:7px/);

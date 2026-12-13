@@ -292,6 +292,7 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
   position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:2px;
   min-height:var(--rc-slot,63px);padding:6px 7px;border-radius:12px;background:#fff;
   border:1px solid var(--line);box-shadow:var(--shadow-sm);min-width:0;
+  overflow:hidden; /* 내용이 카드 밖으로 넘쳐 다른 칸을 덮지 않는다 */
   transition:transform .12s ease, box-shadow .12s ease;
 }
 /* 호실 하나 = 칸 묶음. 대실 칸과 숙박 칸이 각각 독립된 카드로 위아래에 선다. */
@@ -299,8 +300,10 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
   position:relative;display:flex;flex-direction:column;justify-content:center;gap:4px;
   min-width:0;min-height:var(--rc-slot,63px);border-radius:13px;
 }
-.room-group.two-tier{min-height:calc(var(--rc-slot,63px) * 2 + 4px)}
-.room-group.two-tier .room-card{flex:1 1 auto}
+.room-group.two-tier{min-height:calc(var(--rc-slot,63px) * 2 + 4px);height:calc(var(--rc-slot,63px) * 2 + 4px)}
+/* 2단 묶음의 두 칸은 슬롯 높이를 반틈씩 나눠 쓴다 — 연장 안내가 길어도 카드가 커지지 않고
+   같은 줄 다른 방·아래 줄을 밀지 않는다(태경님 2026-12-13: 306·503 연장+2팀 카드가 슬롯을 넘침). */
+.room-group.two-tier .room-card{flex:1 1 0;min-height:0;overflow:hidden}
 /* 3단 이상 겹침(태경님 2026-12-12) — 한 방에 여러 손님이 겹쳐 있으면 칸 수만큼 세로로 쌓는다.
    기본은 --rc-slot × 3 + 간격. 4단은 칸 자체 높이가 밀어 올리므로 따로 계산하지 않는다.
    행 높이는 그 행에서 가장 높은 묶음이 정하고, 1단 카드는 세로 가운데로 맞춰진다. */
@@ -314,7 +317,7 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 }
 .room-card.free:hover{background:#e2f6ec;transform:translateY(-1px)}
 .room-card.free .rc-no{color:#0d7a4b}
-.rc-no{font-size:14px;font-weight:900;color:var(--ink);letter-spacing:-.02em}
+.rc-no{flex:none;white-space:nowrap;font-size:14px;font-weight:900;color:var(--ink);letter-spacing:-.02em}
 .rc-empty{font-size:11.5px;font-weight:800;color:#37a273;display:inline-flex;align-items:center;gap:3px}
 .rc-empty::before{content:"＋";font-weight:900;opacity:.7}
 .room-card.occupied{border-left:3px solid var(--ch,#607d8b);padding-left:7px}
@@ -333,6 +336,9 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 #roomBoard .room-card.occupied.tone-long .rc-type.t-dlx{background:rgba(255,255,255,.85)}
 #roomBoard .room-card.occupied.tone-long .rc-amt{background:rgba(255,255,255,.75)}
 .room-card.occupied.move{background:linear-gradient(180deg,#fffaf3,#fff2e2);border-color:var(--orange-line);border-left-color:var(--orange)}
+/* 첫 줄 — 호실 번호는 절대 배지에 가리지 않는다(태경님 2026-12-13).
+   번호는 flex:none 으로 줄지 않고, 연장·퇴실 배지는 연장 카드에서만 번호 뒤에 온다
+   (배지를 번호와 같은 줄에 다 밀어넣다 번호가 0폭으로 줄어 배지 밑에 깔렸다). */
 .rc-top{display:flex;align-items:flex-start;gap:2px;width:100%;min-width:0}
 /* 첫 줄 왼쪽: 호실 번호 + 상품 타입(디럭스 / 디럭스-연박(2박) / 미니↑ …) */
 .rc-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 3px;min-width:0;flex:1 1 auto}
@@ -382,6 +388,8 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .rc-ext{
   margin-top:2px;min-width:0;font-size:9px;font-weight:900;line-height:1.22;letter-spacing:-.03em;
   color:#6B4A00;background:rgba(255,255,255,.55);border-radius:5px;padding:0 3px;overflow-wrap:anywhere;
+  /* 좁은 칸에서 연장 안내가 3~4줄로 늘어나 카드 높이를 밀지 않게 최대 2줄(넘치는 글은 title 툴팁에 있다) */
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
 }
 .rc-ext.paid{color:#1F5C3A}
 @media (min-width:720px){.rc-ext{font-size:9.5px}}
@@ -582,6 +590,8 @@ body.dragging-active{user-select:none}
 .dv-kind{flex:none;font-size:9.5px;font-weight:900;border-radius:5px;padding:0 4px;line-height:1.5;background:#fff1d6;color:#a5550d;white-space:nowrap}
 /* 조기 퇴실([퇴실]) — 오늘 일정에서도 흐린 '퇴실' 배지로 구분한다 */
 .dv-kind.out{background:#E7E9ED;color:#2C3239;border:1px solid #B9BEC6}
+/* 퇴실일 연장 줄 — 오늘 일정에서도 카드판의 노란 연장과 같은 색으로 구분한다(태경님 2026-12-13) */
+.dv-kind.ext-carry{background:#F8DF86;color:#5A4308}
 .dv-row.out{opacity:.62}
 .dv-ch{flex:none;font-size:9.5px;font-weight:900;line-height:1.5;padding:0 5px;border-radius:5px;color:#fff;letter-spacing:-.02em;box-shadow:inset 0 1px 0 rgba(255,255,255,.28);white-space:nowrap}
 .dv-ch.ch-nol{background:#1E88E5}
@@ -709,6 +719,16 @@ body.dragging-active{user-select:none}
 }
 .rc-out-btn:hover{background:#D8DBE1}
 .rc-out-btn:active{background:#C3C8D0}
+/* 연장(체크아웃 연장) 카드의 압축 배치 — 태경님 2026-12-13 */
+#roomBoard .room-card.carry-over{padding:3px 5px;gap:1px}
+#roomBoard .room-card.carry-over .rc-top{align-items:center;gap:2px}
+#roomBoard .room-card.carry-over .rc-no{font-size:12.5px}
+#roomBoard .room-card.carry-over .rc-carry-tag{font-size:8px;padding:0 3px;line-height:1.4}
+#roomBoard .room-card.carry-over .rc-out-btn{font-size:8px;padding:0 4px;line-height:1.4}
+#roomBoard .room-card.carry-over .rc-line{flex-wrap:nowrap;gap:2px;margin-top:0}
+#roomBoard .room-card.carry-over .rc-name{flex:1 1 auto;min-width:0;font-size:11.5px;line-height:1.15;-webkit-line-clamp:1}
+#roomBoard .room-card.carry-over .rc-amt{font-size:9px;padding:0 3px;line-height:1.4}
+#roomBoard .room-card.carry-over .rc-ext{font-size:8.5px;line-height:1.18;margin-top:0}
 /* 연장 칩을 투숙 카드 위로 끌고 왔을 때 */
 #roomBoard .room-card.drop-ext{border-color:#C99A18;box-shadow:0 0 0 3px rgba(233,190,66,.45);background:#FFF7DA}
 #roomBoard .room-card.drop-ext::after{content:'연장';position:absolute;right:5px;bottom:3px;font-size:9px;font-weight:900;color:#8A6410}

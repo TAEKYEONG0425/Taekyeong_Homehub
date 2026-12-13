@@ -80,6 +80,8 @@
   //   - 이름에 금액이 이미 적혀 있으면(쉼표 숫자·5만/5만원·12.5만 등) 그 이름을 그대로 쓰고
   //     금액을 덧붙이지 않는다. 캘린더에서 온 예약의 가격 필드는 객실 기본가(계산값)라
   //     손으로 적은 이름 속 금액이 더 정확하기 때문이다.
+  //   - 구글 캘린더에서 들어온 예약(source:'calendar')은 채널이 cash/card 여도 금액을 그리지 않는다
+  //     (서버가 채운 객실 기본가일 뿐 현장에서 받은 돈이 아니다 — 태경님 2026-12-13).
   const CASH_CHANNELS = { cash: true, card: true };
   function isCashCard(b) { return !!b && CASH_CHANNELS[b.channel] === true; }
   // 숫자·'50,000원'·'50000'·'5만' 같은 값을 원 단위 정수로
@@ -120,9 +122,14 @@
 
   // 카드에 그릴 손님 이름 + 결제 금액 — { name, amount, amountText }
   //   amountText 가 비어 있으면 금액을 그리지 않는다(현금·카드 아님 / 금액 없음 / 이름에 이미 금액).
+  //   구글 캘린더에서 들어온 예약(source:'calendar')은 채널이 cash/card 로 잡혀 있어도
+  //   카드판에 금액을 그리지 않는다 — 그 금액은 서버가 채운 객실 기본가라 현장에서 받은 돈이 아니다
+  //   (태경님 2026-12-13: B0148 '503디럭스-채수현(때)차5012' 에 85,000원이 엉뚱하게 붙었다).
+  //   '오늘 일정' 목록의 금액 표시는 그대로 둔다(그 화면은 daily-view 가 따로 그린다).
+  function isCalendarSourced(b) { return !!b && b.source === 'calendar'; }
   function guestNameWithAmount(b, formatName) {
     const name = displayName(b, formatName);
-    const amount = isCashCard(b) ? bookingAmount(b) : 0;
+    const amount = (isCashCard(b) && !isCalendarSourced(b)) ? bookingAmount(b) : 0;
     if (!amount) return { name, amount: 0, amountText: '' };
     if (nameHasAmount(name)) return { name, amount, amountText: '' };
     return { name, amount, amountText: amountText(amount) };
@@ -258,6 +265,7 @@
     dayuseLine,
     isDayuse,
     isCashCard,
+    isCalendarSourced,
     bookingAmount,
     amountText,
     nameAmounts,

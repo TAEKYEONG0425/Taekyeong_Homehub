@@ -1135,19 +1135,29 @@ function isoDay(v) {
   const s = String(v == null ? '' : v).slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
-// 연장 일정 날짜 = 그 영업일, 곧 **입실일(checkIn)** (대실처럼 체크인이 없으면 체크아웃 날).
-// 태경님 정정(2026-12-12): 금요일 입실(12/11~12/12) 숙박을 연장하면 '연장'은 금요일 영업일의
-// 일이므로 금요일(12/11)에 적혀야 한다. 예전에는 퇴실일(토요일 12/12)에 적혀 하루 밀렸다.
-//  - ext.date로 화면이 고른 날(보고 있던 baseDate)을 보내면 그 날짜가 가장 우선이다.
+// 연장 일정 날짜 = **체크아웃 당일(checkOut)** — 연장이 실제로 일어나는 다음 날 영업일.
+// 태경님 정정(2026-12-13): "토요일에 숙박한 사람이 연장하면 토요일(입실일)이 아니라
+//   다음 날(체크아웃 당일, 일요일)에 연장을 적어" — 2026-12-12에 입실일 기준으로 바꿌던 것을 되돌린다.
+//  - ext.date로 화면이 보낸 날(화면은 체크아웃 당일을 보낸다)이 있으면 그 날짜가 가장 우선이다.
 //  - 이미 만들어 둔 일정이 있으면 그 일정이 실제로 적힌 날(calendarDate)을 그대로 쓴다
-//    — 12/12 이전에 퇴실일 기준으로 만들어진 연장(토요일)도 그 자리에서 고치고 지울 수 있다.
+//    — 예전 입실일 기준으로 만들어진 연장도 그 자리에서 고치고 지울 수 있다.
 function extensionDateFor(b, ext) {
+  const explicit = isoDay(ext && ext.date);
+  if (explicit) return explicit;
+  if (!b) return null;
+  // 저장된 예전 날짜(calendarDate)는 새 날짜를 정하는 데 쓰지 않는다 — 예전 규칙(입실일)로
+  // 적힌 연장도 다시 저장하면 체크아웃 당일로 바로잡힌다(태경님 2026-12-13, B0148).
+  return isoDay(b.checkOut) || isoDay(b.checkIn) || null;
+}
+// 지금 구글 캘린더에 그 연장 일정이 **실제로 적혀 있는 날** — 취소·삭제할 때 그 자리를 찾는다.
+//   (저장된 calendarDate 우선 · 없으면 체크아웃 당일)
+function extensionEventDateFor(b, ext) {
   const explicit = isoDay(ext && ext.date);
   if (explicit) return explicit;
   const stored = isoDay(ext && ext.calendarDate);
   if (stored) return stored;
   if (!b) return null;
-  return isoDay(b.checkIn) || isoDay(b.checkOut) || null;
+  return isoDay(b.checkOut) || isoDay(b.checkIn) || null;
 }
 function extensionPaymentText(payment) { return payment === 'paid' ? '결제완료' : '결제필요'; }
 // "301호 연장 1시간 30분 결제필요"
@@ -1196,7 +1206,7 @@ function refreshExtensionWrite(b, reason) {
   if (!b || !b.extension || !b.extension.minutes) return null;
   const room = roomById(b.roomId);
   const title = extensionCalendarTitle(b, room, b.extension);
-  const date = extensionDateFor(b, b.extension);
+  const date = extensionEventDateFor(b, b.extension);
   const prevTitle = b.extension.calendarTitle || null;
   const prevDate = b.extension.calendarDate || null;
   if (title && prevTitle === title && date === prevDate) return null;
@@ -2784,9 +2794,16 @@ const server = http.createServer(async (req, res) => {
         if (kind !== 'dayuse' && !['DLX', 'MINI'].includes(body.typeId)) {
           return send(res, 400, { error: '객실 지정이 없으면 typeId(디럭스/미니)가 필요합니다.' });
         }
-        const alt = findFreeRoom(body.typeId || null, body.checkIn, body.checkOut, kind);
-        if (alt) { roomId = alt.id; autoAssigned = true; }
-        else { note = '빈 호실이 없어 미배정(unassigned)으로 저장했습니다.'; }
+        // 화면에서 '미배정'을 골라 넣은 예약(noAutoAssign)은 빈 방을 임의로 잡지 않는다
+        // — 태경님 요청(2026-12-13): + 예약 추가 기본은 미배정, 방은 골랐을 때만.
+        if (body.noAutoAssign === true || body.autoAssign === false || body.assignment === 'unassigned') {
+          roomId = null;
+          note = '미배정으로 저장했습니다. 호실 카드·오늘 일정에서 배정할 수 있습니다.';
+        } else {
+          const alt = findFreeRoom(body.typeId || null, body.checkIn, body.checkOut, kind);
+          if (alt) { roomId = alt.id; autoAssigned = true; }
+          else { note = '빈 호실이 없어 미배정(unassigned)으로 저장했습니다.'; }
+        }
       }
       const type = CONFIG.roomTypes.find(t => t.id === body.typeId)
         || (roomId ? CONFIG.roomTypes.find(t => t.id === CONFIG.rooms.find(r => r.id === roomId).typeId) : null)
@@ -2969,7 +2986,7 @@ const server = http.createServer(async (req, res) => {
       // 걸려 있던 연장 — 노란 일정 제목·날짜를 먼저 적어 둔다(호실을 비우기 전에).
       const prevExt = b.extension ? { ...b.extension } : null;
       const prevExtTitle = prevExt ? (prevExt.calendarTitle || extensionCalendarTitle(b, room, prevExt)) : null;
-      const prevExtDate = prevExt ? extensionDateFor(b, prevExt) : null;
+      const prevExtDate = prevExt ? extensionEventDateFor(b, prevExt) : null;
       // 아직 구글에 안 나간 연장 쓰기는 이번 결정으로 대체한다.
       for (const w of calendarWrites) {
         if (w.kind === 'extension' && w.bookingId === b.id && (w.status === 'delayed' || w.status === 'pending')) {
@@ -3076,9 +3093,9 @@ const server = http.createServer(async (req, res) => {
         ? enqueueExtensionWrite(b, {
           action: 'delete',
           eventId: prevExt.calendarEventId || null,
-          date: extensionDateFor(b, prevExt),
+          date: extensionEventDateFor(b, prevExt),
           oldSummary: prevExt.calendarTitle || null,
-          prev: { summary: prevExt.calendarTitle || null, date: extensionDateFor(b, prevExt), eventId: prevExt.calendarEventId || null },
+          prev: { summary: prevExt.calendarTitle || null, date: extensionEventDateFor(b, prevExt), eventId: prevExt.calendarEventId || null },
           reason: 'unassigned-delete',
         })
         : null;
@@ -3183,7 +3200,7 @@ const server = http.createServer(async (req, res) => {
     // POST /api/bookings/:id/extension  {minutes:90|180|300, payment:'needed'|'paid', date?}
     //   → 그 예약에 연장 상태 저장(호실 바탕 머스타드, 카드에 '연장 1시간 30분 (12:30) · 결제필요')
     //   → 구글 캘린더에 노란색(colorId 5) 종일 일정 "301호 연장 1시간 30분 결제필요"를
-    //     보고 있던 영업일(body.date, 없으면 입실일)에 1분 지연 큐로 넣는다(그 사이 실행취소하면 보내지 않는다).
+    //     보고 있던 영업일(body.date, 없으면 체크아웃 당일)에 1분 지연 큐로 넣는다(그 사이 실행취소하면 보내지 않는다).
     // POST /api/bookings/:id/extension  {cancel:true} → 연장 해제 + 그 노란 일정 삭제
     // 둘 다 state.json에 남아 가족 모든 폰에서 같이 보이고, 실행취소 스택에도 쌓인다.
     if (p.startsWith('/api/bookings/') && p.endsWith('/extension') && req.method === 'POST') {
@@ -3208,11 +3225,12 @@ const server = http.createServer(async (req, res) => {
       }
       let summary;
       let extWrite = null;
+      let extDeleteWrite = null; // 날짜가 바뀐 연장의 옛 노란 일정 삭제(있을 때만)
       if (body.cancel === true || body.cancel === 'true') {
         if (!b.extension) return send(res, 400, { error: '이 호실에는 걸린 연장이 없습니다.', code: 'no_extension' });
         summary = `${roomLabel} ${b.guestName} 연장 취소`;
         const prevTitle = prevExt && prevExt.calendarTitle ? prevExt.calendarTitle : extensionCalendarTitle(b, room, prevExt);
-        const prevDate = extensionDateFor(b, prevExt);
+        const prevDate = extensionEventDateFor(b, prevExt);
         b.extension = null;
         if (prevExt && (prevExt.calendarEventId || prevTitle)) {
           extWrite = enqueueExtensionWrite(b, {
@@ -3233,30 +3251,45 @@ const server = http.createServer(async (req, res) => {
         const until = extensionUntil(minutes);
         const at = new Date().toISOString();
         const date = isoDay(body.date) || extensionDateFor(b, prevExt) || null;
+        const oldDate = prevExt ? extensionEventDateFor(b, prevExt) : null;
+        // 날짜가 바뀌었나 — 예전 규칙(입실일)로 다른 날에 만들어진 노란 일정은
+        //   그 자리에 그대로 두면 체크아웃 당일에 연장이 안 보인다. Apps Script의 upsertExtension은
+        //   종일 일정 날짜를 옮기지 못하므로 **옛 일정은 지우고 새 날짜에 새로 만든다**(태경님 2026-12-13).
+        const movedDay = !!(prevExt && prevExt.calendarEventId && oldDate && date && oldDate !== date);
         b.extension = {
           minutes, until, payment, at,
-          // 이미 만든 노란 일정이 있으면 그 id를 이어 쓴다(제목·결제상태만 고친다).
-          ...(prevExt && prevExt.calendarEventId ? { calendarEventId: prevExt.calendarEventId } : {}),
+          // 이미 만든 노란 일정이 같은 날에 있으면 그 id를 이어 쓴다(제목·결제상태만 고친다).
+          ...(prevExt && prevExt.calendarEventId && !movedDay ? { calendarEventId: prevExt.calendarEventId } : {}),
         };
         const title = extensionCalendarTitle(b, room, b.extension);
         const oldTitle = prevExt ? (prevExt.calendarTitle || extensionCalendarTitle(b, room, prevExt)) : null;
-        const oldDate = prevExt ? extensionDateFor(b, prevExt) : null;
         b.extension.calendarTitle = title;
         b.extension.calendarDate = date;
         summary = `${roomLabel} ${b.guestName} 연장 ${extensionLabel(minutes)} (${until}) · ${payment === 'paid' ? '결제완료' : '결제필요'}`;
+        if (movedDay) {
+          extDeleteWrite = enqueueExtensionWrite(b, {
+            action: 'delete',
+            eventId: prevExt.calendarEventId,
+            date: oldDate,
+            oldSummary: oldTitle,
+            prev: { summary: oldTitle, date: oldDate, eventId: prevExt.calendarEventId },
+            reason: 'extension-move',
+          });
+        }
         extWrite = enqueueExtensionWrite(b, {
           action: 'upsert',
           summary: title,
           date,
-          oldSummary: oldTitle,
-          prev: prevExt ? { summary: oldTitle, date: oldDate, eventId: prevExt.calendarEventId || null } : null,
+          oldSummary: movedDay ? null : oldTitle,
+          prev: prevExt && !movedDay ? { summary: oldTitle, date: oldDate, eventId: prevExt.calendarEventId || null } : null,
           reason: 'extension',
         });
+        if (extDeleteWrite && extWrite) extWrite.afterWriteId = extDeleteWrite.id;
       }
-      const entry = pushUndoEntry('extension', summary, before.list, [extWrite && extWrite.id].filter(Boolean));
+      const entry = pushUndoEntry('extension', summary, before.list, [extDeleteWrite && extDeleteWrite.id, extWrite && extWrite.id].filter(Boolean));
       persist();
-      // 연장 노란 일정도 즉시 반영한다.
-      await flushWritesNow([extWrite]);
+      // 연장 노란 일정도 즉시 반영한다. 날짜가 바뀐 경우 옛 일정 삭제(delete)를 먼저 보낸다.
+      await flushWritesNow([extDeleteWrite, extWrite]);
       persist();
       const delaySec = Math.round(CAL_DELAY_MS / 1000);
       return send(res, 200, {
@@ -3271,7 +3304,7 @@ const server = http.createServer(async (req, res) => {
           status: calendarWriteStatus(extWrite),
           writeId: extWrite ? extWrite.id : null,
           title: extWrite ? extWrite.summary : (b.extension ? b.extension.calendarTitle : null),
-          date: extWrite ? extWrite.date : (prevExt ? extensionDateFor(b, prevExt) : null),
+          date: extWrite ? extWrite.date : (prevExt ? extensionEventDateFor(b, prevExt) : null),
           colorId: EXTENSION_COLOR_ID,
           color: EXTENSION_COLOR_NAME,
           eventId: b.extension ? (b.extension.calendarEventId || null) : null,
