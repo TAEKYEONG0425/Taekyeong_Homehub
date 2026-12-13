@@ -1311,8 +1311,8 @@ body.large-text-mode .modal-box{font-size:16px}
 /* 481~672px(작은 태블릿·중간 창)에서도 큰글씨 카드판은 2열 — 4열로 두면 카드 안쪽이
    125px도 안 돼 `301 [미니룸↑] [여기어때]` 첫 줄이 넘친다. 폴드 펼침(673dp)부터 4열. */
 @media (min-width:481px) and (max-width:672px){
-  body.large-text-mode .board{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
-  body.large-text-mode .room-card{--rc-slot:80px;min-height:var(--rc-slot)}
+  /* --rc-slot 은 .board 에 둔다 — 칸 묶음(.room-group)이 여기서 물려받아 2단 높이가 맞는다 */
+  body.large-text-mode .board{--rc-slot:80px;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
 }
 
 /* 좁은 폰(4열)에서는 '302 + 디럭스 + 야놀자'를 한 줄에 넣으면 글자가 6px까지 줄어야 한다.
