@@ -95,7 +95,8 @@
     const tr = String(b.transport || '').toLowerCase();
     if (tr) parts.push((tr === '차' || tr === 'car' || tr === '차량') ? '차량' : (tr === '도' || tr === 'walk' || tr === '도보') ? '도보' : String(b.transport));
     const when = parts.join(' · ');
-    const price = won(b.pricePerNight);
+    // 요금 — 대실은 비어 있어도 기본 30,000원을 보여 준다(board-meta.dayusePriceOf, 태경님 2026-12-13).
+    const price = won(day && B && B.dayusePriceOf ? B.dayusePriceOf(b) : b.pricePerNight);
     let priceText = '';
     if (price) {
       priceText = day ? price : (nights >= 2 ? `1박 ${price} · ${nights}박 합계 ${won(Number(b.pricePerNight) * nights)}` : `1박 ${price}`);

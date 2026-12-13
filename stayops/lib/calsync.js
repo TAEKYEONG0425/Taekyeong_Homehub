@@ -28,6 +28,8 @@
 // 있어 접미사를 떼고 비교한다(같은 일정을 다른 id로 두 번 만들지 않게).
 const { parseCalendarTitle, isExtensionTitle } = require('./calendar');
 const D = require('./dates');
+// 대실 기본 요금(30,000원) — 캘린더에서 온 대실도 요금을 남긴다(lib/dayuse-price.js).
+const DAYUSE_PRICE = require('./dayuse-price');
 
 // 연속 누락 몇 번째에 취소할지. 운영에서 조정할 수 있게 환경변수도 받는다(1~10).
 const MISS_THRESHOLD_DEFAULT = (() => {
@@ -184,13 +186,17 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
       continue;
     }
     if (!existing) {
-      const price = n.kind === 'dayuse' ? null : (roomTypes.find(t => t.id === n.typeId) || {}).basePrice;
+      // 대실도 요금을 남긴다 — 비어 있으면 기본 30,000원(태경님 2026-12-13).
+      // 이름에 금액을 적어 둔 채널 대실('카드5만')은 이름 쪽 금액이 정답이라 여기서는 기본값만 둔다.
+      const price = n.kind === 'dayuse'
+        ? DAYUSE_PRICE.DAYUSE_DEFAULT_PRICE
+        : (roomTypes.find(t => t.id === n.typeId) || {}).basePrice;
       const nb = {
         id: 'B' + String(nextId++).padStart(4, '0'),
         roomId: n.roomId, typeId: n.typeId, channel: n.channel, guestName: n.guestName,
         checkIn: n.checkIn, checkOut: n.checkOut,
         pricePerNight: price == null ? null : price,
-        totalPrice: price == null ? 0 : price * D.nights(n.checkIn, n.checkOut),
+        totalPrice: price == null ? 0 : (n.kind === 'dayuse' ? price : price * D.nights(n.checkIn, n.checkOut)),
         status: 'confirmed', source: 'calendar',
         kind: n.kind, assignment: n.roomId ? 'assigned' : 'unassigned',
         transport: n.transport, timeRange: n.timeRange,

@@ -8,6 +8,8 @@ const path = require('path');
 // state.json에 저장하고, refresh 때마다 갱신한다(lib/competitors.js).
 // 채널 표기가 없는 예약(현장·전화)의 분류는 lib/calendar.js 한 곳에서만 한다.
 const { channelFromText, normalizeTimeRange } = require('./calendar');
+// 대실 기본 요금(30,000원) — 예전에 '요금 미정(null)'으로 저장된 대실을 불러올 때 채운다.
+const DAYUSE_PRICE = require('./dayuse-price');
 
 // Seed = the previous in-memory sample data (해밀스테이, 2026-12-11 기준).
 // 실제 호실: 3층 301,302,303,305,306,307,308,309 / 5층 501,502,503,505,506,507,508,509,
@@ -16,7 +18,7 @@ const { channelFromText, normalizeTimeRange } = require('./calendar');
 // 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 7,
+    version: 8,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
     nextCalendarWrite: 1,
@@ -95,6 +97,7 @@ function defaultState() {
 // v2: 301~309/501~509 18실 체계 — 304호·504호는 없는 호실이라 R308/R508로 옮긴다
 //   (없는 호실을 그대로 두면 캘린더 가져오기·오버부킹 판정이 어긋난다).
 // v7: '직접/전화'(manual) 채널 폐지 — 카드·현금 둘로 나눈다(아래 normalize).
+// v8: 대실 기본 요금 30,000원 — 요금이 비어 있는 대실만 채운다(lib/dayuse-price.js).
 const ROOM_REMAP = { R201: 'R302', R202: 'R303', R203: 'R305', R204: 'R307', R205: 'R309', R206: 'R306', R207: 'R308', R101: 'R301', R102: 'R509', R304: 'R308', R504: 'R508' };
 function normalize(state) {
   if (!state.settings) state.settings = defaultState().settings;
@@ -141,7 +144,7 @@ function normalize(state) {
   }
   if (typeof state.bridgePaused !== 'boolean') state.bridgePaused = state.manualLogin.active === true;
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;
-  if (typeof state.version !== 'number' || state.version < 7) state.version = 7;
+  if (typeof state.version !== 'number' || state.version < 8) state.version = 8;
   for (const b of state.bookings) {
     if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];
     if (!b.kind) b.kind = 'stay';
@@ -156,6 +159,9 @@ function normalize(state) {
     }
     if (!('calendarEventId' in b)) b.calendarEventId = null;
     if (!('calendarTitle' in b)) b.calendarTitle = null;
+    // v8: 대실 요금은 30,000원이 기본(태경님 2026-12-13) — 예전에 null·0으로 저장된
+    // 대실만 채운다. 실제 금액이 들어 있는 대실(25,000·35,000 등)은 그대로 둔다.
+    DAYUSE_PRICE.fillDayusePrice(b);
     // v7: 옛 '직접/전화'(manual)·'direct' 채널 폐지 — 제목·이름에 '카드'가 있으면 카드,
     // 아니면 현금으로 바로잡는다(예: '최우혁(3809-7252)카드5.5만' → card).
     // 저장된 값을 고쳐 두므로 화면·집계에서 다시 매길 필요가 없다.
