@@ -3,6 +3,9 @@ const $ = s => document.querySelector(s);
 const fmt = n => n.toLocaleString('ko-KR') + '원';
 const ROOMS_SCREEN_DEFAULT = 'https://williams-dive-contributing-aspects.trycloudflare.com/';
 let rooms = [], types = [], channels = [], bookings = [], rules = [], comps = [];
+// 대실 기본 요금 — 서버 /api/rooms 의 dayusePrice(30,000원)를 받아 둔다.
+// 서버가 아직 안 내려주면 board-meta.js 의 같은 값(DAYUSE_DEFAULT_PRICE)을 쓴다.
+let dayusePrice = 0;
 let unassigned = []; // 미배정 예약 (호실 미지정: "디럭스-/미니-/대실-" 제목)
 let radiusKm = 3;
 // 사장이 [반경 적용]으로 직접 고르기 전에는 서버 설정(settings.competitorRadiusKm)을 따른다.
@@ -699,7 +702,8 @@ async function loadAll() {
     rb.textContent = '잔여 ' + rem + '/' + tot + '실';
   }
   rb.title = '오늘 기준 · 대실 포함 잔여';
-  ({ rooms, roomTypes: types } = await api('/api/rooms'));
+  ({ rooms, roomTypes: types, dayusePrice } = await api('/api/rooms'));
+  if (!(Number(dayusePrice) > 0)) dayusePrice = 0; // 서버가 안 내려주면 아래 dayuseBasePrice()가 채운다
   channels = await api('/api/channels');
   const allBookings = await api('/api/bookings');
   // roomId 없는 예약 + 백엔드가 미배정으로 표시한 예약은 미배정으로 분리
@@ -3042,7 +3046,12 @@ async function deleteMemo(id) {
 
 function renderBookings() {
   const tb = document.querySelector('#bookingTable tbody');
-  tb.innerHTML = bookings.map(b => `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (dayuseTimeLabel(b) ? ' ' + dayuseTimeLabel(b) : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${b.pricePerNight == null ? '대실(요금 미정)' : fmt(b.pricePerNight) + '/박'}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}${b.checkedOut ? ' · 퇴실' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`).join('');
+  // 요금 칸: 대실은 비어 있어도 기본 30,000원을 보여 주고(태경님 2026-12-13), 숙박은 '/박'을 붙인다.
+  tb.innerHTML = bookings.map(b => {
+    const wonN = b.kind === 'dayuse' && BoardMeta && BoardMeta.dayusePriceOf ? BoardMeta.dayusePriceOf(b) : b.pricePerNight;
+    const priceTd = wonN == null || wonN === '' ? '—' : fmt(wonN) + (b.kind === 'dayuse' ? '' : '/박');
+    return `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (dayuseTimeLabel(b) ? ' ' + dayuseTimeLabel(b) : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${priceTd}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}${b.checkedOut ? ' · 퇴실' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`;
+  }).join('');
   tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });
 }
 
@@ -3363,28 +3372,71 @@ function formatCommaInput(el) {
   for (let i = 0; i < out.length && seen < digitsBefore; i++) { if (/[0-9]/.test(out[i])) seen++; pos = i + 1; }
   try { el.setSelectionRange(pos, pos); } catch (_) { /* 구형 WebView */ }
 }
-// 체크인~체크아웃 날짜로 1박 요금·합계를 자동으로 채운다.
-function syncAddPrice() {
-  const typeSel = $('#fType'), price = $('#fPrice'), hint = $('#fPriceHint');
+// ---- 예약 추가 금액 칸 (태경님 2026-12-13) -------------------------------------
+//   "예약 추가에서 대실·숙박 기본 금액이 자동으로 채워지고, 금액 칸에서 직접 고쳐 저장할 수 있게"
+//  - 숙박: 고른 상품 타입의 기본가(서버 /api/rooms 의 basePrice — 디럭스 85,000 / 미니룸 45,000)를
+//    채우고, 여러 박이면 '2박 합계 170,000원'을 힌트로 보여 준다.
+//  - 대실: 기본 30,000원(서버 dayusePrice → board-meta.DAYUSE_DEFAULT_PRICE).
+//  - 둘 다 **직접 고칠 수 있고**, 손대기 시작한 값(addPriceTouched)은 타입·날짜를 바꿔도 덮어쓰지 않는다.
+//    모달을 다시 열면 새로 채운다.
+let addPriceTouched = false;
+function dayuseBasePrice() {
+  const fromServer = Number(dayusePrice);
+  if (Number.isFinite(fromServer) && fromServer > 0) return fromServer;
+  const fromMeta = BoardMeta && Number(BoardMeta.DAYUSE_DEFAULT_PRICE);
+  return Number.isFinite(fromMeta) && fromMeta > 0 ? fromMeta : 30000;
+}
+// 상품 타입 기본가 (types 는 /api/rooms 의 roomTypes)
+function typeBasePrice(typeId) {
+  const t = (Array.isArray(types) ? types : []).find(x => x.id === typeId);
+  const n = t ? Number(t.basePrice) : 0;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+// 지금 모달에서 채울 기본 금액 — 대실 30,000 / 숙박 타입 기본가(디럭스 85,000 · 미니룸 45,000)
+function addDefaultPrice(typeId, isDayuse) {
+  return isDayuse ? dayuseBasePrice() : typeBasePrice(typeId);
+}
+// 체크인~체크아웃 박수 (대실·잘못된 날짜는 0)
+function addNights(checkIn, checkOut) {
+  const a = Date.parse(String(checkIn || '') + 'T00:00:00Z');
+  const b = Date.parse(String(checkOut || '') + 'T00:00:00Z');
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  const n = Math.round((b - a) / 86400000);
+  return n > 0 ? n : 0;
+}
+// 체크인~체크아웃 날짜로 금액 칸·힌트를 맞춘다.
+//   force=true 면 사용자가 고친 값도 새 기본가로 다시 채운다(모달을 열 때만).
+function syncAddPrice(force) {
+  const typeSel = $('#fType'), price = $('#fPrice'), hint = $('#fPriceHint'), label = $('#fPriceLabel');
   if (!typeSel || !price) return;
-  const isDayuse = typeSel.value === 'DAYUSE';
-  const inD = $('#fIn') ? $('#fIn').value : '';
-  const outD = $('#fOut') ? $('#fOut').value : '';
+  const typeId = typeSel.value;
+  const isDayuse = typeId === 'DAYUSE';
+  if (label) label.textContent = isDayuse ? '대실 요금' : '1박 요금';
+  // 대실도 금액 칸을 쓴다 — 기본 30,000원, 직접 고칠 수 있다(예전에는 비활성·미정이었다).
+  price.disabled = false;
+  const fallback = addDefaultPrice(typeId, isDayuse);
+  const before = wonInt(price.value);
+  const empty = !before;
+  const fill = force || !addPriceTouched || empty;
+  if (fill && fallback > 0) price.value = wonText(fallback);
+  const filled = wonInt(price.value);
   if (isDayuse) {
-    price.value = '';
-    price.disabled = true;
-    if (hint) hint.textContent = '대실은 요금 미정(미정으로 저장) — 필요하면 나중에 넣을 수 있어요';
+    if (hint) {
+      const base = dayuseBasePrice();
+      hint.textContent = !filled
+        ? '대실 요금을 넣어 주세요 (비우면 기본 ' + wonText(base) + '원으로 저장)'
+        : (filled === base
+          ? '대실 기본 ' + wonText(base) + '원 — 다른 금액을 받았으면 직접 고쳐 주세요'
+          : '입력한 대실 요금 ' + wonText(filled) + '원 (기본 ' + wonText(base) + '원)');
+    }
     return;
   }
-  price.disabled = false;
-  const q = BoardMeta && BoardMeta.stayQuote ? BoardMeta.stayQuote(inD, outD) : null;
-  if (!q || !q.nights) { if (hint) hint.textContent = '일~목 50,000 · 금 65,000 · 토 90,000 (체크인 날짜로 자동 계산)'; return; }
-  // 여러 박이어도 1박 요금 칸은 '박 평균'으로 채운다 → 저장 합계가 요일별 합계와 같아진다.
-  price.value = wonText(q.perNight);
-  const parts = q.breakdown.map(b => `${b.weekday} ${wonText(b.rate)}`).join(' + ');
-  if (hint) hint.textContent = q.nights === 1 || q.total === q.perNight * q.nights
-    ? `${q.nights}박 합계 ${wonText(q.total)}원`
-    : `${q.nights}박 합계 ${wonText(q.total)}원 (${parts}) · 1박 평균 ${wonText(q.perNight)}원`;
+  const nights = addNights($('#fIn') ? $('#fIn').value : '', $('#fOut') ? $('#fOut').value : '');
+  if (hint) {
+    if (!filled) hint.textContent = '금액을 넣어 주세요 — 기본가는 디럭스 85,000 · 미니룸 45,000원입니다';
+    else if (nights > 1) hint.textContent = nights + '박 합계 ' + wonText(filled * nights) + '원 (1박 ' + wonText(filled) + '원 × ' + nights + '박 · 직접 고칠 수 있어요)';
+    else hint.textContent = wonText(filled) + '원 — 직접 고칠 수 있어요';
+  }
 }
 function openAddModal() {
   // 비어 있으면 오늘/내일로 채워 두고 요금을 바로 계산한다.
@@ -3393,7 +3445,9 @@ function openAddModal() {
   if ($('#fOut') && !$('#fOut').value) $('#fOut').value = addDays($('#fIn').value || today, 1);
   // 대실로 열면 시간도 지금 기준으로 새로 채운다(5시간 대실).
   if ($('#fType') && $('#fType').value === 'DAYUSE') applyDayuseTimeDefaults();
-  syncAddPrice();
+  // 새 예약을 넣을 때는 금액도 기본가로 새로 채운다(직전에 고친 값은 안 가져온다).
+  addPriceTouched = false;
+  syncAddPrice(true);
   $('#addModal').style.display = 'flex';
 }
 // ---- 대실 시간 칸 (현장 5시간 대실 · 태경님 2026-12-13) --------------------
@@ -3432,9 +3486,10 @@ $('#fType').onchange = () => {
   }
   syncAddPrice();
 };
-// 날짜를 바꾸면 그 요일 기준으로 1박 요금을 다시 채운다.
-['#fIn', '#fOut'].forEach(sel => { const el = $(sel); if (el) el.onchange = syncAddPrice; });
-if ($('#fPrice')) $('#fPrice').oninput = () => formatCommaInput($('#fPrice'));
+// 날짜를 바꾸면 그 기준으로 금액을 다시 채운다(직접 고친 금액은 그대로 둔다).
+['#fIn', '#fOut'].forEach(sel => { const el = $(sel); if (el) el.onchange = () => syncAddPrice(); });
+// 금액 칸을 손으로 고치면 그 값을 우선한다 — 타입·날짜를 바꿔도 덮어쓰지 않는다(태경님 2026-12-13).
+if ($('#fPrice')) $('#fPrice').oninput = () => { addPriceTouched = true; formatCommaInput($('#fPrice')); };
 if ($('#fPrice')) $('#fPrice').onblur = () => formatCommaInput($('#fPrice'));
 
 $('#addForm').onsubmit = async e => {
@@ -3443,7 +3498,8 @@ $('#addForm').onsubmit = async e => {
   const isDayuse = type === 'DAYUSE';
   const checkIn = $('#fIn').value, checkOut = isDayuse ? checkIn : $('#fOut').value;
   const typedPrice = wonInt($('#fPrice').value);
-  const body = { typeId: isDayuse ? null : type, kind: isDayuse ? 'dayuse' : 'stay', channel: $('#fChannel').value, guestName: $('#fGuest').value, checkIn, checkOut, pricePerNight: isDayuse ? null : typedPrice };
+  // 대실도 요금을 함께 보낸다 — 비우면 서버가 기본 30,000원으로 채운다(태경님 2026-12-13).
+  const body = { typeId: isDayuse ? null : type, kind: isDayuse ? 'dayuse' : 'stay', channel: $('#fChannel').value, guestName: $('#fGuest').value, checkIn, checkOut, pricePerNight: typedPrice > 0 ? typedPrice : null };
   if (!isDayuse && (!checkOut || checkOut <= checkIn)) { $('#addMsg').textContent = '체크아웃이 체크인보다 빠릅니다.'; return; }
   if (!isDayuse && !typedPrice) { $('#addMsg').textContent = '1박 요금을 넣어 주세요.'; return; }
   if (isDayuse) {

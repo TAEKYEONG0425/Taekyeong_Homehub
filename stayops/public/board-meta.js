@@ -94,6 +94,21 @@
     return !!b && (b.kind === 'dayuse' || b.stayType === '대실');
   }
 
+  // ---- 대실 기본 요금 (태경님 2026-12-13) --------------------------------------
+  //   "대실은 30,000원이야" — 대실 예약의 요금이 비어 있으면(0 · null · undefined · '')
+  //   화면에도 30,000원을 보여 준다(저장 데이터가 예전 것이어도 '오늘 일정' 카드에 요금이 보이게).
+  //   실제 금액이 들어 있는 대실(25,000·35,000 등)은 그 값을 그대로 쓴다.
+  //   ※ 서버 쪽 같은 값: lib/dayuse-price.js 의 DAYUSE_DEFAULT_PRICE
+  //     (브라우저는 lib/ 를 불러올 수 없어 여기에 하나 더 둔다 — 테스트가 둘을 비교한다.)
+  const DAYUSE_DEFAULT_PRICE = 30000;
+  // 표시·계산에 쓸 대실 요금 — 이미 있으면 그 값, 비어 있으면 기본 30,000원. 대실이 아니면 0.
+  function dayusePriceOf(b) {
+    if (!b) return 0;
+    const own = Number(String(b.pricePerNight == null ? '' : b.pricePerNight).replace(/[^0-9]/g, ''));
+    if (Number.isFinite(own) && own > 0) return own;
+    return isDayuse(b) ? DAYUSE_DEFAULT_PRICE : 0;
+  }
+
   // 대실 시간은 {startHour, startMin?, endHour, endMin?} 또는 '15:00–20:00' 문자열 둘 다 받는다.
   //  - 분이 0이고 자정을 넘지 않으면 예전처럼 짧게 '15–20' (카드 폭 절약).
   //  - 분이 있거나 자정을 넘기면 '14:30–19:30' · '21:00–02:00'처럼 분·두 자리로 보여 준다.
@@ -352,5 +367,7 @@
     timeRangeParts: timeRangeParts,
     dayHours: dayHours,
     dayHoursDisplay: dayHoursDisplay,
+    DAYUSE_DEFAULT_PRICE: DAYUSE_DEFAULT_PRICE,
+    dayusePriceOf: dayusePriceOf,
   };
 });

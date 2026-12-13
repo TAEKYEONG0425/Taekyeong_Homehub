@@ -13,6 +13,8 @@ const { parseIcs, SAMPLE_ICS } = require('./lib/ics');
 const { createAdapters, syncAll, CHANNEL_SPECS } = require('./lib/adapters');
 const { parseCalendarTitle, buildCalendarTitle, normalizeTimeRange, titleForRoom, isOurRoomNumber, removeRoomNumber, channelFromText } = require('./lib/calendar');
 const boardMeta = require('./public/board-meta');
+// 대실 기본 요금(30,000원) — 요금이 비어 있는 대실만 채운다(lib/dayuse-price.js).
+const DAYUSE_PRICE = require('./lib/dayuse-price');
 const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boardMeta;
 // 메모 날짜·고정(📌) 규칙 — 화면(app.js)과 서버가 같은 파일을 본다.
 const memoView = require('./public/memo-view');
@@ -85,6 +87,10 @@ const CONFIG = {
     { id: 'DLX', name: '디럭스', basePrice: 85000, capacity: 2 },
     { id: 'MINI', name: '미니룸', basePrice: 45000, capacity: 2 },
   ],
+  // 대실 기본 요금 (사장 확정 2026-12-13: "대실 요금은 30,000원") — lib/dayuse-price.js 와 같은 값.
+  // 수기·캘린더·채널 어디서 들어온 대실이든 요금이 비어 있으면 이 값으로 채운다.
+  // 실제 금액이 이미 들어 있는 대실(25,000·35,000 등)은 그 값을 그대로 둔다.
+  dayuseBasePrice: DAYUSE_PRICE.DAYUSE_DEFAULT_PRICE,
   rooms: VALID_ROOM_NUMBERS.map((n) => ({ id: `R${n}`, number: n, floor: Number(n[0]), typeId: KNOWN_ROOM_TYPES[n] || null })),
   channels: [
     // 최종 채널 색상 6종 (태경님 2026-12-12 확정) — 채널 칩·범례·호실 카드 배지·일정 배지 모두 이 색.
@@ -1938,7 +1944,8 @@ const server = http.createServer(async (req, res) => {
         syncedAt: store.at || null, total: store.events.length, window: store.window || null,
       });
     }
-    if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms });
+    // dayusePrice: 대실 기본 요금(30,000원) — 예약 추가 모달이 이 값으로 금액 칸을 채운다.
+    if (p === '/api/rooms') return send(res, 200, { roomTypes: CONFIG.roomTypes, rooms: CONFIG.rooms, dayusePrice: CONFIG.dayuseBasePrice });
     if (p === '/api/rooms/grid' && req.method === 'GET') {
       const date = url.searchParams.get('date') || businessToday();
       return send(res, 200, roomGrid(date));
@@ -2785,10 +2792,14 @@ const server = http.createServer(async (req, res) => {
         || (roomId ? CONFIG.roomTypes.find(t => t.id === CONFIG.rooms.find(r => r.id === roomId).typeId) : null)
         || CONFIG.roomTypes[0];
       const n = kind === 'dayuse' ? 0 : nights(body.checkIn, body.checkOut);
-      const price = parseWonInput(body.pricePerNight) || type.basePrice;
+      // 대실 요금은 30,000원이 기본 — 손님이 다른 금액(25,000 등)을 넣었으면 그 값을 쓴다.
+      // (태경님 2026-12-13: "대실 요금은 30,000원")
+      const price = kind === 'dayuse'
+        ? (parseWonInput(body.pricePerNight) || CONFIG.dayuseBasePrice)
+        : (parseWonInput(body.pricePerNight) || type.basePrice);
       // 채널: '직접/전화'(manual)는 폐지 — 제목/이름에 '카드'가 있으면 카드, 아니면 현금.
       const channel = normalizeBookingChannel(body.channel, body.calendarTitle, body.guestName);
-      const nb = { id: 'B' + String(nextBooking++).padStart(4, '0'), roomId, typeId: type.id, channel, guestName: body.guestName || '손님', checkIn: body.checkIn, checkOut: body.checkOut, pricePerNight: price, totalPrice: price * n, status: 'confirmed', source: body.source || 'manual', kind, assignment: roomId ? 'assigned' : 'unassigned', roomChanged, originalRoomId, transport: body.transport || null, timeRange: body.timeRange || null, calendarEventId: body.calendarEventId || null, calendarTitle: body.calendarTitle || null };
+      const nb = { id: 'B' + String(nextBooking++).padStart(4, '0'), roomId, typeId: type.id, channel, guestName: body.guestName || '손님', checkIn: body.checkIn, checkOut: body.checkOut, pricePerNight: price, totalPrice: kind === 'dayuse' ? price : price * n, status: 'confirmed', source: body.source || 'manual', kind, assignment: roomId ? 'assigned' : 'unassigned', roomChanged, originalRoomId, transport: body.transport || null, timeRange: body.timeRange || null, calendarEventId: body.calendarEventId || null, calendarTitle: body.calendarTitle || null };
       bookings.push(nb);
       // + 예약 추가로 넣은 수기 예약은 구글 캘린더에도 종일 일정을 바로 만든다(태경님 2026-12-12).
       // 이미 캘린더 일정(eventId)을 가진 예약이면 만들지 않는다(중복 방지).
@@ -3568,11 +3579,12 @@ const server = http.createServer(async (req, res) => {
         const type = CONFIG.roomTypes.find(t => t.id === parsed.typeId)
           || (roomId ? CONFIG.roomTypes.find(t => t.id === CONFIG.rooms.find(r => r.id === roomId)?.typeId) : null)
           || CONFIG.roomTypes[0];
-        const price = isDayuse ? null : type.basePrice; // 대실 요금 미확정 → null
+        // 대실도 요금을 남긴다 — 비어 있으면 기본 30,000원(태경님 2026-12-13).
+        const price = isDayuse ? CONFIG.dayuseBasePrice : type.basePrice;
         const nb = {
           id: 'B' + String(nextBooking++).padStart(4, '0'),
           roomId, typeId: type.id, channel: parsed.channel, guestName: parsed.guestName,
-          checkIn, checkOut, pricePerNight: price, totalPrice: price == null ? 0 : price * nights(checkIn, checkOut),
+          checkIn, checkOut, pricePerNight: price, totalPrice: isDayuse ? price : price * nights(checkIn, checkOut),
           status: 'confirmed', source: 'calendar',
           kind: parsed.kind, assignment: roomId ? 'assigned' : 'unassigned',
           transport: parsed.transport, timeRange: parsed.timeRange,
