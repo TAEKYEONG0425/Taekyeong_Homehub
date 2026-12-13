@@ -1211,6 +1211,38 @@ body.large-text-mode .room-card{min-height:var(--rc-slot,86px);padding:10px 11px
 body.large-text-mode .rc-no{font-size:21px}
 body.large-text-mode .rc-type{font-size:13px;padding:1px 7px;border-radius:7px;line-height:1.5}
 body.large-text-mode .rc-ch{font-size:11.5px;padding:2px 8px;border-radius:7px}
+/* ★ 첫 줄은 절대 두 줄로 접지 않는다 (태경 님 2026-12-13, 폰 캡처)
+   큰글씨에서 배지가 커지면서 `301 [미니룸↑] [여기어때]`가 두 줄로 접혀
+   (301 윤승주·303 신승호) 손님 이름이 아래로 밀렸다. 305 처럼 한 줄로 서야 한다.
+   카드 안쪽 폭은 접힌 폰(360~390px, 2열) 130~145px · 펼친 폴드(673dp, 4열) 125px 남짓이라
+   21px 호실번호 + 13px 배지 둘은 한 줄에 들어가지 않는다 → 배지 글씨·여백·자간만
+   조금 줄이고(호실번호·손님 이름은 큰글씨 그대로), 첫 줄은 nowrap 으로 못 박는다.
+   그래도 자리가 모자라면 상품 배지만 말줄임(…)으로 받아 이름 줄을 밀지 않는다.
+   (접힌 화면·펼친 화면 두 폭 모두 이 값 하나로 한 줄에 들어간다) */
+body.large-text-mode #roomBoard .rc-top{flex-wrap:nowrap;align-items:center;gap:2px}
+body.large-text-mode #roomBoard .rc-head{flex-wrap:nowrap;align-items:center;gap:0 2px;min-width:0;flex:0 1 auto}
+body.large-text-mode #roomBoard .rc-no{font-size:19px;letter-spacing:-.03em}
+body.large-text-mode #roomBoard .rc-type{
+  font-size:10.5px;padding:1px 3px;border-radius:6px;letter-spacing:-.05em;line-height:1.4;
+  flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
+}
+body.large-text-mode #roomBoard .rc-ch{font-size:9.5px;padding:1px 3px;border-radius:6px;letter-spacing:-.04em;flex:none}
+/* ★ 노란 연장 카드(306 1팀 · 503 2팀)도 큰글씨에서는 주변 카드만큼 크게 (태경 님 2026-12-13)
+   기본 압축값(번호 12.5 · 이름 11.5 · 연장 8.5 · 배지 8)은 좁은 슬롯에 맞춘 값인데
+   큰글씨에서도 그대로 남아 노란 카드만 글씨가 작고 안이 비어 보였다.
+   슬롯(1단 86px · 503처럼 두 칸이면 칸마다 80~86px)을 넘지 않는 선까지만 키운다 —
+   줄높이 합계: 18*1.45(26.1) + 14*1.14(16.0) + 연장 2줄 11*1.16*2(25.5)
+   + 위아래 여백 6 + 칸 사이 2 + 테두리 2 ≒ 78px (접힌 폰 2단 80px 에도 들어간다) */
+body.large-text-mode #roomBoard .room-card.carry-over{padding:3px 8px;gap:1px}
+body.large-text-mode #roomBoard .room-card.carry-over .rc-top{align-items:center;gap:2px}
+body.large-text-mode #roomBoard .room-card.carry-over .rc-no{font-size:18px;letter-spacing:-.03em}
+body.large-text-mode #roomBoard .room-card.carry-over .rc-carry-tag{font-size:10px;padding:0 4px;line-height:1.45}
+body.large-text-mode #roomBoard .room-card.carry-over .rc-out-btn{font-size:10px;padding:0 5px;line-height:1.45}
+body.large-text-mode #roomBoard .room-card.carry-over .rc-line{gap:3px;margin-top:0}
+body.large-text-mode #roomBoard .room-card.carry-over .rc-name{font-size:14px;line-height:1.14}
+body.large-text-mode #roomBoard .room-card.carry-over .rc-amt{font-size:10.5px;padding:0 4px;line-height:1.4}
+body.large-text-mode #roomBoard .room-card.carry-over .rc-ext{font-size:11px;line-height:1.16;margin-top:1px;padding:0 4px;border-radius:6px}
+body.large-text-mode #roomBoard .rc-ext{font-size:10.5px;line-height:1.2}
 body.large-text-mode .rc-name{font-size:16px;line-height:1.24;-webkit-line-clamp:2}
 body.large-text-mode .rc-time{font-size:13px;padding:1px 7px;border-radius:7px}
 body.large-text-mode .rc-amt{font-size:13px;padding:1px 7px;border-radius:7px}
@@ -1268,14 +1300,19 @@ body.large-text-mode .modal-box{font-size:16px}
   body.large-text-mode .board{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
   body.large-text-mode .card-head h2{font-size:17px}
   body.large-text-mode .room-card{--rc-slot:80px;min-height:var(--rc-slot);padding:9px 10px}
-  body.large-text-mode .rc-no{font-size:19px}
-  body.large-text-mode .rc-type{font-size:12px;padding:1px 6px}
-  body.large-text-mode .rc-ch{font-size:10.5px;padding:2px 6px}
+  /* 호실번호·상품배지·예약처는 위의 첫 줄 한 줄 고정 규칙(#roomBoard)이 맡는다 —
+     여기서 다시 값을 주면 두 줄로 접히거나 배지가 서로 다른 크기로 보인다. */
   body.large-text-mode .rc-name{font-size:15px}
   body.large-text-mode .rc-time{font-size:12px}
   body.large-text-mode .unassigned-list{grid-template-columns:1fr}
   body.large-text-mode .cal-monthbar{font-size:18px}
   body.large-text-mode .cal-monthbar.multi{font-size:15px}
+}
+/* 481~672px(작은 태블릿·중간 창)에서도 큰글씨 카드판은 2열 — 4열로 두면 카드 안쪽이
+   125px도 안 돼 `301 [미니룸↑] [여기어때]` 첫 줄이 넘친다. 폴드 펼침(673dp)부터 4열. */
+@media (min-width:481px) and (max-width:672px){
+  body.large-text-mode .board{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  body.large-text-mode .room-card{--rc-slot:80px;min-height:var(--rc-slot)}
 }
 
 /* 좁은 폰(4열)에서는 '302 + 디럭스 + 야놀자'를 한 줄에 넣으면 글자가 6px까지 줄어야 한다.
