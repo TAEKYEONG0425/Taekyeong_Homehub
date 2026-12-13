@@ -173,3 +173,64 @@ test('큰글씨 모드 노란 연장 카드(306·503)는 주변 카드만큼 크
   const height = lineTop + lineName + lineExt + 2 * padY + 2 /*gap*/ + 2 /*테두리*/;
   assert.ok(height <= 80, `노란 카드 높이 ${height.toFixed(1)}px > 2단 칸 80px — 잘린다`);
 });
+
+// 같은 미디어쿼리가 파일 곳곳에 여러 번 나오므로 블록을 모두 모아 본다
+const mediaBlock = (q) => {
+  const out = [];
+  let i = 0;
+  while ((i = css.indexOf('@media ' + q, i)) >= 0) {
+    const start = css.indexOf('{', i);
+    let depth = 0, j = start;
+    for (; j < css.length; j++) {
+      if (css[j] === '{') depth++;
+      else if (css[j] === '}' && --depth === 0) break;
+    }
+    out.push(css.slice(start + 1, j));
+    i = j + 1;
+  }
+  assert.ok(out.length >= 1, `미디어쿼리 없음: ${q}`);
+  return out.join('\n');
+};
+
+// ---- 6) 큰글씨 모드 접힌 화면(<=480px): 배지는 호실 번호 옆 한 줄 -----------------
+//  태경 님 2026-12-13 실폰 캡처: 301 [미니룸↑] · 302 [디럭스] · 303 [미니룸↑] · 305 [디럭스]
+//  배지가 전부 아랫줄로 떨어졌다. 원인은 아래 480px 블록의 `.rc-head{flex-direction:column}`
+//  (좁은 폰 일반 글씨용)이 큰글씨 모드에도 걸린 것 — 큰글씨 규칙엔 flex-direction 이 없었다.
+test('큰글씨 모드 접힌 화면(<=480px)에서도 상품 배지는 호실 번호 옆 한 줄', () => {
+  const head = rule('body.large-text-mode #roomBoard .rc-head');
+  assert.match(head, /flex-direction:row/, '큰글씨 #roomBoard .rc-head 에 flex-direction:row 를 명시');
+  assert.doesNotMatch(head, /flex-direction:column/, '큰글씨에서 column 이면 배지가 아랫줄로 떨어진다');
+  const type = rule('body.large-text-mode #roomBoard .rc-type');
+  assert.match(type, /align-self:center/, '배지는 호실 번호와 같은 줄 가운데');
+  assert.match(type, /margin-top:0/, '배지에 위 여백을 주지 않는다');
+  // 좁은 화면의 세로 배치 규칙은 일반 글씨에만(:not(.large-text-mode)) 걸려야 한다
+  const narrow = mediaBlock('(max-width:480px)');
+  const cols = [...narrow.matchAll(/([^{}]+)\{flex-direction:column[^{}]*\}/g)].map(m => m[1].trim());
+  assert.ok(cols.length >= 1, '좁은 폰 일반 글씨용 세로 배치 규칙은 남아 있다');
+  for (const sel of cols) {
+    assert.match(sel, /:not\(\.large-text-mode\)/, `이 규칙이 큰글씨 모드에도 걸린다: ${sel}`);
+  }
+});
+
+// ---- 7) 배지가 한 줄로 올라간 만큼 이름/연장 문구를 키운다 (태경 님 2026-12-13) ----
+
+test('큰글씨 모드 손님 이름 — 일반 18px, 접힌 화면 17px', () => {
+  const name = px(/body\.large-text-mode \.rc-name\{font-size:([\d.]+)px/);
+  assert.ok(name >= 18, `일반 큰글씨 이름 ${name}px < 18px`);
+  const m = mediaBlock('(max-width:480px)').match(/body\.large-text-mode \.rc-name\{font-size:([\d.]+)px\}/);
+  assert.ok(m, '접힌 화면의 큰글씨 이름 크기 규칙이 없다');
+  assert.ok(parseFloat(m[1]) >= 17, `접힌 화면 이름 ${m[1]}px < 17px`);
+  // 노란 연장 카드: 1단이면 15px, 2·3단 묶음 칸은 높이가 반틈이라 14px 유지
+  const one = num(rule('body.large-text-mode #roomBoard .room-group:not(.two-tier) .room-card.carry-over .rc-name'), 'font-size');
+  assert.ok(one >= 15, `1단 연장 카드 이름 ${one}px < 15px`);
+  assert.equal(num(rule('body.large-text-mode #roomBoard .room-card.carry-over .rc-name'), 'font-size'), 14);
+});
+
+test('연장 문구 — 1단 연장 카드(306)는 12.5px, 2·3단 묶음 칸(503)은 11px 로 잘림 방지', () => {
+  const one = num(rule('body.large-text-mode #roomBoard .room-group:not(.two-tier) .room-card.carry-over .rc-ext'), 'font-size');
+  assert.ok(one >= 12.5, `1단 연장 카드 연장 문구 ${one}px < 12.5px`);
+  const tier = num(rule('body.large-text-mode #roomBoard .room-card.carry-over .rc-ext'), 'font-size');
+  assert.ok(tier >= 11 && tier <= 11.5, `2단 칸 연장 문구 ${tier}px — 11~11.5px 로 둔다`);
+  // 2단 묶음의 칸은 슬롯 반틈 높이에 갇혀 있어 키운 글씨가 잘린다
+  assert.match(css, /\.room-group\.two-tier \.room-card\{flex:1 1 0;min-height:0;overflow:hidden\}/);
+});

@@ -1220,11 +1220,16 @@ body.large-text-mode .rc-ch{font-size:11.5px;padding:2px 8px;border-radius:7px}
    그래도 자리가 모자라면 상품 배지만 말줄임(…)으로 받아 이름 줄을 밀지 않는다.
    (접힌 화면·펼친 화면 두 폭 모두 이 값 하나로 한 줄에 들어간다) */
 body.large-text-mode #roomBoard .rc-top{flex-wrap:nowrap;align-items:center;gap:2px}
-body.large-text-mode #roomBoard .rc-head{flex-wrap:nowrap;align-items:center;gap:0 2px;min-width:0;flex:0 1 auto}
+/* flex-direction:row 를 여기서 못 박는다 — 아래 480px 블록의 `.rc-head{flex-direction:column}`
+   (좁은 폰 일반 글씨용)이 큰글씨 모드에도 걸려 `301 [미니룸↑]`·`302 [디럭스]` 배지가
+   아랫줄로 떨어졌다(태경 님 2026-12-13 실폰 캡처). 그 블록은 body:not(.large-text-mode)로
+   좁혀 두고, 여기서도 명시해 어느 쪽이 이겨도 큰글씨는 한 줄이다. */
+body.large-text-mode #roomBoard .rc-head{flex-direction:row;flex-wrap:nowrap;align-items:center;gap:0 2px;min-width:0;flex:0 1 auto}
 body.large-text-mode #roomBoard .rc-no{font-size:19px;letter-spacing:-.03em}
 body.large-text-mode #roomBoard .rc-type{
   font-size:10.5px;padding:1px 3px;border-radius:6px;letter-spacing:-.05em;line-height:1.4;
   flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  align-self:center;margin-top:0;
 }
 body.large-text-mode #roomBoard .rc-ch{font-size:9.5px;padding:1px 3px;border-radius:6px;letter-spacing:-.04em;flex:none}
 /* ★ 노란 연장 카드(306 1팀 · 503 2팀)도 큰글씨에서는 주변 카드만큼 크게 (태경 님 2026-12-13)
@@ -1242,8 +1247,15 @@ body.large-text-mode #roomBoard .room-card.carry-over .rc-line{gap:3px;margin-to
 body.large-text-mode #roomBoard .room-card.carry-over .rc-name{font-size:14px;line-height:1.14}
 body.large-text-mode #roomBoard .room-card.carry-over .rc-amt{font-size:10.5px;padding:0 4px;line-height:1.4}
 body.large-text-mode #roomBoard .room-card.carry-over .rc-ext{font-size:11px;line-height:1.16;margin-top:1px;padding:0 4px;border-radius:6px}
+/* ★ 1단 연장 카드(306 1팀)는 배지가 한 줄로 올라가 아래에 자리가 남는다 → 연장 문구를 키운다.
+   2단(503 2팀)·3단 묶음 안의 칸은 높이가 반틈씩이라 11px 을 지킨다 — 키우면 잘린다. */
+body.large-text-mode #roomBoard .room-group:not(.two-tier) .room-card.carry-over .rc-ext{font-size:12.5px;line-height:1.2}
+/* 1단 연장 카드의 손님 이름도 한 단계 더 (주변 카드 18px 에 조금 더 가까이) */
+body.large-text-mode #roomBoard .room-group:not(.two-tier) .room-card.carry-over .rc-name{font-size:15px}
 body.large-text-mode #roomBoard .rc-ext{font-size:10.5px;line-height:1.2}
-body.large-text-mode .rc-name{font-size:16px;line-height:1.24;-webkit-line-clamp:2}
+/* 배지가 호실 번호 옆으로 올라가 첫 줄이 한 줄로 끝나면서 카드 아래가 비었다
+   → 손님 이름을 더 키워 한눈에 읽게 한다 (태경 님 2026-12-13). */
+body.large-text-mode .rc-name{font-size:18px;line-height:1.24;-webkit-line-clamp:2}
 body.large-text-mode .rc-time{font-size:13px;padding:1px 7px;border-radius:7px}
 body.large-text-mode .rc-amt{font-size:13px;padding:1px 7px;border-radius:7px}
 body.large-text-mode .rc-empty{font-size:15px}
@@ -1302,7 +1314,7 @@ body.large-text-mode .modal-box{font-size:16px}
   body.large-text-mode .room-card{--rc-slot:80px;min-height:var(--rc-slot);padding:9px 10px}
   /* 호실번호·상품배지·예약처는 위의 첫 줄 한 줄 고정 규칙(#roomBoard)이 맡는다 —
      여기서 다시 값을 주면 두 줄로 접히거나 배지가 서로 다른 크기로 보인다. */
-  body.large-text-mode .rc-name{font-size:15px}
+  body.large-text-mode .rc-name{font-size:17px}
   body.large-text-mode .rc-time{font-size:12px}
   body.large-text-mode .unassigned-list{grid-template-columns:1fr}
   body.large-text-mode .cal-monthbar{font-size:18px}
@@ -1318,8 +1330,8 @@ body.large-text-mode .modal-box{font-size:16px}
 /* 좁은 폰(4열)에서는 '302 + 디럭스 + 야놀자'를 한 줄에 넣으면 글자가 6px까지 줄어야 한다.
    그래서 480px 이하에서는 타입만 호실 번호 바로 아래 줄로 내려 또박또박 읽히게 한다. */
 @media (max-width:480px){
-  .rc-head{flex-direction:column;align-items:flex-start;gap:0}
-  .rc-type{align-self:flex-start;margin-top:1px}
+  body:not(.large-text-mode) .rc-head{flex-direction:column;align-items:flex-start;gap:0}
+  body:not(.large-text-mode) .rc-type{align-self:flex-start;margin-top:1px}
 }
 
 /* ---------- 구글 캘린더 일반 일정 (메모 바로 위, 예약이 아닌 일정) ----------
