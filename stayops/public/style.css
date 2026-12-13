@@ -339,14 +339,19 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 /* 첫 줄 — 호실 번호는 절대 배지에 가리지 않는다(태경님 2026-12-13).
    번호는 flex:none 으로 줄지 않고, 연장·퇴실 배지는 연장 카드에서만 번호 뒤에 온다
    (배지를 번호와 같은 줄에 다 밀어넣다 번호가 0폭으로 줄어 배지 밑에 깔렸다). */
-.rc-top{display:flex;align-items:flex-start;gap:2px;width:100%;min-width:0}
-/* 첫 줄 왼쪽: 호실 번호 + 상품 타입(디럭스 / 디럭스-연박(2박) / 미니↑ …) */
-.rc-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 3px;min-width:0;flex:1 1 auto}
+.rc-top{display:flex;align-items:flex-start;gap:2px;width:100%;min-width:0;overflow:hidden}
+/* 첫 줄 왼쪽: 호실 번호 + 상품 타입(디럭스 / 디럭스-연박(2박) / 미니↑ …)
+   min-width:min-content — 번호·배지가 제 폭보다 좁게 눌려 예약처 배지 밑으로 깔리는 일을 막는다
+   (좁은 폰 4열 + 큰 시스템 글꼴: 301 위에 '여기어때'가 덮였다, 태경님 2026-12-13).
+   자리가 모자라면 이 줄의 예약처 배지(.rc-ch)가 먼저 말줄임(…)으로 양보한다. */
+.rc-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 3px;min-width:min-content;flex:1 1 auto}
 /* 첫 줄 오른쪽: 채널 풀네임 배지(야놀자·여기어때·아고다·꿀스테이·네이버·직접) */
 .rc-ch{
-  flex:none;margin-left:auto;font-size:9px;font-weight:900;line-height:1.5;
+  flex:0 1 auto;min-width:0;margin-left:auto;font-size:9px;font-weight:900;line-height:1.5;
   padding:0 4px;border-radius:5px;color:#fff;white-space:nowrap;letter-spacing:-.02em;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.28);
+  /* 좁은 칸에서 자리가 모자라면 배지가 먼저 줄어들며 말줄임 — 호실 번호 자리를 비운다 */
+  overflow:hidden;text-overflow:ellipsis;
 }
 .rc-ch.ch-nol{background:#1E88E5}
 .rc-ch.ch-yeogi{background:#E53935}
@@ -1021,16 +1026,34 @@ h4{font-size:12px;font-weight:800}
 .ics-card details > p,.ics-card details > textarea,.ics-card details > button,.ics-card details > div{margin:0 14px 10px}
 .ics-card details > button{margin-bottom:14px}
 
-/* ---------- 모달 ---------- */
-.modal{position:fixed;inset:0;background:rgba(9,15,25,.55);backdrop-filter:blur(3px);z-index:40;display:flex;align-items:center;justify-content:center;padding:18px 14px}
-.modal-box{background:var(--surface);border-radius:20px;padding:18px;max-width:460px;width:100%;box-shadow:0 24px 60px -20px rgba(0,0,0,.5);max-height:88vh;overflow:auto}
-.modal-box h3{margin:0 0 8px;font-size:16px}
-.modal-box p{font-size:12.5px;color:var(--ink-2);line-height:1.55}
+/* ---------- 모달 ----------
+   ★ 좁은 폰·시스템 글꼴이 큰 폰에서 모달이 오른쪽으로 삐져나가 ✕·닫기 버튼이 화면 밖으로
+     나가던 문제 (태경님 2026-12-13, 어머님 폰 실사진 camera-89bf841e…).
+     원인은 두 가지였다 — (1) flex 자식(.modal-box)의 기본 min-width:auto 때문에 내용(날짜·시간 입력칸,
+     큰 글씨)의 최소 폭이 화면보다 넓으면 상자가 그만큼 넓어져 오른쪽이 잘린다,
+     (2) 88vh 는 키보드가 올라온 만큼 줄지 않아 아래(닫기 버튼)가 키보드에 가린다.
+     → 폭은 100% 안에서만(min-width:0·max-width) 자라고, 높이는 index.html 이 넣어 주는
+       '보이는 높이' --app-vv-h(키보드 포함 visualViewport)를 쓰며, 넘치는 내용은 상자 안에서
+       위아래로 스크롤한다. 가로 스크롤은 절대 생기지 않는다(overflow-x:hidden). */
+.modal{position:fixed;inset:0;top:var(--app-vv-top,0);left:var(--app-vv-left,0);width:var(--app-vv-w,auto);height:var(--app-vv-h,100%);background:rgba(9,15,25,.55);backdrop-filter:blur(3px);z-index:40;display:flex;align-items:center;justify-content:center;padding:12px 10px;overflow:hidden}
+.modal-box{
+  box-sizing:border-box;background:var(--surface);border-radius:20px;padding:16px;
+  width:100%;max-width:min(460px,100%);min-width:0;flex:0 1 auto;
+  box-shadow:0 24px 60px -20px rgba(0,0,0,.5);
+  max-height:88vh;max-height:min(88dvh,100%);
+  overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+}
+.modal-box h3{margin:0 0 8px;font-size:16px;overflow-wrap:anywhere}
+.modal-box p{font-size:12.5px;color:var(--ink-2);line-height:1.55;overflow-wrap:anywhere}
 .price-hint{font-size:11px;font-weight:700;color:#7A5B12;background:#FFF8E6;border:1px solid #F0DFB0;border-radius:9px;padding:5px 8px;line-height:1.35}
-.modal-box .form{flex-direction:column;align-items:stretch;margin-top:12px}
-.modal-box .form label{width:100%;display:flex;flex-direction:column;gap:4px}
-.modal-box .form input,.modal-box .form select{width:100%}
-.modal-box .form button{width:100%}
+.modal-box .form{flex-direction:column;align-items:stretch;margin-top:12px;min-width:0;max-width:100%}
+.modal-box .form label{width:100%;max-width:100%;min-width:0;display:flex;flex-direction:column;gap:4px}
+.modal-box .form input,.modal-box .form select{width:100%;max-width:100%;min-width:0;box-sizing:border-box}
+.modal-box .form button{width:100%;max-width:100%}
+/* 예약 추가 창의 대실 시간(시작~종료) — 좁은 폰에서 두 칸이 한 줄에 안 들어가면 아래로 내려간다 */
+.modal-box .dayuse-time{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;flex-wrap:wrap}
+.modal-box .dayuse-time input{flex:1 1 64px;width:auto;min-width:0;max-width:100%}
+.modal-box img,.modal-box table{max-width:100%}
 
 /* ---------- 플로팅 추가 버튼 ---------- */
 .fab{
@@ -1168,7 +1191,8 @@ h4{font-size:12px;font-weight:800}
   .form button{width:100%}
   h2{font-size:15px}
   h3{font-size:13px}
-  .modal-box{max-height:90vh}
+  /* 모달 높이는 .modal/{--app-vv-h} 규칙이 키보드까지 반영해 정한다 — 여기서 90vh 로 덮으면
+     키보드가 올라와도 줄지 않아 [닫기]가 가린다(태경님 2026-12-13 실사진). */
 }
 /* 주간 달력 칸 글씨 콤팩트(390px · 폴드 접힘) — 7일이 꽉 차면 한 칸이 약 47px.
    7칸 맞춤(1/7) 규칙은 위 .weekstrip 에 있고, 여기서는 그 좁은 칸에 맞춰 글씨만 줄인다.
@@ -1231,7 +1255,7 @@ body.large-text-mode #roomBoard .rc-type{
   flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
   align-self:center;margin-top:0;
 }
-body.large-text-mode #roomBoard .rc-ch{font-size:9.5px;padding:1px 3px;border-radius:6px;letter-spacing:-.04em;flex:none}
+body.large-text-mode #roomBoard .rc-ch{font-size:9.5px;padding:1px 3px;border-radius:6px;letter-spacing:-.04em;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* ★ 노란 연장 카드(306 1팀 · 503 2팀)도 큰글씨에서는 주변 카드만큼 크게 (태경 님 2026-12-13)
    기본 압축값(번호 12.5 · 이름 11.5 · 연장 8.5 · 배지 8)은 좁은 슬롯에 맞춘 값인데
    큰글씨에서도 그대로 남아 노란 카드만 글씨가 작고 안이 비어 보였다.
@@ -1622,7 +1646,7 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .ml-banner-actions button{font-size:10.5px;padding:4px 8px}
 .partner-row .pact .manual-login-btn{white-space:nowrap}
 .manual-login-modal{padding:12px}
-.manual-login-box{max-width:1180px;width:100%;max-height:94vh;display:flex;flex-direction:column;gap:8px;padding:14px}
+.manual-login-box{max-width:1180px;width:100%;max-height:min(94vh,100%);display:flex;flex-direction:column;gap:8px;padding:14px}
 .manual-login-box .ml-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .manual-login-box .ml-head h3{margin:0;font-size:15px;flex:1 1 auto;min-width:120px}
 .ml-actions{display:flex;flex-wrap:wrap;gap:6px}
@@ -1631,7 +1655,7 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .ml-frame-wrap{position:relative;flex:1 1 auto;min-height:360px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#10151c}
 #manualLoginFrame{display:block;width:100%;height:100%;min-height:560px;border:0;background:#10151c}
 @media (max-width:760px){
-  .manual-login-box{max-height:96vh}
+  .manual-login-box{max-height:min(96vh,100%)}
   #manualLoginFrame{min-height:380px}
 }
 /* 카드에서 바로 원격 화면을 여는 [🔑 직접 로그인] — [↻ 다시 로그인] 옆에 작게 */
@@ -1654,3 +1678,21 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .dayuse-time input[type="time"]{flex:1;min-width:0;width:auto;text-align:center;font-weight:800;letter-spacing:.02em}
 .dayuse-time-sep{font-weight:800;color:var(--ink-2)}
 .dayuse-hint{margin-top:2px}
+
+/* ---------- 좁은 폰(≤480px) — 4열 호실 카드·연장 칩 겹침·잘림 방지 (2026-12-13) ----------
+   어머님 폰 실사진(camera-7e3e8666…): 301·302·305·306 에서 '여기어때' 배지가 호실 번호를 덮고,
+   [1시간 30분] 칩이 '1시간 3…'으로 잘렸다. 시스템 글꼴이 큰 폰은 같은 폭에 글자만 커져
+   위 규칙만으로는 자리가 모자란다 → 좁은 폰 전용으로 배지·칩 글씨와 여백을 한 단계 줄인다.
+   호실 번호는 절대 줄이지 않는다(번호가 배지에 가리면 어느 방인지 못 읽는다). */
+@media (max-width:480px){
+  /* 채널 배지는 줄어들며 말줄임(…) — 호실 번호 자리를 먼저 비워 준다 */
+  body:not(.large-text-mode) .rc-ch{flex:0 1 auto;min-width:0;max-width:52%;font-size:7px;padding:0 2px;letter-spacing:-.06em;overflow:hidden;text-overflow:ellipsis}
+  /* 연장 시간 칩 — 한 줄 3칸 그대로 두고 글씨·좌우 여백만 줄여 '1시간 30분'이 다 들어가게 */
+  body:not(.large-text-mode) .ext-chip{padding:6px 4px}
+  body:not(.large-text-mode) .ext-row-time .ext-chip .ext-lbl{font-size:11px;letter-spacing:-.06em}
+  body:not(.large-text-mode) .ext-chip small,body:not(.large-text-mode) .ext-chip b{font-size:9px}
+  body:not(.large-text-mode) .extend-bar{padding:8px 7px}
+  /* 모달은 좌우 여백을 조금만 남겨 상자가 최대한 넓게 쓰이게(아래에서 올라오는 시트는 그대로) */
+  .modal:not(.chv2-modal):not(.manual-login-modal){padding:10px 8px}
+  .modal-box:not(.chv2-sheet){padding:14px}
+}
