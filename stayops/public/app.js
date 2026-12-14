@@ -711,9 +711,16 @@ async function loadAll() {
   // roomId 없는 예약 + 백엔드가 미배정으로 표시한 예약은 미배정으로 분리
   bookings = allBookings.filter(b => b.roomId && b.assignment !== 'unassigned');
   // 지운 예약(휴지통: deleted)은 어느 목록에도 다시 올리지 않는다.
+  // 이미 지나간 미배정(과거 체크인·체크아웃)도 뺀다 — 10/26 김하슬린·11/02 이성우처럼
+  // 끝난 건이 건수·팝업·달력 빨간 표시에 계속 남아 "3건"으로 보였다(태경님 2026-12-15).
+  // 판정은 unassigned-filter.js 한 곳(isPast) — 서버 집계도 같은 규칙을 쓴다.
+  const unassignedDay = todayStr || (BusinessDay ? BusinessDay.businessToday() : todayLocal());
   unassigned = allBookings
     .filter(b => (!b.roomId || b.assignment === 'unassigned') && b.status !== 'cancelled' && !b.deleted)
-    .map(normalizeUnassigned);
+    .map(normalizeUnassigned)
+    .filter(u => UnassignedFilter
+      ? !UnassignedFilter.isPast(u, unassignedDay)
+      : (!u.checkIn || u.checkIn >= unassignedDay || u.checkOut > unassignedDay));
   await loadUnassigned(); // 백엔드 미배정 API 시도, 없으면 mock
   rules = await api('/api/pricing/rules');
   await loadCompetitors();
