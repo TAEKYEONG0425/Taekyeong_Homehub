@@ -7,7 +7,7 @@ const path = require('path');
 // 경쟁 숙소는 고정 스냅샷을 넣지 않는다 — 서버가 여기어때에서 실시간으로 받아
 // state.json에 저장하고, refresh 때마다 갱신한다(lib/competitors.js).
 // 채널 표기가 없는 예약(현장·전화)의 분류는 lib/calendar.js 한 곳에서만 한다.
-const { channelFromText, normalizeTimeRange } = require('./calendar');
+const { channelFromText, normalizeTimeRange, parseCalendarTitle } = require('./calendar');
 // 대실 기본 요금(30,000원) — 예전에 '요금 미정(null)'으로 저장된 대실을 불러올 때 채운다.
 const DAYUSE_PRICE = require('./dayuse-price');
 
@@ -18,7 +18,7 @@ const DAYUSE_PRICE = require('./dayuse-price');
 // 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 8,
+    version: 9,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
     nextCalendarWrite: 1,
@@ -98,6 +98,8 @@ function defaultState() {
 //   (없는 호실을 그대로 두면 캘린더 가져오기·오버부킹 판정이 어긋난다).
 // v7: '직접/전화'(manual) 채널 폐지 — 카드·현금 둘로 나눈다(아래 normalize).
 // v8: 대실 기본 요금 30,000원 — 요금이 비어 있는 대실만 채운다(lib/dayuse-price.js).
+// v9: 캘린더 제목의 괄호 채널 코드를 우선 — 코드 뒤에 시간·메모가 붙은 제목이
+//   '현금'으로 저장된 예약을 제목 기준으로 바로잡는다(2026-12-15).
 const ROOM_REMAP = { R201: 'R302', R202: 'R303', R203: 'R305', R204: 'R307', R205: 'R309', R206: 'R306', R207: 'R308', R101: 'R301', R102: 'R509', R304: 'R308', R504: 'R508' };
 function normalize(state) {
   if (!state.settings) state.settings = defaultState().settings;
@@ -144,7 +146,7 @@ function normalize(state) {
   }
   if (typeof state.bridgePaused !== 'boolean') state.bridgePaused = state.manualLogin.active === true;
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;
-  if (typeof state.version !== 'number' || state.version < 8) state.version = 8;
+  if (typeof state.version !== 'number' || state.version < 9) state.version = 9;
   for (const b of state.bookings) {
     if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];
     if (!b.kind) b.kind = 'stay';
@@ -167,6 +169,21 @@ function normalize(state) {
     // 저장된 값을 고쳐 두므로 화면·집계에서 다시 매길 필요가 없다.
     if (!b.channel || b.channel === 'manual' || b.channel === 'direct') {
       b.channel = channelFromText(`${b.calendarTitle || ''} ${b.guestName || ''}`);
+    }
+    // v9(2026-12-15): 캘린더 제목의 괄호 채널 코드를 우선한다.
+    //   예전 파서는 '(야)도 21시'·'(때)차21시'처럼 코드 뒤에 시간·메모가 붙은 제목을
+    //   이름 하나로 통째로 삼켜 채널을 '현금'으로 저장했다(301디럭스-심지윤(야)도 21시 → cash).
+    //   제목에 채널 코드가 있는데 저장값이 현금·카드면 제목 쪽을 정답으로 바로잡는다.
+    //   · 제목이 없는 예약(수기로 채널을 고른 건)·이미 파트너 채널인 예약은 건드리지 않는다.
+    //   · (현)/(카)처럼 제목도 현금·카드면 그대로 둔다(현장 결제 예약).
+    if (b.calendarTitle && (b.channel === 'cash' || b.channel === 'card')) {
+      const parsedTitle = parseCalendarTitle(b.calendarTitle);
+      const fromTitle = parsedTitle ? parsedTitle.channel : null;
+      if (fromTitle && fromTitle !== b.channel && fromTitle !== 'cash' && fromTitle !== 'card') {
+        b.channelFixedFrom = b.channel;
+        b.channelFixedAt = new Date().toISOString();
+        b.channel = fromTitle;
+      }
     }
   }
   return state;
