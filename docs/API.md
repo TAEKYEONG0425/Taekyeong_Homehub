@@ -101,6 +101,7 @@
 | `agent` | `vehicle.primary` | `lock` / `unlock` | – |
 | `agent` | `homebrain` / `imaju` / `nocktown` | `call` / `status` | – |
 | `thinqapp` | `tv` · `light.living` / `light.bedroom1`~`3` · `heat.living` / `heat.bedroom1`~`3` · `vent` · `gas` | `turn_on` / `turn_off` (`gas`는 `turn_off`만) | TV만 `volume_set`·`volume_step`·`volume_mute`·`select_source`, 조명은 `brightness_pct` |
+| `homebrain` | `homebrain.light.living` · `homebrain.light.bedroom1`~`3` · `homebrain.socket.<방>` · `homebrain.heating.<방>` (방은 `living`/`bedroom1`~`3`/`room_num`) | 조명·콘센트 `turn_on` / `turn_off` / `toggle`, 난방 `turn_on` / `turn_off` / `set_temperature` / `set_mode` | `unit`(유닛 번호 — 콘센트·조명 칸), 난방 `temperature` 5–40℃, `mode`(`off`·`heating`·`away`·`timer`·`schedule`·`hotwater`·`locked`) |
 | `scene` | – | – | `scene`: `living` / `bedroom` / `entry` / `away` / `car` |
 | `system` | `weather` | `get` | – |
 | `system` | `clock` | `now` / `today` | – (서버 시계 `Asia/Seoul`, 외부 API·AI 0회) |
@@ -1162,3 +1163,82 @@ node --test test/*.test.mjs
 ```
 
 `test/`에는 상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·시간 예약(루틴)·매크로드로이드 웹훅·TTS·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API·Edge TTS·AI 대화는 가짜 서버(목업 fetch·가짜 WebSocket 서버)로 검증합니다 — 테스트는 실제 Gemini/OpenAI에 붙지 않습니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
+
+## 18. 다산지앤지 홈브레인 — 조명·콘센트·난방 직접 제어
+
+홈브레인 앱(`com.dasnagng.homebrain`)이 쓰는 **클라우드 REST API**에 서버가 직접 붙어 세대 조명·콘센트·난방을 읽고 제어합니다.
+공기계 링콩이 LG ThinQ 앱을 누르던 길(8-C)과 달리, 이 경로는 폰 없이 서버만으로 동작합니다.
+
+- 계정·비밀번호·단지 코드는 **환경변수로만** 받습니다. 응답·화면·로그에는 계정·토큰·동·호수를 싣지 않습니다.
+- 설정이 없으면 `configured: false`로 **아무 요청도 보내지 않습니다**(ThinQ·HA와 같은 태도).
+- 비밀번호는 평문 대신 **UTF-8의 SHA-256 소문자 hex**로 만들어 보냅니다(앱과 같은 방식). `HOMEBRAIN_PASSWORD_SHA256`을 주면 그 값을 그대로 씁니다.
+
+### `GET /api/homebrain`
+
+```json
+{
+  "ok": true,
+  "configured": true,
+  "mode": "live",
+  "aptName": "…",
+  "rooms": [{ "room_num": 1, "name": "거실", "key": "living" }],
+  "lights": [{ "room": 1, "key": "living", "name": "거실", "on": true, "count": 2,
+               "units": [{ "unit": 1, "on": false }, { "unit": 2, "on": true }] }],
+  "sockets": [{ "room": 1, "key": "living", "name": "거실", "on": true, "count": 2,
+                "units": [{ "unit": 1, "on": false, "power": 0 }] }],
+  "heating": [{ "room": 1, "key": "living", "name": "거실", "unit": 1, "on": false,
+                "mode": 0, "modeName": "off", "modeLabel": "난방 OFF",
+                "target": 22, "current": 21, "error": "" }],
+  "capabilities": { "light": 1, "wall_socket": 1, "heating": 1, "cooling": 0 },
+  "syncedAt": "2026-12-14T01:00:00.000Z",
+  "deviceCount": 6
+}
+```
+
+- `syncedAt`은 마지막으로 홈브레인과 통신한 시각입니다. 서버는 `HOMEBRAIN_CACHE_TTL_MS`(기본 15초) 동안 캐시하고, `?refresh=1`이면 다시 읽습니다.
+- `rooms[].key`는 음성·UI가 쓰는 이름(`living`·`bedroom1`~`3`·`room<번호>`)입니다. 방 이름은 홈브레인이 주는 이름을 그대로 씁니다.
+- 실패해도 HTTP 200으로 `ok:false` + `message`를 돌려 화면이 조용히 안내합니다.
+
+### `POST /api/homebrain/control`
+
+```json
+{ "type": "heating", "room": "bedroom1", "unit": 1, "action": "set_temperature", "temperature": 24 }
+```
+
+- `type`: `light` | `socket` | `heating`
+- `room`: `living` | `bedroom1`~`3` | `room_num`(숫자). 이름이 먼저 맞고, 없으면 이 단지 기준 번호(거실 1 · 방1 2 · 방2 3 · 방3 4)로 찾습니다.
+- `unit`: 콘센트 구멍·조명 칸 번호. 콘센트·난방은 **유닛이 하나면 생략 가능**, 여러 개면 `unit_required`와 `choices`를 돌려줍니다.
+- `action`: 조명·콘센트 `turn_on` / `turn_off` / `toggle`, 난방 `turn_on` / `turn_off` / `set_temperature` / `set_mode`
+- 응답은 `POST /api/command`와 같은 모양(`ok`·`message`·`speech`·`devices`…)에 `kind`·`room`·`unit`·`temperature`(·`mode`)가 붙습니다.
+
+`POST /api/command`로도 같은 일을 합니다: `{ "route": "homebrain", "target": "homebrain.light.living", "action": "turn_on" }`.
+
+### 홈브레인 API로 실제 보내는 요청 (앱 APK에서 확인)
+
+| 동작 | 요청 |
+| --- | --- |
+| 로그인 | `POST /account/login2` — `account`·`password`(SHA-256 hex)·`apt_num`·`self_account=1`·`profile_num`·(설정 시)`dong`·`ho` |
+| 토큰 갱신 | `POST /account/refresh` — `Authorization` 헤더 + `profile_num` |
+| 지원 기능 | `GET /remote` → `{ light, wall_socket, heating, cooling }` |
+| 조명·콘센트·난방 상태 | `GET /remote/light` · `GET /remote/wall_socket` · `GET /remote/heating` |
+| 조명 켜기·끄기 | `PUT /remote/light/{room_num}[/{light_num}]` — `onoff=0\|1` |
+| 콘센트 켜기·끄기 | `PUT /remote/wall_socket/{room_num}/{wall_socket_num}` — `onoff=0\|1` |
+| 난방 켜기·끄기·모드 | `PUT /remote/heating/{room_num}/{unit_num}` — `mode=<0~6>` |
+| 난방 온도 | `PUT /remote/heating/{room_num}/{unit_num}` — `temperature=<℃>` |
+
+난방 모드 값(앱 화면 문구 그대로): `0` 난방 OFF · `1` 난방중 · `2` 외출 모드 · `3` 타이머 모드 · `4` 예약 모드 · `5` 온수 모드 · `6` 난방 잠금.
+
+### 환경변수
+
+| 이름 | 기본 | 설명 |
+| --- | --- | --- |
+| `HOMEBRAIN_ACCOUNT` | – | 홈브레인 앱 아이디 |
+| `HOMEBRAIN_PASSWORD` | – | 평문 비밀번호(서버가 SHA-256 hex로 만들어 보냄) |
+| `HOMEBRAIN_PASSWORD_SHA256` | – | 이미 만든 SHA-256 hex(있으면 평문보다 우선) |
+| `HOMEBRAIN_APT_NUM` | – | 단지 코드 |
+| `HOMEBRAIN_DONG` / `HOMEBRAIN_HO` | – | 동·호수를 함께 보내는 단지용(없으면 빼고 보냄) |
+| `HOMEBRAIN_PROFILE_NUM` | `0` | 가족 프로필 번호 |
+| `HOMEBRAIN_API_BASE` | `https://api.dasangng.co.kr` | 서버 주소(테스트·프록시용) |
+| `HOMEBRAIN_USER_AGENT` | `Android_109` | 앱이 보내는 User-Agent |
+| `HOMEBRAIN_TIMEOUT_MS` | `8000` | 요청 제한 시간(1~30초) |
+| `HOMEBRAIN_CACHE_TTL_MS` | `15000` | 상태 캐시(5초~5분) |

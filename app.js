@@ -41,6 +41,7 @@ const CONFIG = {
     thinq: '/api/thinq',
     thinqEnergy: '/api/thinq/energy',
     thinqEvents: '/api/thinq/events',
+    homebrain: '/api/homebrain',
     routines: '/api/routines',
     macrodroidConfig: '/api/macrodroid/config',
     macrodroidTest: '/api/macrodroid/test',
@@ -63,6 +64,8 @@ const CONFIG = {
   statusPollMs: 60000,
   /** ThinQ 가전 상태·완료 감지 — 남은 시간과 완료 알림이 빨리 뜨도록 더 자주 읽는다. */
   thinqPollMs: 30000,
+  /** 홈브레인 조명·콘센트·난방 — 서버가 15초 캐시를 두므로 20초에 한 번이면 충분하다. */
+  homebrainPollMs: 20000,
   /** 전력 사용량 — LG도 하루 한 번만 갱신하므로 한 시간에 한 번만 본다. */
   thinqEnergyPollMs: 3600000,
   officePollMs: 30000,
@@ -234,6 +237,16 @@ const state = {
    * 링콩(폰)이 LG ThinQ 앱을 눌러 조작한다. 서버가 설명+상태를 함께 보낸다.
    */
   appDevices: [],
+  /**
+   * 다산지앤지 홈브레인 — 세대 조명·콘센트·난방을 클라우드로 직접 제어한다.
+   * 서버가 방·기기 목록과 지금 상태를 함께 준다(계정·토큰은 오지 않는다).
+   */
+  homebrain: {
+    configured: false, known: false, connected: false, busy: false,
+    aptName: '', syncedAt: null, message: '',
+    rooms: [], lights: [], sockets: [], heating: [],
+    capabilities: { light: 0, wall_socket: 0, heating: 0, cooling: 0 },
+  },
   /** 시간 예약(루틴) — 서버가 들고 있는 예약 목록과 예약할 수 있는 기기 목록. */
   routines: [],
   routineTargets: [],
@@ -431,6 +444,17 @@ function applyRemoteStatus(data, opts = {}) {
       };
       renderThinq();
     }
+  }
+  if (data.homebrain && typeof data.homebrain === 'object') {
+    const h = data.homebrain;
+    state.homebrain = {
+      ...state.homebrain,
+      known: true,
+      configured: typeof h.configured === 'boolean' ? h.configured : state.homebrain.configured,
+      aptName: h.aptName || state.homebrain.aptName,
+      syncedAt: h.syncedAt || state.homebrain.syncedAt,
+    };
+    renderHomebrain();
   }
   syncAll();
 }
@@ -643,6 +667,7 @@ function renderAll() {
   renderModes();
   renderTimers();
   renderAppDevices();
+  renderHomebrain();
   renderRoutineDevices();
   renderRoutines();
   renderMacrodroid();
@@ -1402,6 +1427,10 @@ async function handleAction(act, el) {
     case 'thinq:energy': return loadThinqEnergy({ refresh: true, quiet: false });
     case 'thinq:banner-close': return hideThinqBanner();
     case 'thinq:refresh': return loadThinq({ refresh: true, quiet: false }).then(() => loadThinqEnergy({ quiet: true }));
+    case 'hb:refresh': return loadHomebrain({ refresh: true, quiet: false });
+    case 'hb:power': return hbPower(el);
+    case 'hb:temp': return hbTemperature(el);
+    case 'hb:mode': return hbMode(el);
     default: return undefined;
   }
 }
@@ -4566,6 +4595,189 @@ async function appPower(id, on) {
     { route: 'thinqapp', target: id, action: on ? 'turn_on' : 'turn_off' },
     closeOnly ? `${label} 잠그기` : `${label} ${on ? '켜기' : '끄기'}`,
   );
+}
+
+/* ---------------------------------------------------------------- 홈브레인 (조명·콘센트·난방)
+   다산지앤지 홈브레인 클라우드로 세대 조명·콘센트·난방을 직접 켜고 끈다.
+   서버가 방·기기 목록과 지금 상태만 내려 주고, 계정·토큰은 화면에 오지 않는다.
+*/
+
+const HOMEBRAIN_MODE_CHOICES = [
+  { value: 'away', label: '외출' },
+  { value: 'schedule', label: '예약' },
+  { value: 'hotwater', label: '온수' },
+];
+
+function homebrainKindLabel(kind) {
+  return kind === 'light' ? '조명' : kind === 'socket' ? '콘센트' : '난방';
+}
+
+/** 방마다 기기카드 하나 — 콘센트는 구멍(unit)마다 줄을 나눈 다. */
+function homebrainRows() {
+  const h = state.homebrain || {};
+  const rows = [];
+  for (const room of Array.isArray(h.lights) ? h.lights : []) rows.push({ kind: 'light', room });
+  for (const room of Array.isArray(h.sockets) ? h.sockets : []) {
+    const units = Array.isArray(room.units) && room.units.length ? room.units : [{ unit: null, on: room.on }];
+    for (const unit of units) rows.push({ kind: 'socket', room, unit });
+  }
+  for (const item of Array.isArray(h.heating) ? h.heating : []) rows.push({ kind: 'heating', room: item, unit: { unit: item.unit, on: item.on } });
+  return rows;
+}
+
+function homebrainRowCard({ kind, room, unit }) {
+  const kindLabel = homebrainKindLabel(kind);
+  const name = room.name || '방';
+  const on = kind === 'heating' ? Boolean(room.on) : Boolean(unit ? unit.on : room.on);
+  const roomAttr = esc(String(room.key || room.room));
+  const unitAttr = unit && Number.isFinite(unit.unit) ? ` data-unit="${Number(unit.unit)}"` : '';
+  const powerButtons = `
+        <button class="chip" type="button" data-act="hb:power" data-kind="${kind}" data-room="${roomAttr}"${unitAttr} data-on="true" aria-pressed="${on}">켜기</button>
+        <button class="chip" type="button" data-act="hb:power" data-kind="${kind}" data-room="${roomAttr}"${unitAttr} data-on="false" aria-pressed="${!on}">끄기</button>`;
+
+  let body = '';
+  if (kind === 'heating') {
+    const temp = Number.isFinite(room.target) ? room.target : null;
+    const current = Number.isFinite(room.current) ? `현재 ${room.current}℃ · ` : '';
+    const modeChips = HOMEBRAIN_MODE_CHOICES.map((choice) => {
+      const active = room.modeName === choice.value;
+      return `<button class="chip thinq-chip" type="button" data-act="hb:mode" data-room="${roomAttr}"${unitAttr} data-mode="${choice.value}" aria-pressed="${active}">${choice.label}</button>`;
+    }).join('');
+    body = `
+      <div class="hb-temp">
+        <button class="round-btn" type="button" data-act="hb:temp" data-room="${roomAttr}"${unitAttr} data-delta="-1" aria-label="${esc(name)} 난방 온도 낮추기">−</button>
+        <span class="hb-temp-value">${temp === null ? '–' : `${temp}℃`}</span>
+        <button class="round-btn" type="button" data-act="hb:temp" data-room="${roomAttr}"${unitAttr} data-delta="1" aria-label="${esc(name)} 난방 온도 높이기">+</button>
+      </div>
+      <p class="hb-sub">${current}${esc(room.modeLabel || '상태 확인 중')}</p>
+      <div class="chip-row thinq-actions">${powerButtons}</div>
+      <div class="chip-row hb-modes">${modeChips}</div>`;
+  } else {
+    body = `<div class="chip-row thinq-actions">${powerButtons}</div>`;
+  }
+
+  return `
+  <article class="thinq-card hb-card" role="listitem" data-on="${on}" data-kind="${kind}">
+    <header class="thinq-head">
+      <span class="thinq-icon" aria-hidden="true">${kind === 'light' ? '💡' : kind === 'socket' ? '🔌' : '🔥'}</span>
+      <div class="thinq-titles">
+        <h3>${esc(name)} ${kindLabel}${kind === 'socket' && Number.isFinite(unit?.unit) ? ` ${unit.unit}번` : ''}</h3>
+        <p>홈브레인${room.modeLabel ? ` · ${esc(room.modeLabel)}` : ''}</p>
+      </div>
+      <span class="state-chip" data-on="${on}">${on ? '켜짐' : '꺼짐'}</span>
+    </header>
+    <div class="thinq-body">${body}</div>
+  </article>`;
+}
+
+function renderHomebrain() {
+  const list = $('#homebrain-list');
+  const badge = $('#homebrain-badge');
+  const statusEl = $('#homebrain-status');
+  const h = state.homebrain;
+  if (!badge) return;
+  badge.dataset.state = !h.known ? 'unknown' : !h.configured ? 'off' : h.connected ? 'connected' : 'error';
+  badge.textContent = !h.known ? '홈브레인: 확인 중' : !h.configured ? '홈브레인: 미설정' : h.connected ? '홈브레인: 연결됨' : '홈브레인: 확인 필요';
+
+  if (statusEl) {
+    if (!h.known) statusEl.textContent = '홈브레인 상태를 읽는 중…';
+    else if (!h.configured) statusEl.textContent = '서버에 홈브레인 계정(HOMEBRAIN_ACCOUNT · HOMEBRAIN_PASSWORD · HOMEBRAIN_APT_NUM)이 아직 없어요.';
+    else if (!h.connected) statusEl.textContent = h.message || '홈브레인 상태를 읽지 못했어요.';
+    else statusEl.textContent = `${h.aptName ? `${h.aptName} · ` : ''}방 ${h.rooms.length}개 · 조명 ${h.lights.length} · 콘센트 ${h.sockets.length} · 난방 ${h.heating.length}`;
+  }
+
+  if (!list) return;
+  if (!h.configured) {
+    list.innerHTML = '<p class="thinq-empty">서버에 홈브레인 계정을 넣으면 집 안 조명·콘센트·난방이 여기에 보입니다.</p>';
+    return;
+  }
+  const rows = homebrainRows();
+  if (!rows.length) {
+    list.innerHTML = `<p class="thinq-empty">${esc(h.message || '홈브레인 기기를 찾지 못했어요.')}</p>`;
+    return;
+  }
+  list.innerHTML = rows.map(homebrainRowCard).join('');
+}
+
+/** 홈브레인 상태 읽기 — 서버가 15초 캐시를 두므로 화면은 20초에 한 번만 부른다. */
+async function loadHomebrain({ refresh = false, quiet = true } = {}) {
+  if (state.backend !== 'live') {
+    state.homebrain = { ...state.homebrain, known: true };
+    renderHomebrain();
+    return false;
+  }
+  try {
+    const path = refresh ? `${CONFIG.endpoints.homebrain}?refresh=1` : CONFIG.endpoints.homebrain;
+    const res = await request('GET', path, null, 15000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok) throw new Error(body.message || `HTTP ${res && res.status}`);
+    state.homebrain = {
+      ...state.homebrain,
+      configured: Boolean(body.configured),
+      known: true,
+      connected: Boolean(body.ok),
+      aptName: body.aptName || '',
+      syncedAt: body.syncedAt || null,
+      message: body.message || '',
+      rooms: Array.isArray(body.rooms) ? body.rooms : [],
+      lights: Array.isArray(body.lights) ? body.lights : [],
+      sockets: Array.isArray(body.sockets) ? body.sockets : [],
+      heating: Array.isArray(body.heating) ? body.heating : [],
+      capabilities: body.capabilities || state.homebrain.capabilities,
+    };
+    renderHomebrain();
+    if (refresh && !quiet) toast(body.ok ? '홈브레인 상태를 새로 읽었어요' : body.message || '홈브레인 상태를 읽지 못했어요', body.ok ? undefined : 'warn');
+    return Boolean(body.ok);
+  } catch (error) {
+    state.homebrain = { ...state.homebrain, known: true, connected: false, message: '홈브레인 상태를 불러오지 못했어요.' };
+    renderHomebrain();
+    if (refresh && !quiet) toast('홈브레인 상태를 불러오지 못했어요.', 'warn');
+    return false;
+  }
+}
+
+/** 홈브레인 제어 — 서버 실행기를 거쳐 실제 기기로 보내고, 읽은 상태로 카드를 다시 그린다. */
+async function homebrainControl(payload, label) {
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 홈브레인을 제어할 수 있어요.', 'warn');
+    return false;
+  }
+  const target = `homebrain.${payload.kind}.${payload.room}`;
+  const ok = await dispatch({ route: 'homebrain', target, action: payload.action, params: payload }, label);
+  if (ok) await loadHomebrain({ refresh: true, quiet: true });
+  return ok;
+}
+
+function hbPower(el) {
+  const kind = el.dataset.kind;
+  const room = el.dataset.room;
+  const unit = el.dataset.unit === undefined ? undefined : Number(el.dataset.unit);
+  const on = el.dataset.on === 'true';
+  const roomLabel = (homebrainRows().find((row) => String(row.room.key || row.room.room) === String(room)) || {}).room;
+  const name = roomLabel && roomLabel.name ? roomLabel.name : room;
+  return homebrainControl(
+    { kind, room, unit, action: on ? 'turn_on' : 'turn_off' },
+    `${name} ${homebrainKindLabel(kind)} ${on ? '켜기' : '끄기'}`,
+  );
+}
+
+function hbTemperature(el) {
+  const room = el.dataset.room;
+  const unit = el.dataset.unit === undefined ? undefined : Number(el.dataset.unit);
+  const delta = Number(el.dataset.delta) || 0;
+  const rows = homebrainRows();
+  const row = rows.find((item) => item.kind === 'heating' && String(item.room.key || item.room.room) === String(room) && (unit === undefined || Number(item.room.unit) === unit));
+  const base = row && Number.isFinite(row.room.target) ? row.room.target : 22;
+  const next = clamp(base + delta, 5, 40);
+  return homebrainControl({ kind: 'heating', room, unit, action: 'set_temperature', temperature: next }, `${row ? row.room.name : room} 난방 ${next}도`);
+}
+
+function hbMode(el) {
+  const room = el.dataset.room;
+  const unit = el.dataset.unit === undefined ? undefined : Number(el.dataset.unit);
+  const mode = el.dataset.mode;
+  const row = homebrainRows().find((item) => item.kind === 'heating' && String(item.room.key || item.room.room) === String(room) && (unit === undefined || Number(item.room.unit) === unit));
+  return homebrainControl({ kind: 'heating', room, unit, action: 'set_mode', mode }, `${row ? row.room.name : room} 난방 ${mode}`);
 }
 
 /* ---------------------------------------------------------------- 시간 예약(루틴) */
@@ -7830,6 +8042,7 @@ async function boot() {
   await loadOffice();
   await loadTimetreeStatus();
   await loadThinq();
+  await loadHomebrain();
   await loadThinqEnergy({ quiet: true });
   await loadRoutines();
   await loadMacrodroid();
@@ -7859,6 +8072,10 @@ async function boot() {
   setInterval(() => {
     if (!document.hidden) loadThinq();
   }, CONFIG.thinqPollMs);
+
+  setInterval(() => {
+    if (!document.hidden) loadHomebrain();
+  }, CONFIG.homebrainPollMs);
 
   setInterval(() => {
     if (!document.hidden) loadThinqEnergy({ quiet: true });
@@ -7929,6 +8146,10 @@ window.HomeHub = {
   syncTimetreePanes,
   loadThinq,
   renderThinq,
+  loadHomebrain,
+  renderHomebrain,
+  homebrainControl,
+  homebrainRows,
   loadThinqEnergy,
   renderThinqCountdowns,
   handleThinqEvents,
