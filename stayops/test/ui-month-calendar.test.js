@@ -59,6 +59,13 @@ function fnBody(name) {
   }
   return '';
 }
+// 가짜 DOM에 그려 보려고 함수 하나를 그대로 떼어 낸다(매개변수까지 살린다)
+function fnExpr(name) {
+  const at = app.indexOf(`function ${name}(`);
+  const p0 = app.indexOf('(', at);
+  const p1 = app.indexOf(')', p0);
+  return `function (${app.slice(p0 + 1, p1)}) ` + fnBody(name);
+}
 
 // ---- ① 접이식 월간달력 ------------------------------------------------------
 test('월간달력 토글 바는 주간 달력(날짜 스트립) 바로 위의 버튼이고, 격자는 기본 접힘(hidden)', () => {
@@ -187,4 +194,225 @@ test('팝업도 좁은 폰에서 가로로 넘치지 않는다 (드롭다운 min
   const mob = mediaBlock(480);
   assert.match(mob, /\.ua-sel\{font-size:12px/);
   assert.match(mob, /\.ua-go\{padding:6px 10px/);
+});
+
+// ---- ③ 미배정 있는 날 빨간 동그라미 (태경님 2026-12-14) ----------------------
+// "월간 달력에서 미배정 있는 날은 빨간색 동그라미로 표시해주면 좋겠는데"
+const vm = require('node:vm');
+const UnassignedFilter = require('../public/unassigned-filter.js');
+
+// app.js의 실제 함수(unassignedCountOn·renderMonthCal)를 그대로 떼어 가짜 격자에 그려 본다.
+// (정적 검사만으로는 "배정되면 동그라미가 사라지는지"를 확인할 수 없다)
+function mountMonthCal(init) {
+  const grid = { innerHTML: '', querySelectorAll: () => [] };
+  const title = { textContent: '' };
+  const ctx = {
+    UnassignedFilter,
+    unassigned: [],
+    bookings: [],
+    occupiesOn: () => false,
+    monthCalMonth: '2026-12',
+    baseDate: '2026-12-14',
+    todayStr: '2026-12-14',
+    $: sel => (sel === '#monthCalGrid' ? grid : sel === '#monthCalTitle' ? title : null),
+    monthOfDay: d => String(d || '').slice(0, 7),
+    monthTitle: ym => ym,
+    addDays: (d, n) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); },
+    weekdayOf: d => '일월화수목금토'[new Date(d + 'T00:00:00Z').getUTCDay()],
+    escHtml: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    pickMonthDay: () => {},
+  };
+  Object.assign(ctx, init || {});
+  vm.createContext(ctx);
+  // fnBody는 { ... }를 돌려준다 → 함수 식으로 만들어 전역에 심는다
+  for (const name of ['monthDayCount', 'unassignedCountOn', 'renderMonthCal']) {
+    vm.runInContext(`var ${name} = ${fnExpr(name)}`, ctx);
+  }
+  ctx.renderMonthCal();
+  return { ctx, grid, html: () => grid.innerHTML };
+}
+// 그 날짜 칸의 <button ...> 여는 태그 / 안쪽 마크업
+function mcOpen(html, day) {
+  return (html.match(new RegExp('<button [^>]*data-day="' + day + '"[^>]*>')) || [''])[0];
+}
+function mcInner(html, day) {
+  const m = html.match(new RegExp('<button [^>]*data-day="' + day + '"[^>]*>([\\s\\S]*?)</button>'));
+  return m ? m[1] : '';
+}
+function hasUn(html, day) {
+  return /\bun\b/.test((mcOpen(html, day).match(/class="([^"]*)"/) || [])[1] || '');
+}
+
+test('미배정 판정은 주간 달력·미배정 목록과 같은 unassigned-filter 를 쓴다', () => {
+  const body = fnBody('unassignedCountOn');
+  assert.match(body, /UnassignedFilter\.onDate\(unassigned, day\)/, '주간/월간·미배정 목록과 같은 판정 함수');
+  assert.match(body, /if \(!day\) return 0/);
+  assert.match(app, /const unc = unassignedCountOn\(day\);/, '월간 격자가 날마다 미배정 건수를 센다');
+});
+
+test('미배정이 있는 날만 빨간 동그라미(un 클래스 + 빨간 원 + 건수 배지)', () => {
+  const m = mountMonthCal({
+    unassigned: [
+      { id: 'U1', checkIn: '2026-12-11', checkOut: '2026-12-13', kind: 'stay' },        // 11·12 두 날
+      { id: 'U2', checkIn: '2026-12-20', checkOut: '2026-12-20', kind: 'dayuse' },      // 대실은 그날만
+    ],
+  });
+  const html = m.html();
+  // 숙박 12/11~12/13 → 11일·12일 밤 (체크아웃 날 13일은 제외)
+  assert.ok(hasUn(html, '2026-12-11'), '11일(숙박 첫날)');
+  assert.ok(hasUn(html, '2026-12-12'), '12일(숙박 둘째 날)');
+  assert.ok(!hasUn(html, '2026-12-13'), '체크아웃 날은 미배정 없음');
+  assert.ok(!hasUn(html, '2026-12-10'), '미배정 없는 날에는 동그라미가 없다');
+  assert.ok(hasUn(html, '2026-12-20'), '대실은 입실일 하루만');
+  assert.ok(!hasUn(html, '2026-12-21'), '대실 다음 날은 아니다');
+  // 건수 배지 · 읽어 주는 이름
+  assert.match(mcInner(html, '2026-12-11'), /<span class="mc-un" aria-hidden="true">1<\/span>/);
+  assert.match(mcOpen(html, '2026-12-11'), /aria-label="[^"]*미배정 1건/);
+  assert.ok(!/mc-un/.test(mcInner(html, '2026-12-10')), '미배정 없는 날에는 배지도 없다');
+});
+
+test('배정이 끝나 미배정이 0건이 되면 다시 그릴 때 빨간 동그라미가 즉시 사라진다', () => {
+  const m = mountMonthCal({
+    unassigned: [{ id: 'U1', checkIn: '2026-12-12', checkOut: '2026-12-13', kind: 'stay' }],
+  });
+  assert.ok(hasUn(m.html(), '2026-12-12'), '배정 전에는 동그라미');
+  // 호실 배정 → 미배정 배열에서 빠지고 화면을 다시 그린다(assignRoom의 0초 낙관적 UI와 같은 순서)
+  m.ctx.unassigned = m.ctx.unassigned.filter(x => x.id !== 'U1');
+  m.ctx.renderMonthCal();
+  const after = m.html();
+  assert.ok(!hasUn(after, '2026-12-12'), '배정 뒤에는 그 날 동그라미가 없다');
+  assert.ok(!/mc-un/.test(after), '건수 배지도 남지 않는다');
+  assert.ok(!/\bun\b/.test(after.match(/class="mc-day[^"]*"/g).join(' ')), '어느 날에도 un 클래스가 남지 않는다');
+});
+
+test('배정·취소 즉시 주간·월간 달력 모두 다시 그린다 (0초 낙관적 UI)', () => {
+  const paint = fnBody('paintBoardInstant');
+  // paintBoardInstant: 배정·미배정 삭제 때 주간(renderWeekly)과 월간 격자를 함께 즉시 갱신
+  assert.match(paint, /renderDateNav\(\); renderWeekly\(\);/);
+  assert.match(paint, /if \(monthCalOpen\) renderMonthCal\(\);/);
+  // 주간 달력 렌더(loadAll·날짜 이동)에서도 펼쳐져 있으면 같은 값으로 다시 그린다
+  assert.match(fnBody('renderWeekly'), /if \(monthCalOpen\) renderMonthCal\(\);/);
+});
+
+test('빨간 동그라미는 오늘·선택일·이번 주간 색 위에서도 보이고, 344px 에서도 칸을 넘치지 않는다', () => {
+  // 날짜 숫자에 빨간 원 테두리 + 우상단 빨간 배지
+  assert.match(rule('.mc-day.un .mc-num'), /border:1\.8px solid var\(--red\)/);
+  assert.match(rule('.mc-day.un .mc-num'), /border-radius:50%/);
+  assert.match(rule('.mc-day.un .mc-num'), /color:var\(--red\)!important/, '선택일(노란 글씨) 위에서도 빨강');
+  assert.match(rule('.mc-day.un .mc-un'), /position:absolute/);
+  assert.match(rule('.mc-day.un .mc-un'), /background:var\(--red\)/);
+  assert.match(rule('.mc-day'), /position:relative/, '배지는 칸 기준으로 붙는다');
+  // 범례에도 미배정
+  assert.match(html, /<i class="sw un"><\/i>미배정/);
+  // 344px 접힘 — 원·배지만 한 단계 작게(칸 높이·7칸 그리드는 그대로)
+  const mob = mediaBlock(480);
+  assert.match(mob, /\.mc-day\.un \.mc-num\{width:17px;height:17px/);
+  assert.match(mob, /\.mc-day\.un \.mc-un\{[^}]*height:11px/);
+});
+
+// ---- ④ 주간 달력 날짜 옆 미배정 빨간 점 (태경님 2026-12-14 추가) ---------------
+// "주간 달력에서도 날짜 옆에 예를들어 금 11 옆에 빨간색 점 동그라미를 넣어서
+//  미배정이 있는걸 볼 수 있게 하자 매번 월간달력만 볼건 아니니까"
+
+// renderWeekly를 가짜 DOM에 그려 본다 — 날짜 칸 머리(`금 11 ●`)가 그대로 나온다
+function mountWeekStrip(init) {
+  const cal = { innerHTML: '', querySelectorAll: () => [] };
+  const remain = { innerHTML: '' };
+  const ctx = {
+    UnassignedFilter,
+    unassigned: [],
+    bookings: [],
+    rooms: [],
+    types: [],
+    occupiesOn: () => false,
+    overbookedDates: () => new Set(),
+    BoardMeta: null,
+    parseYmd: d => new Date(d + 'T00:00:00Z'),
+    dateList: (s, n) => Array.from({ length: n }, (_, i) => {
+      const t = new Date(s + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + i); return t.toISOString().slice(0, 10);
+    }),
+    calStart: '2026-12-14', calEnd: '2026-12-20',
+    weekExpanded: true, weekDates: [],
+    baseDate: '2026-12-14', todayStr: '2026-12-14',
+    monthCalOpen: false, scrollSelecting: false, WEEK_CHIP_MAX: 6,
+    $: sel => (sel === '#calendar' ? cal
+      : sel === '#typeRemain' ? remain
+        : sel === '#typeFilter' || sel === '#channelFilter' ? { value: '' } : null),
+    ensureCalRange: () => {},
+    syncWeekCellWidth: () => 0,
+    centerSelectedDay: () => {},
+    updateMonthBar: () => {},
+    setWeekExpanded: () => {},
+    setBaseDate: () => {},
+    renderCalendarEvents: () => {},
+    loadCalendarEvents: () => {},
+    focusRoomBoard: () => {},
+    setDailyOpen: () => {},
+    renderMonthCal: () => {},
+    weekdayOf: d => '일월화수목금토'[new Date(d + 'T00:00:00Z').getUTCDay()],
+    roomNo: id => String(id).replace('R', '') + '호',
+    chName: id => id, chColor: () => '#999', guestDisplay: () => '', guestShort: () => '',
+    bookingHasMove: () => false, dayuseTimeLabel: () => '',
+  };
+  Object.assign(ctx, init || {});
+  vm.createContext(ctx);
+  for (const name of ['unassignedCountOn', 'renderWeekly']) {
+    vm.runInContext(`var ${name} = ${fnExpr(name)}`, ctx);
+  }
+  ctx.renderWeekly();
+  return { ctx, cal, html: () => cal.innerHTML };
+}
+// 날짜 칸 머리 안의 <span class="dd">…</span> (금 11 ●)
+function weekHeads(html) {
+  const out = {};
+  for (const m of html.matchAll(/class="wday[^"]*" data-day="([0-9-]+)"[\s\S]*?<span class="dd">([\s\S]*?)<\/span>/g)) out[m[1]] = m[2];
+  return out;
+}
+function weekDot(html, day) {
+  const dd = weekHeads(html)[day] || '';
+  return (/<i class="wd-un"[^>]*title="미배정 (\d+)건"/.exec(dd) || [])[1] || '';
+}
+
+test('주간 달력: 미배정 있는 날은 날짜 숫자 옆에 빨간 점 — "금 11 ●"', () => {
+  const m = mountWeekStrip({
+    unassigned: [
+      { id: 'U1', checkIn: '2026-12-16', checkOut: '2026-12-18', kind: 'stay' },   // 16·17 두 날
+      { id: 'U3', checkIn: '2026-12-16', checkOut: '2026-12-17', kind: 'stay' },   // 16일에 겹쳐 2건
+      { id: 'U2', checkIn: '2026-12-20', checkOut: '2026-12-20', kind: 'dayuse' }, // 대실은 그날만
+    ],
+  });
+  const html = m.html();
+  assert.equal(weekDot(html, '2026-12-16'), '2', '그날 미배정 2건');
+  assert.equal(weekDot(html, '2026-12-17'), '1', '연박 둘째 날도 점');
+  assert.equal(weekDot(html, '2026-12-18'), '', '체크아웃 날은 미배정 없음');
+  assert.equal(weekDot(html, '2026-12-20'), '1', '대실은 입실일 하루만');
+  assert.equal(weekDot(html, '2026-12-14'), '', '미배정 없는 날은 점 없음');
+  assert.equal(weekDot(html, '2026-12-19'), '', '미배정 없는 날은 점 없음');
+  // 점은 날짜 숫자 칸(.dd) 안에 붙어 줄바꿈·높이 밀림이 없다
+  assert.match(weekHeads(html)['2026-12-16'], /^16<i class="wd-un"/, '숫자 바로 뒤에 점');
+  assert.equal((html.match(/wd-un/g) || []).length, 3, '점은 미배정 있는 세 날에만');
+});
+
+test('주간 달력도 배정이 끝나면 그 날 빨간 점이 즉시 사라진다', () => {
+  const m = mountWeekStrip({
+    unassigned: [{ id: 'U1', checkIn: '2026-12-16', checkOut: '2026-12-17', kind: 'stay' }],
+  });
+  assert.equal(weekDot(m.html(), '2026-12-16'), '1', '배정 전에는 점');
+  // 호실 배정 → 미배정에서 빠지고 다시 그린다(assignRoom 0초 낙관적 UI와 같은 순서)
+  m.ctx.unassigned = m.ctx.unassigned.filter(x => x.id !== 'U1');
+  m.ctx.renderWeekly();
+  assert.equal(weekDot(m.html(), '2026-12-16'), '', '배정 뒤에는 점이 없다');
+  assert.ok(!/wd-un/.test(m.html()), '어느 날에도 점이 남지 않는다');
+});
+
+test('주간 점은 344px 접힘에서 숫자 옆에 머물고(밀림·줄바꿈 없음) 빨간색이다', () => {
+  const dot = rule('.wday-head .dd .wd-un');
+  assert.match(dot, /width:6px;height:6px/);
+  assert.match(dot, /border-radius:50%/);
+  assert.match(dot, /background:var\(--red\)/);
+  assert.match(dot, /display:inline-block/, '숫자와 같은 줄에 인라인으로 붙는다(접힘 column 모드에서도 줄이 안 늘어난다)');
+  const mob = mediaBlock(480);
+  assert.match(mob, /\.wday-head \.dd \.wd-un\{width:5px;height:5px/);
+  // 기존 주간 달력 접근성 문구는 그대로(다른 테스트·화면 읽기와 약속)
+  assert.match(app, /aria-label="\$\{d\} 일간 객실판 보기, 예약 \$\{list\.length\}건"/);
 });
