@@ -501,6 +501,8 @@ function paintBoardInstant() {
   try {
     renderDateNav(); renderWeekly(); renderBoard(); renderUnassigned();
     renderBookings(); renderKpis(); renderDailyView();
+    // 배정·취소 즉시 월간 달력의 빨간 동그라미까지 지운다(0초 낙관적 UI)
+    if (monthCalOpen) renderMonthCal();
     const cnt = $('#bookingCount');
     if (cnt) cnt.textContent = '확정 ' + bookings.length + '건';
   } catch (_) { /* 그리기 오류는 곧 오는 loadAll이 회복한다 */ }
@@ -2233,8 +2235,11 @@ function renderWeekly(opts) {
     const used = new Set(list.map(b => b.roomId).filter(Boolean)).size;
     // 접힌 달력에서도 그날 예약 규모가 보이게 — 숙박·대실을 나눠 센다(없으면 '-')
     const dayCount = BoardMeta ? BoardMeta.countText(BoardMeta.dayCounts(list)) : (list.length ? list.length + '건' : '-');
+    // 그 날 미배정이 있으면 날짜 숫자 옆에 빨간 점을 붙인다 — '금 11 ●' (태경님 2026-12-14)
+    const wun = unassignedCountOn(d);
+    const wunDot = wun > 0 ? `<i class="wd-un" aria-hidden="true" title="미배정 ${wun}건"></i>` : '';
     html += `<div class="wday${d === todayStr ? ' today' : ''}${d === baseDate ? ' selected' : ''}" data-day="${d}" role="button" tabindex="0" aria-label="${d} 일간 객실판 보기, 예약 ${list.length}건">
-      <div class="wday-head"><span class="wd">${d.slice(8) === '01' ? (Number(d.slice(5, 7)) + '월') : weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span><span class="wc-count${list.length ? '' : ' empty'}">${dayCount}</span></div>
+      <div class="wday-head"><span class="wd">${d.slice(8) === '01' ? (Number(d.slice(5, 7)) + '월') : weekdayOf(d)}</span><span class="dd">${Number(d.slice(8))}${wunDot}</span>${obDates.has(d) ? '<span class="ob-badge" title="오버부킹">!</span>' : ''}<span class="wcount">${used}실</span><span class="wc-count${list.length ? '' : ' empty'}">${dayCount}</span></div>
       <div class="wday-body">`;
     if (!list.length) html += '<span class="wempty2">—</span>';
     // 펼친 달력은 구글 캘린더식 '얇은 1줄 색상 칩'으로 요약한다 (태경님 2026-12-12).
@@ -2629,6 +2634,13 @@ function updateMonthBar() {
 function monthDayCount(day) {
   return bookings.filter(b => b.status === 'confirmed' && occupiesOn(b, day)).length;
 }
+// 그 날짜에 걸리는 미배정 건수 — 주간 달력·월간 달력·미배정 목록이 같은 판정(unassigned-filter.js)을 쓴다.
+// 1건 이상인 날은 주간 날짜 옆·월간 격자에 빨간 동그라미를 찍는다(태경님 2026-12-14).
+function unassignedCountOn(day) {
+  if (!day) return 0;
+  if (!UnassignedFilter) return unassigned.length;
+  return UnassignedFilter.onDate(unassigned, day).length;
+}
 function renderMonthCal() {
   const grid = $('#monthCalGrid'), title = $('#monthCalTitle');
   if (!grid) return;
@@ -2646,14 +2658,19 @@ function renderMonthCal() {
     const day = `${monthCalMonth}-${String(d).padStart(2, '0')}`;
     const wd = new Date(yy, mm - 1, d).getDay();
     const cnt = monthDayCount(day);
+    const unc = unassignedCountOn(day);
     const cls = ['mc-day'];
     if (wd === 0) cls.push('wd0');
     if (wd === 6) cls.push('wd6');
     if (day >= weekFrom && day <= weekTo) cls.push('inweek');
     if (day === today) cls.push('today');
     if (day === sel) cls.push('sel');
-    const label = `${mm}월 ${d}일 ${weekdayOf(day)}요일${cnt ? ` · 예약 ${cnt}건` : ' · 예약 없음'} — 주간 달력에서 이 날짜 보기`;
-    cells.push(`<button type="button" class="${cls.join(' ')}" data-day="${day}" aria-label="${escHtml(label)}" title="${escHtml(label)}"${day === sel ? ' aria-current="date"' : ''}><span class="mc-num">${d}</span><span class="mc-cnt${cnt ? '' : ' empty'}">${cnt || 0}</span></button>`);
+    // 미배정 있는 날은 빨간 동그라미 — 예약 없는 날과도, 오늘·선택일·이번 주간 색과도 겹치지 않게
+    // 날짜 숫자 테두리(빨간 원) + 우상단 빨간 점으로 표시한다.
+    if (unc > 0) cls.push('un');
+    const unText = unc > 0 ? ` · 미배정 ${unc}건` : '';
+    const label = `${mm}월 ${d}일 ${weekdayOf(day)}요일${cnt ? ` · 예약 ${cnt}건` : ' · 예약 없음'}${unText} — 주간 달력에서 이 날짜 보기`;
+    cells.push(`<button type="button" class="${cls.join(' ')}" data-day="${day}" aria-label="${escHtml(label)}" title="${escHtml(label)}"${day === sel ? ' aria-current="date"' : ''}><span class="mc-num">${d}</span>${unc > 0 ? `<span class="mc-un" aria-hidden="true">${unc}</span>` : ''}<span class="mc-cnt${cnt ? '' : ' empty'}">${cnt || 0}</span></button>`);
   }
   // 마지막 주를 7칸으로 채워 줄 높이를 일정하게 — 빈 칸은 눌리지 않는다
   while (cells.length % 7) cells.push('<span class="mc-day blank" aria-hidden="true"></span>');

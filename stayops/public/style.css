@@ -295,6 +295,7 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .mc-week span:last-child{color:#2563eb}
 .mc-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;min-width:0}
 .mc-day{
+  position:relative;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
   min-height:38px;min-width:0;padding:2px 0;border:1px solid transparent;border-radius:9px;
   background:var(--surface-2);color:var(--ink);font-family:inherit;font-size:12px;font-weight:800;
@@ -313,6 +314,20 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 /* 지금 보고 있는 날짜 — 주간 달력의 선택 칸과 같은 노란 칸 */
 .mc-day.sel{background:linear-gradient(180deg,#fdf0cf,#f8e6b8);border-color:var(--gold);box-shadow:0 0 0 2px rgba(201,162,74,.3)}
 .mc-day.sel .mc-num{color:#6b4c10}
+/* 미배정 예약이 있는 날 — 날짜 숫자에 빨간 원 테두리 + 우상단 빨간 동그라미(건수).
+   오늘(노란 선)·선택일(노란 칸)·이번 주간(연한 칸) 위에서도 빨강이 먼저 보이게 한다. */
+.mc-day.un .mc-num{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:20px;height:20px;border-radius:50%;border:1.8px solid var(--red);
+  background:#fff;color:var(--red)!important;font-weight:900;line-height:1;
+}
+.mc-day.un .mc-un{
+  position:absolute;top:1px;right:1px;min-width:12px;height:12px;padding:0 2px;
+  display:flex;align-items:center;justify-content:center;
+  border-radius:999px;background:var(--red);color:#fff;letter-spacing:-.03em;
+  font-size:7.5px;font-weight:900;line-height:1;box-shadow:0 0 0 1.5px #fff;
+}
+.mc-legend .sw.un{background:#fff;border:1.8px solid var(--red)}
 .mc-day:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
 .mc-legend{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:6px;font-size:9.5px;color:var(--muted)}
 .mc-legend .lg{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
@@ -579,6 +594,12 @@ body.dragging-active{user-select:none}
 .wday.today .wday-head{background:linear-gradient(180deg,#fdf4dd,#f9ecc9)}
 .wday-head .wd{font-size:9px;font-weight:800;color:var(--muted)}
 .wday-head .dd{font-size:12px;font-weight:900;letter-spacing:-.02em}
+/* 미배정이 있는 날 — 날짜 숫자 바로 옆 빨간 점 동그라미('금 11 ●').
+   숫자 안에 넣어 칸이 좁아 줄바꿈되거나 접힘(column) 모드에서 줄이 늘어나지 않게 한다. */
+.wday-head .dd .wd-un{
+  display:inline-block;width:6px;height:6px;margin-left:2px;border-radius:50%;
+  background:var(--red);box-shadow:0 0 0 1px #fff;vertical-align:middle;
+}
 .wday-head .wcount{margin-left:auto;font-size:8.5px;font-weight:800;color:var(--muted)}
 .wday.today .wday-body{background:#fffdf7}
 .wday-body{display:flex;flex-direction:column;gap:2px;padding:3px}
@@ -1307,6 +1328,8 @@ h4{font-size:12px;font-weight:800}
   .wday-head{padding:2px 1px;gap:0 2px}
   .wday-head .wd{font-size:8px;letter-spacing:-.05em}
   .wday-head .dd{font-size:11px}
+  /* 344px 접힘: 숫자 옆 빨간 점(5px)이 줄바꿈·밀림 없이 들어간다 */
+  .wday-head .dd .wd-un{width:5px;height:5px;margin-left:2px}
   .weekcal.collapsed .wday-head{padding:5px 1px}
   .weekcal.collapsed .wday-head .wc-count{font-size:7.5px;letter-spacing:-.07em}
   .weekcal.collapsed .wday-head .ob-badge{top:-3px;right:-3px;min-width:12px;height:12px;font-size:8px}
@@ -1797,6 +1820,9 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
   .mc-day{min-height:34px;border-radius:8px}
   .mc-day .mc-num{font-size:12px}
   .mc-day .mc-cnt{font-size:7.5px}
+  /* 344px 접힌 화면: 원·배지를 조금 줄이되 빨강은 그대로 선명하게 */
+  .mc-day.un .mc-num{width:17px;height:17px;border-width:1.6px}
+  .mc-day.un .mc-un{top:0;right:0;min-width:11px;height:11px;font-size:7px}
   .mc-legend{font-size:9px;gap:3px 8px;margin-top:5px}
   .ua-row{padding:7px 8px}
   .ua-name{font-size:12.5px}
