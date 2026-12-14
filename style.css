@@ -3757,3 +3757,18 @@ body.night .macrodroid-empty { background: #202a33; border-color: #2c3742; }
   .macrodroid-macro { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .macrodroid-macro-actions { justify-content: flex-end; }
 }
+
+/* 다산지앤지 홈브레인 — 세대 조명·콘센트·난방 직접 제어 */
+.hb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.hb-card { gap: 8px; padding: 13px 15px; }
+.hb-card[data-on="true"] { border-color: #cfe8e0; }
+.hb-card .thinq-titles h3 { font-size: 14px; }
+.hb-card .thinq-body { flex-direction: column; align-items: stretch; gap: 8px; }
+.hb-actions, .hb-card .thinq-actions { gap: 6px; flex-wrap: wrap; justify-content: flex-start; }
+.hb-temp { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hb-temp-value { font-size: 20px; font-weight: 800; letter-spacing: -.02em; color: var(--ink); }
+.hb-sub { margin: 0; font-size: 11.5px; color: var(--muted); }
+.hb-modes { display: flex; gap: 6px; flex-wrap: wrap; }
+.hb-modes .chip { min-height: 32px; padding: 0 11px; font-size: 12.5px; }
+body.night .hb-card[data-on="true"] { border-color: #24303a; }
+body.night .hb-temp-value { color: var(--ink); }
