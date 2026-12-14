@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="style.css?v=20261213j"></head>
+<link rel="stylesheet" href="style.css?v=20261214a"></head>
 <body>
 <!-- 모달이 키보드에 가리거나 오른쪽으로 삐져나가지 않게 — 실제로 보이는 화면 높이를 CSS 변수로 넘긴다.
      (태경님 2026-12-13, 어머님 폰 실사진: 키보드가 올라오면 '예약 추가' 창 아래 [닫기]가 가려졌다)
@@ -108,7 +108,27 @@
         </div>
         <!-- 월 바: 달(파란 바) + 지금 가운데에 놓인 날짜 기준 7일 범위 (12.08 ~ 12.14).
              스크롤하면 범위가 하루씩 따라 움직인다 (태경님 2026-12-12). -->
-        <div id="calMonthBar" class="cal-monthbar" aria-live="polite"><b>—</b><span id="calWeekRange" class="cal-weekrange"></span></div>
+        <!-- 접이식 월간 달력 (태경님 2026-12-14): 평소에는 이 한 줄(접힘)만 보여 주간 달력 높이를 가리지 않는다.
+             누르면 그 달 격자가 바로 아래에 펼쳐지고(‹ › 로 달 이동), 날짜를 누르면 아래 주간 달력이
+             그 날짜가 가운데 오는 주로 이동한 뒤 다시 접힌다. -->
+        <button id="calMonthBar" class="cal-monthbar" type="button" aria-expanded="false" aria-controls="monthCalPanel">
+          <span class="mc-ico" aria-hidden="true">📅</span><b>—</b><span id="calWeekRange" class="cal-weekrange"></span><span class="mc-chev" aria-hidden="true"></span>
+        </button>
+        <div id="monthCalPanel" class="monthcal" hidden>
+          <div class="mc-head">
+            <button id="monthCalPrev" class="nav-arrow" type="button" aria-label="이전 달">◀</button>
+            <span id="monthCalTitle" class="mc-title" aria-live="polite">—</span>
+            <button id="monthCalNext" class="nav-arrow" type="button" aria-label="다음 달">▶</button>
+            <button id="monthCalThis" class="mc-this" type="button" title="이번 달·오늘로 돌아가기">이번달</button>
+          </div>
+          <div class="mc-week" aria-hidden="true"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
+          <div id="monthCalGrid" class="mc-grid" role="group" aria-label="월간 달력 — 날짜를 누르면 아래 주간 달력이 그 날짜로 이동합니다"></div>
+          <div class="mc-legend">
+            <span class="lg"><i class="sw sel"></i>보고 있는 날짜</span>
+            <span class="lg"><i class="sw today"></i>오늘</span>
+            <span class="lg"><i class="sw week"></i>이번 주간</span>
+          </div>
+        </div>
         <!-- 날짜 스트립: 가로 스냅 스크롤 + 가운데 고정 선택 프레임(노란 박스).
              스크롤이 멈추면 프레임 안에 들어온 날짜가 자동 선택된다 (태경님 2026-12-12). -->
         <div class="weekstrip">
@@ -180,6 +200,9 @@
         <div class="un-block" id="unassignedCard">
           <div class="un-head">
             <b>미배정 <span id="unassignedCount" class="badge">0건</span></b>
+            <!-- 미배정이 1건 이상이면 건수 옆에 [배정] — 누르면 팝업에서 호실을 골라 바로 배정한다
+                 (태경님 2026-12-14). 0건이면 숨긴다. -->
+            <button id="unAssignOpenBtn" type="button" class="un-assign-btn" hidden title="미배정 예약을 팝업에서 바로 호실 배정">배정</button>
             <button id="addOpenBtn" type="button" class="btn-gold un-add" aria-label="예약 추가">＋<span class="btn-label"> 예약 추가</span></button>
             <span class="hint">카드를 빈 방에 놓으면 배정 · 손님 있는 방에 놓으면 겹쳐 넣기(2단·3단)</span>
           </div>
@@ -593,6 +616,21 @@
   </div>
 </div>
 
+<!-- 미배정 예약 배정 팝업 — 미배정 건수 옆 [배정] 버튼으로 열린다(태경님 2026-12-14).
+     미배정 예약마다 빈 호실 드롭다운(빈 방 → 1박 손님 이동 → 사용 중) + [배정] 버튼.
+     '오늘 일정'의 배정(assign-options.js)과 같은 규칙·같은 API(POST /api/bookings/:id/assign-room)를 쓴다. -->
+<div id="unAssignModal" class="modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="unAssignTitle">
+  <div class="modal-box ua-box">
+    <h3 id="unAssignTitle">미배정 예약 배정 <span id="unAssignTotal" class="ua-total">0건</span></h3>
+    <p class="hint">호실을 고르고 [배정]을 누르면 바로 그 방으로 들어갑니다. 빈 방이 먼저 나오고, 사용 중인 방은 겹쳐 넣기(2단·3단)입니다.</p>
+    <div id="unAssignMsg" class="ua-msg" hidden></div>
+    <div id="unAssignList" class="ua-list"></div>
+    <div class="form">
+      <button type="button" id="unAssignClose" class="btn-ghost">닫기</button>
+    </div>
+  </div>
+</div>
+
 <!-- 채널 파트너센터 직접 로그인 — noVNC 원격 화면(브리지와 같은 크롬 프로필).
      화면에서 사장님이 직접 로그인하면 쿠키가 브리지 프로필에 남는다.
      [로그인 완료 · 닫기] → POST /api/channels/manual-login/stop { sync:true } → 브리지 재개 + 그 채널 sync 1회. -->
@@ -655,19 +693,19 @@
   </div>
 </div>
 
-<script src="dayuse-time.js?v=20261213j"></script>
-<script src="unassigned-filter.js?v=20261213j"></script>
-<script src="business-day.js?v=20261213j"></script>
-<script src="board-meta.js?v=20261213j"></script>
-<script src="room-card.js?v=20261213j"></script>
-<script src="checkout-extension.js?v=20261213j"></script>
-<script src="daily-view.js?v=20261213j"></script>
-<script src="assign-options.js?v=20261213j"></script>
-<script src="rules-view.js?v=20261213j"></script>
-<script src="competitors-view.js?v=20261213j"></script>
-<script src="calendar-events-view.js?v=20261213j"></script>
-<script src="memo-view.js?v=20261213j"></script>
-<script src="drag-edge-scroll.js?v=20261213j"></script>
-<script src="touch-dnd.js?v=20261213j"></script>
-<script src="app.js?v=20261213j"></script></body>
+<script src="dayuse-time.js?v=20261214a"></script>
+<script src="unassigned-filter.js?v=20261214a"></script>
+<script src="business-day.js?v=20261214a"></script>
+<script src="board-meta.js?v=20261214a"></script>
+<script src="room-card.js?v=20261214a"></script>
+<script src="checkout-extension.js?v=20261214a"></script>
+<script src="daily-view.js?v=20261214a"></script>
+<script src="assign-options.js?v=20261214a"></script>
+<script src="rules-view.js?v=20261214a"></script>
+<script src="competitors-view.js?v=20261214a"></script>
+<script src="calendar-events-view.js?v=20261214a"></script>
+<script src="memo-view.js?v=20261214a"></script>
+<script src="drag-edge-scroll.js?v=20261214a"></script>
+<script src="touch-dnd.js?v=20261214a"></script>
+<script src="app.js?v=20261214a"></script></body>
 </html>

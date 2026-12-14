@@ -1213,6 +1213,7 @@ function renderUnassigned() {
   const day = baseDate || todayStr;
   const list = unassignedOn(day);
   const n = list.length, other = unassigned.length - n;
+  syncUnAssignButton(); // 미배정 1건 이상이면 건수 옆 [배정] 버튼을 보인다
   const block = $('#unassignedCard');
   const empty = n === 0;
   // 미배정 0건이면 섹션을 슬림하게(태경님: "한 줄로, 칸을 작게 — 메모까지 너무 내려야 된다")
@@ -1289,14 +1290,145 @@ function showAssignMsg(text, isErr) {
   el.style.display = 'block';
   el.textContent = text;
   el.style.borderColor = isErr ? '#ef9a9a' : '#a5d6a7';
-  // [오늘 일정]에서 바로 배정할 때는 그 자리에서도 같은 안내가 보이게 한다
-  // (호실 카드판의 안내 줄은 화면 아래쪽이라 오늘 일정에서 배정하면 안 보인다).
+  // [오늘 일정]·미배정 팝업에서 바로 배정할 때는 그 자리에서도 같은 안내가 보이게 한다
+  // (호실 카드판의 안내 줄은 화면 아래쪽이라 팝업/일정에서 배정하면 안 보인다).
   const dm = $('#dailyMsg');
   if (dm) {
     dm.style.display = 'block';
     dm.textContent = text;
     dm.classList.toggle('err', !!isErr);
   }
+  unAssignShowMsg(text, isErr);
+}
+
+// ---- 미배정 예약 배정 팝업 (태경님 2026-12-14) -------------------------------
+// "미배정이 있는 경우 아래 미배정 건수 옆에 버튼을 만들고, 버튼을 누르면 팝업창이 떠서
+//  거기서 미배정을 일간 캘린더처럼 드롭다운을 넣어 배정해 줄 수 있게 하자"
+//  - [배정] 버튼은 미배정이 1건 이상일 때만 보인다(syncUnAssignButton).
+//  - 팝업에는 미배정 예약마다 '빈 호실 드롭다운 + [배정]' — 오늘 일정의 배정과 같은
+//    assign-options.js 규칙(빈 방 → 1박 손님 이동 → 사용 중)과 같은 API를 쓴다.
+//  - 배정하면 카드판·주간달력·월간달력이 바로 갱신되고, 팝업 목록은 남은 미배정만 보여 준다.
+function unAssignShowMsg(text, isErr) {
+  const el = $('#unAssignMsg');
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.classList.toggle('err', !!isErr);
+}
+// 미배정 건수 옆 [배정] 버튼 — 1건 이상일 때만 보인다
+function syncUnAssignButton() {
+  const btn = $('#unAssignOpenBtn');
+  if (!btn) return;
+  const n = Array.isArray(unassigned) ? unassigned.length : 0;
+  btn.hidden = n === 0;
+  btn.title = n
+    ? `미배정 ${n}건 — 팝업에서 호실을 골라 바로 배정`
+    : '미배정 없음';
+}
+// 팝업 한 율: 이름·채널·상품/날짜 + 빈 호실 드롭다운 + [배정]
+function unAssignRowHtml(u) {
+  const info = AssignOptions ? AssignOptions.roomChoices({ booking: u, rooms, bookings }) : null;
+  const groups = (info && info.groups) || [];
+  const free = info ? (info.counts.free || 0) : 0;
+  const typeLabel = typeId => (types.find(t => t.id === typeId) || {}).name || '';
+  const isDay = u.kind === 'dayuse' || u.stayType === '대실';
+  const typeName = isDay ? '대실' : (u.typeId ? ((types.find(t => t.id === u.typeId) || {}).name || u.typeId) : '');
+  const timeText = isDay ? dayuseTimeLabel(u) : '';
+  const inD = u.checkIn ? `${Number(u.checkIn.slice(5, 7))}/${Number(u.checkIn.slice(8))}` : '';
+  const outD = u.checkOut ? `${Number(u.checkOut.slice(5, 7))}/${Number(u.checkOut.slice(8))}` : '';
+  const dateStr = inD ? inD + (outD && outD !== inD ? '–' + outD : '') : '날짜 미정';
+  const meta = [typeName, timeText, dateStr].filter(Boolean).join(' · ');
+  const id = escHtml(u.id);
+  const name = escHtml(guestDisplay(u.guestName) || u.title || '미배정');
+  const pick = groups.length
+    ? `<select class="ua-sel" data-ua-sel="${id}" aria-label="${escHtml((guestDisplay(u.guestName) || u.title || '미배정') + ' 배정할 호실 선택')}">
+        <option value="">${free ? `빈 방 ${free}실 — 호실 선택` : '호실 선택'}</option>
+        ${AssignOptions.selectOptionsHtml(info, { typeLabel })}
+      </select>
+      <button type="button" class="ua-go" data-ua-go="${id}" title="고른 호실로 바로 배정">배정</button>`
+    : '<span class="ua-none">배정할 수 있는 호실이 없습니다.</span>';
+  return `<article class="ua-row" data-uid="${id}">
+    <div class="ua-top"><span class="ua-name">${name}</span><span class="ua-ch ${chBadgeClass(u.channel)}" title="${escHtml(chName(u.channel))}">${escHtml(chFull(u.channel))}</span></div>
+    <div class="ua-meta">${escHtml(meta)}</div>
+    <div class="ua-pick">${pick}</div>
+  </article>`;
+}
+// 팝업 목록 — 전체 미배정(날짜 순). 잔여 0건이면 안내만 남긴다.
+function renderUnAssignModal() {
+  const list = $('#unAssignList'), total = $('#unAssignTotal');
+  if (!list) return;
+  const items = (Array.isArray(unassigned) ? unassigned.slice() : [])
+    .sort((a, b) => String(a.checkIn || '').localeCompare(String(b.checkIn || ''))
+      || String(guestDisplay(a.guestName) || '').localeCompare(String(guestDisplay(b.guestName) || ''), 'ko'));
+  if (total) total.textContent = items.length + '건';
+  list.innerHTML = items.length
+    ? items.map(unAssignRowHtml).join('')
+    : '<div class="ua-empty">미배정 예약이 없습니다. 모두 배정됐어요.</div>';
+}
+function openUnAssignModal() {
+  const modal = $('#unAssignModal');
+  if (!modal) return;
+  unAssignShowMsg('');
+  renderUnAssignModal();
+  modal.style.display = 'flex';
+}
+function closeUnAssignModal() {
+  const modal = $('#unAssignModal');
+  if (modal) modal.style.display = 'none';
+}
+// [배정] — 고른 호실 상태(빈 방/사용 중/1박 이동)에 맞춰 기존 배정 API로 보낸다
+// (호실 카드판·오늘 일정과 같은 길: POST /api/bookings/:id/assign-room).
+async function unAssignGo(id) {
+  const u = unassigned.find(x => x.id === id);
+  const row = document.querySelector(`#unAssignList .ua-row[data-uid="${id}"]`);
+  if (!u) { renderUnAssignModal(); return syncUnAssignButton(); }
+  const sel = row ? row.querySelector('.ua-sel') : null;
+  const roomId = sel ? sel.value : '';
+  if (!roomId) {
+    unAssignShowMsg('배정할 호실을 먼저 선택해 주세요.', true);
+    if (sel) sel.focus();
+    return;
+  }
+  const opt = sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0] : null;
+  const state = opt ? opt.dataset.state : '';
+  const go = row ? row.querySelector('.ua-go') : null;
+  if (go) go.disabled = true;
+  const before = unassigned.length;
+  unAssignShowMsg('');
+  await assignRoom(id, roomId, { stack: state === 'busy' });
+  // assignRoom이 끝나면 loadAll이 돌아 카드판·주간/월간 달력이 이미 갱신돼 있다.
+  const left = unassigned.length;
+  syncUnAssignButton();
+  renderUnAssignModal();
+  if (left < before) {
+    unAssignShowMsg(left ? `배정 완료 — 남은 미배정 ${left}건` : '배정 완료 — 미배정이 모두 배정됐습니다. 팝업을 닫아도 됩니다.', false);
+  }
+}
+function initUnAssignModal() {
+  const openBtn = $('#unAssignOpenBtn');
+  if (openBtn) openBtn.onclick = openUnAssignModal;
+  const closeBtn = $('#unAssignClose');
+  if (closeBtn) closeBtn.onclick = closeUnAssignModal;
+  const modal = $('#unAssignModal');
+  if (modal) modal.onclick = (e) => { if (e.target === modal) closeUnAssignModal(); };
+  const list = $('#unAssignList');
+  if (!list || list.dataset.uaBound) return;
+  list.dataset.uaBound = '1';
+  // 목록은 다시 그릴 때 innerHTML로 갈아 끼우므로 클릭은 목록 한 곳에서 받는다.
+  list.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-ua-go]');
+    if (!go) return;
+    e.preventDefault();
+    unAssignGo(go.dataset.uaGo);
+  });
+  // 호실을 고르면 [배정]을 진하게 — 아직 안 고르면 흐리게 둔다.
+  list.addEventListener('change', (e) => {
+    const sel = e.target.closest('.ua-sel');
+    if (!sel) return;
+    const row = sel.closest('.ua-row');
+    const go = row ? row.querySelector('.ua-go') : null;
+    if (go) go.classList.toggle('ready', !!sel.value);
+  });
 }
 
 // ---- 호실 연장 (태경님 2026-12-11) ------------------------------------------
@@ -1504,6 +1636,7 @@ function initExtendBar() {
 initExtendBar();
 initUnassignedDropTarget();
 initTrashZone();
+initUnAssignModal();
 async function assignRoom(id, roomId, opts = {}) {
   const u = unassigned.find(x => x.id === id);
   if (!u) return;
@@ -2159,6 +2292,8 @@ function renderWeekly(opts) {
   });
   if (!o.keepScroll && !scrollSelecting) centerSelectedDay();
   updateMonthBar();
+  // 월간 달력이 펼쳐져 있으면 예약·날짜가 바뀔 때 그 격자도 같은 값으로 다시 그린다
+  if (monthCalOpen) renderMonthCal();
   // (예약·객실 요약 줄은 없앴다 — 핵심 정보만 남긴다. 태경님 2026-12-12)
   // 타입별 잔여 (기준일): 대실 포함 — 헤더 '잔여'와 같은 기준
   const typeChips = types.map(t => {
@@ -2426,6 +2561,24 @@ function renderBoard() {
 // 날짜 칸 바로 위에 화면에 보이는 주(날짜)의 달을 크게 보여 준다.
 // 좌우로 넘기면 12월 → 12월·1월처럼 자연스럽게 바뀐다.
 let weekDates = [];
+// 접이식 월간 달력 상태 — updateMonthBar가 읽으므로 여기서 먼저 선언한다.
+// (var: 스크립트 초기화 중 renderWeekly가 먼저 돌아도 TDZ 없이 '접힘'으로 읽힌다)
+var monthCalOpen = false;   // 격자가 펼쳐져 있나(기본은 접힘)
+var monthCalMonth = null;   // 격자가 보여 주는 달 'YYYY-MM'
+// '2026-12' → '2026년 12월'
+function monthTitle(month) {
+  const s = String(month || '');
+  const y = Number(s.slice(0, 4)), m = Number(s.slice(5, 7));
+  return (y && m) ? `${y}년 ${m}월` : '—';
+}
+function monthOfDay(day) { return String(day || '').slice(0, 7); }
+// '2026-12' 에 n달을 더한다(1월 → 12월 넘김 처리)
+function monthAdd(month, n) {
+  const y = Number(String(month).slice(0, 4)), m = Number(String(month).slice(5, 7));
+  if (!y || !m) return monthOfDay(baseDate || todayStr || todayLocal());
+  const d = new Date(y, (m - 1) + Number(n || 0), 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
 // '12.08' — 월 바 오른쪽 주간 범위 표기
 function mdDot(day) {
   const s = String(day || '');
@@ -2436,6 +2589,18 @@ function mdDot(day) {
 function updateMonthBar() {
   const bar = $('#calMonthBar'), cal = $('#calendar');
   if (!bar || !cal) return;
+  const b = bar.querySelector('b');
+  const range = $('#calWeekRange');
+  bar.classList.toggle('mc-open', monthCalOpen);
+  // 월간 달력이 펼쳐져 있으면 바에는 그 달을 크게 쓴다(격자와 같은 달을 가리키게).
+  if (monthCalOpen) {
+    const label = monthTitle(monthCalMonth || monthOfDay(baseDate || todayStr));
+    if (b) b.textContent = label; else bar.textContent = label;
+    bar.classList.remove('multi');
+    if (range) range.textContent = '';
+    bar.title = '월간 달력 접기';
+    return;
+  }
   const center = dayAtStripCenter() || baseDate;
   const cr = cal.getBoundingClientRect();
   const visible = [];
@@ -2446,14 +2611,96 @@ function updateMonthBar() {
   const dates = center ? dateList(addDays(center, -3), 7) : (visible.length ? visible : weekDates);
   const text = (BoardMeta && BoardMeta.monthBarText) ? BoardMeta.monthBarText(dates) : '';
   const label = text || '—';
-  const b = bar.querySelector('b');
   if (b) b.textContent = label; else bar.textContent = label;
   bar.classList.toggle('multi', label.includes('·'));
   const rangeText = center ? `(${mdDot(addDays(center, -3))} ~ ${mdDot(addDays(center, 3))})` : '';
-  const range = $('#calWeekRange');
   if (range) range.textContent = rangeText;
   bar.title = label === '—' ? '달력 월' : `주간 범위: ${rangeText || label}`;
 }
+
+// ---- 접이식 월간 달력 (태경님 2026-12-14) -----------------------------------
+// "해밀에 예약관리창 주간달력 위에 접은 상태로 월간달력도 넣어두자.
+//  월간달력에서 해당일을 누르면 아래 주간달력에서 그 주차의 그날짜로 가게 해줘"
+//  - 기본은 접힘: 월 바 한 줄(📅 2026년 12월 ▾)만 보여 주간 달력 높이를 가리지 않는다.
+//  - 펽치면 일~토 격자 + ◀ ▶ 달 이동. 오늘(노란 선) · 지금 보고 있는 날짜(노란 칸) ·
+//    그 날짜가 가운데 오는 7일(연한 칸)을 서로 다르게 보여 준다.
+//  - 날짜를 누르면 아래 주간 달력이 그 날짜를 가운데 두는 주로 즉시 이동하고 격자는 다시 접힌다.
+//    (달을 몇 번씩 넘겨도 보이게 주간 달력 범위는 ensureCalRange가 따라 늘린다.)
+function monthDayCount(day) {
+  return bookings.filter(b => b.status === 'confirmed' && occupiesOn(b, day)).length;
+}
+function renderMonthCal() {
+  const grid = $('#monthCalGrid'), title = $('#monthCalTitle');
+  if (!grid) return;
+  const today = todayStr || todayLocal();
+  const sel = baseDate || today;
+  if (!/^\d{4}-\d{2}$/.test(String(monthCalMonth || ''))) monthCalMonth = monthOfDay(sel);
+  const [yy, mm] = monthCalMonth.split('-').map(Number);
+  if (title) title.textContent = monthTitle(monthCalMonth);
+  const firstWd = new Date(yy, mm - 1, 1).getDay();
+  const lastDay = new Date(yy, mm, 0).getDate();
+  const weekFrom = addDays(sel, -3), weekTo = addDays(sel, 3);
+  const cells = [];
+  for (let i = 0; i < firstWd; i++) cells.push('<span class="mc-day blank" aria-hidden="true"></span>');
+  for (let d = 1; d <= lastDay; d++) {
+    const day = `${monthCalMonth}-${String(d).padStart(2, '0')}`;
+    const wd = new Date(yy, mm - 1, d).getDay();
+    const cnt = monthDayCount(day);
+    const cls = ['mc-day'];
+    if (wd === 0) cls.push('wd0');
+    if (wd === 6) cls.push('wd6');
+    if (day >= weekFrom && day <= weekTo) cls.push('inweek');
+    if (day === today) cls.push('today');
+    if (day === sel) cls.push('sel');
+    const label = `${mm}월 ${d}일 ${weekdayOf(day)}요일${cnt ? ` · 예약 ${cnt}건` : ' · 예약 없음'} — 주간 달력에서 이 날짜 보기`;
+    cells.push(`<button type="button" class="${cls.join(' ')}" data-day="${day}" aria-label="${escHtml(label)}" title="${escHtml(label)}"${day === sel ? ' aria-current="date"' : ''}><span class="mc-num">${d}</span><span class="mc-cnt${cnt ? '' : ' empty'}">${cnt || 0}</span></button>`);
+  }
+  // 마지막 주를 7칸으로 채워 줄 높이를 일정하게 — 빈 칸은 눌리지 않는다
+  while (cells.length % 7) cells.push('<span class="mc-day blank" aria-hidden="true"></span>');
+  grid.innerHTML = cells.join('');
+  grid.querySelectorAll('button.mc-day').forEach(btn => { btn.onclick = () => pickMonthDay(btn.dataset.day); });
+}
+function setMonthCalOpen(on) {
+  monthCalOpen = !!on;
+  const bar = $('#calMonthBar'), panel = $('#monthCalPanel');
+  if (panel) panel.hidden = !monthCalOpen;
+  if (bar) {
+    bar.setAttribute('aria-expanded', String(monthCalOpen));
+    bar.title = monthCalOpen ? '월간 달력 접기' : '월간 달력 펼치기 — 눌러서 한 달 보기';
+  }
+  // 펽칠 때는 지금 보고 있는 날짜(없으면 오늘)의 달부터 — 주간 달력과 눈이 같은 달을 본다
+  if (monthCalOpen) {
+    monthCalMonth = monthOfDay(baseDate || todayStr || todayLocal());
+    renderMonthCal();
+  }
+  updateMonthBar();
+  if (monthCalOpen && panel && panel.scrollIntoView) {
+    setTimeout(() => panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 30);
+  }
+}
+// 월간 달력에서 날짜를 누름 — 아래 주간 달력이 그 날짜를 가운데 두는 주로 이동한다.
+function pickMonthDay(day) {
+  if (!day) return;
+  scrollSelecting = true;                       // 스트립 스크롤 감시가 다시 기준일을 바꾸지 않게
+  try { setBaseDate(day); } finally { scrollSelecting = false; }
+  // 먼 달에서 건너오면 스트립이 좌우로 늘어난다(extendCalendar). 부드러운 이동 중에 늘어나면
+  // 목표 좌표가 어긋나 엉뚱한 날이 선택되므로, 월간달력에서는 한 번에 재운다(좌표가 정확).
+  centerSelectedDay();
+  setMonthCalOpen(false);
+  updateMonthBar();
+  // 격자가 접혀 화면이 줄어도 주간 달력이 보이게 — 필요한 만큼만 굴린다
+  const cal = $('#calendar');
+  if (cal && cal.scrollIntoView) setTimeout(() => { try { cal.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) { /* 무시 */ } }, 40);
+}
+$('#calMonthBar').onclick = () => setMonthCalOpen(!monthCalOpen);
+$('#monthCalPrev').onclick = (e) => { e.stopPropagation(); monthCalMonth = monthAdd(monthCalMonth || monthOfDay(baseDate), -1); renderMonthCal(); updateMonthBar(); };
+$('#monthCalNext').onclick = (e) => { e.stopPropagation(); monthCalMonth = monthAdd(monthCalMonth || monthOfDay(baseDate), 1); renderMonthCal(); updateMonthBar(); };
+$('#monthCalThis').onclick = (e) => {
+  e.stopPropagation();
+  monthCalMonth = monthOfDay(todayStr || todayLocal());
+  renderMonthCal(); updateMonthBar();
+};
+
 let monthBarRaf = 0;
 let calSnapTimer = 0;
 // 좌우 끝에 닿으면 4주씩 더 그려 붙인다 — 끝이 없으니 1월·2월·3월이든 계속 넘겨 볼 수 있다.

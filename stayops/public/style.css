@@ -260,6 +260,67 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
 .cal-weekrange:empty{display:none}
 .cal-monthbar.multi{font-size:13px}
 
+/* ---------- 접이식 월간 달력 (태경님 2026-12-14) --------------------------------
+   주간 달력 바로 위의 월 바가 그대로 토글이다. 기본은 접힘(이 한 줄뿐)이라
+   주간 달력 높이를 가리지 않는다. 누르면 그 달 격자가 바로 아래에 펼쳐진다. */
+#calMonthBar{
+  width:100%;box-sizing:border-box;border:0;text-align:left;cursor:pointer;font-family:inherit;
+  padding-right:32px;position:relative;
+}
+#calMonthBar::before{content:none}   /* 쉐브론과 겹치지 않게 옛 파란 막대는 뺍다 */
+.cal-monthbar .mc-ico{font-size:14px;line-height:1;flex:none}
+.cal-monthbar .mc-chev{
+  position:absolute;right:12px;top:50%;margin-top:-3px;flex:none;width:0;height:0;
+  border-left:5px solid transparent;border-right:5px solid transparent;border-top:6px solid #dbeafe;
+  transition:transform .18s ease;
+}
+.cal-monthbar.mc-open .mc-chev{transform:rotate(180deg)}
+.monthcal{
+  margin:0 0 8px;padding:8px 9px 7px;border:1px solid var(--line);border-radius:12px;
+  background:#fff;min-width:0;max-width:100%;overflow:hidden;
+  box-shadow:0 6px 16px -16px rgba(16,24,40,.5);
+}
+.monthcal[hidden]{display:none}
+.mc-head{display:flex;align-items:center;gap:6px;margin-bottom:6px;min-width:0}
+.mc-head .nav-arrow{width:28px;height:28px;font-size:12px;flex:none;padding:0}
+.mc-title{font-size:14px;font-weight:900;letter-spacing:-.01em;white-space:nowrap;text-align:center;min-width:84px}
+.mc-this{
+  margin-left:auto;flex:none;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);
+  border-radius:999px;padding:3px 9px;font-family:inherit;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;
+}
+.mc-this:hover{background:var(--surface-2)}
+.mc-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;margin-bottom:3px}
+.mc-week span{text-align:center;font-size:10px;font-weight:800;color:var(--muted)}
+.mc-week span:first-child{color:var(--red)}
+.mc-week span:last-child{color:#2563eb}
+.mc-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;min-width:0}
+.mc-day{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+  min-height:38px;min-width:0;padding:2px 0;border:1px solid transparent;border-radius:9px;
+  background:var(--surface-2);color:var(--ink);font-family:inherit;font-size:12px;font-weight:800;
+  line-height:1.1;cursor:pointer;
+}
+.mc-day.blank{background:transparent;border-color:transparent;cursor:default;pointer-events:none}
+.mc-day .mc-num{font-size:12.5px;font-weight:800}
+.mc-day .mc-cnt{font-size:8px;font-weight:900;color:#8a6a1f;letter-spacing:-.03em;line-height:1}
+.mc-day .mc-cnt.empty{visibility:hidden}
+.mc-day.wd0 .mc-num{color:var(--red)}
+.mc-day.wd6 .mc-num{color:#2563eb}
+/* 지금 주간 달력이 보여 주는 7일(선택일 기준 -3~+3) — 연한 색 */
+.mc-day.inweek{background:#f8f0db;border-color:#eadcba}
+/* 오늘 — 노란 선만 */
+.mc-day.today{box-shadow:inset 0 0 0 1.5px var(--gold)}
+/* 지금 보고 있는 날짜 — 주간 달력의 선택 칸과 같은 노란 칸 */
+.mc-day.sel{background:linear-gradient(180deg,#fdf0cf,#f8e6b8);border-color:var(--gold);box-shadow:0 0 0 2px rgba(201,162,74,.3)}
+.mc-day.sel .mc-num{color:#6b4c10}
+.mc-day:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
+.mc-legend{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:6px;font-size:9.5px;color:var(--muted)}
+.mc-legend .lg{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.mc-legend .sw{width:9px;height:9px;border-radius:3px;display:inline-block;flex:none}
+.mc-legend .sw.sel{background:linear-gradient(180deg,#fdf0cf,#f8e6b8);border:1px solid var(--gold)}
+.mc-legend .sw.today{background:#fff;box-shadow:inset 0 0 0 1.5px var(--gold)}
+.mc-legend .sw.week{background:#f8f0db;border:1px solid #eadcba}
+
 /* 타입별 잔여 칩 */
 .type-remain{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 10px}
 .type-remain .chip{background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700;color:var(--ink-2)}
@@ -838,6 +899,50 @@ body.dragging-active{user-select:none}
 .un-ch.ch-cash{background:#6B7280}
 .un-ch.ch-card{background:#6B7280}
 .un-ch.ch-google{background:#4285F4}
+
+/* ---------- 미배정 배정 팝업 (태경님 2026-12-14) -------------------------------
+   미배정 건수 옆 [배정] → 팝업에서 예약마다 빈 호실 드롭다운 + [배정].
+   좁은 폰(344~390px)에서도 드롭다운과 버튼이 한 줄에 들어가고 가로로 넘치지 않는다. */
+.un-assign-btn{
+  flex:none;display:inline-flex;align-items:center;gap:3px;
+  border:1px solid #e3c98f;background:#fffaf0;color:#7a5b12;border-radius:999px;
+  padding:3px 10px;font-family:inherit;font-size:11.5px;font-weight:900;cursor:pointer;white-space:nowrap;
+}
+.un-assign-btn:hover{background:#fff3d6;border-color:var(--gold)}
+.un-assign-btn[hidden]{display:none}
+.ua-box{max-width:min(520px,100%)}
+.ua-total{font-size:12px;font-weight:800;color:var(--muted);margin-left:4px}
+.ua-list{display:flex;flex-direction:column;gap:7px;margin-top:10px;min-width:0}
+.ua-row{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:8px 9px;min-width:0;max-width:100%;box-sizing:border-box}
+.ua-top{display:flex;align-items:center;gap:5px;min-width:0}
+.ua-name{font-size:13px;font-weight:900;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ua-ch{flex:none;font-size:9.5px;font-weight:900;line-height:1.5;padding:0 5px;border-radius:5px;color:#fff;white-space:nowrap;box-shadow:inset 0 1px 0 rgba(255,255,255,.28)}
+.ua-ch.ch-nol{background:#1E88E5}
+.ua-ch.ch-yeogi{background:#E53935}
+.ua-ch.ch-agoda{background:#7E57C2}
+.ua-ch.ch-kkulstay{background:#EAB308;color:#3A2A00}
+.ua-ch.ch-naver{background:#03C75A}
+.ua-ch.ch-cash{background:#6B7280}
+.ua-ch.ch-card{background:#6B7280}
+.ua-ch.ch-google{background:#4285F4}
+.ua-meta{margin-top:2px;font-size:11px;font-weight:700;color:var(--muted);overflow-wrap:anywhere}
+.ua-pick{display:flex;align-items:center;gap:6px;margin-top:6px;min-width:0;max-width:100%}
+.ua-sel{
+  flex:1 1 auto;min-width:0;max-width:100%;box-sizing:border-box;
+  border:1px solid var(--line-strong);border-radius:9px;background:#fff;color:var(--ink);
+  padding:7px 8px;font-family:inherit;font-size:12.5px;font-weight:700;
+}
+.ua-go{
+  flex:none;border:1px solid var(--gold);background:#fffaf0;color:#7a5b12;border-radius:9px;
+  padding:7px 12px;font-family:inherit;font-size:12px;font-weight:900;cursor:pointer;white-space:nowrap;
+}
+.ua-go.ready{background:linear-gradient(145deg,#d8b45e,var(--gold) 60%,#b28a32);border-color:transparent;color:#172033}
+.ua-go:disabled{opacity:.5;cursor:progress}
+.ua-none{font-size:11.5px;font-weight:700;color:#a5550d}
+.ua-empty{padding:16px 4px;text-align:center;font-size:12.5px;font-weight:700;color:var(--muted)}
+.ua-msg{margin-top:9px;font-size:11.5px;font-weight:800;color:#146b45;background:var(--green-bg);border:1px solid var(--green-line);border-radius:9px;padding:5px 8px}
+.ua-msg[hidden]{display:none}
+.ua-msg.err{color:#a92b2b;background:#fdeaea;border-color:#f3b9b9}
 .un-meta{font-size:10px;color:var(--ink-2);font-weight:700;line-height:1.35;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 연박 + 빈 방 없음일 때만 뜨는 작은 자동 배정 버튼 */
@@ -1678,6 +1783,35 @@ body.large-text-mode .ce-meta,body.large-text-mode .ce-badge{font-size:12px}
 .dayuse-time input[type="time"]{flex:1;min-width:0;width:auto;text-align:center;font-weight:800;letter-spacing:.02em}
 .dayuse-time-sep{font-weight:800;color:var(--ink-2)}
 .dayuse-hint{margin-top:2px}
+
+/* ---------- 접이식 월간 달력 · 미배정 배정 팝업 — 좁은 폰 (2026-12-14) ----------
+   폴드7 접힘(344~390px)에서 격자 7칸과 드롭다운이 한 줄에 들어가고, 가로로 넘치지 않게
+   여백·글씨만 한 단계 줄인다. 칸은 7등분(minmax(0,1fr))이라 폭이 모자라면 같이 줄어든다. */
+@media (max-width:480px){
+  .monthcal{padding:7px 6px 6px;margin-bottom:7px}
+  .mc-head{gap:5px;margin-bottom:5px}
+  .mc-head .nav-arrow{width:26px;height:26px;font-size:11px}
+  .mc-title{font-size:13px;min-width:76px}
+  .mc-this{padding:2px 8px;font-size:10.5px}
+  .mc-week,.mc-grid{gap:2px}
+  .mc-day{min-height:34px;border-radius:8px}
+  .mc-day .mc-num{font-size:12px}
+  .mc-day .mc-cnt{font-size:7.5px}
+  .mc-legend{font-size:9px;gap:3px 8px;margin-top:5px}
+  .ua-row{padding:7px 8px}
+  .ua-name{font-size:12.5px}
+  .ua-sel{font-size:12px;padding:6px 7px}
+  .ua-go{padding:6px 10px;font-size:11.5px}
+}
+@media (max-width:380px){
+  .mc-day{min-height:31px}
+  .mc-day .mc-num{font-size:11.5px}
+  .ua-pick{gap:5px}
+}
+/* 큰글씨 모드에서도 월간 격자·팝업 드롭다운이 겹치지 않게 칸을 조금 키운다 */
+body.large-text-mode .mc-day{min-height:40px}
+body.large-text-mode .mc-day .mc-cnt{font-size:9px}
+body.large-text-mode .ua-sel,body.large-text-mode .ua-go{font-size:13px}
 
 /* ---------- 좁은 폰(≤480px) — 4열 호실 카드·연장 칩 겹침·잘림 방지 (2026-12-13) ----------
    어머님 폰 실사진(camera-7e3e8666…): 301·302·305·306 에서 '여기어때' 배지가 호실 번호를 덮고,
