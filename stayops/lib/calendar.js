@@ -19,12 +19,104 @@
 // lib/adapters.js의 GoogleCalendarAdapter 스텁에 있다 (토큰 없음).
 
 const CHANNEL_BY_CODE = { '때': 'yeogi', '야': 'nol', '아': 'agoda', '꿀': 'kkulstay', '네': 'naver', '현': 'cash', '카': 'card' };
+// 괄호 안에 코드 대신 채널 이름을 적어 둔 제목도 있다(예: "501대실-현카3,5만 김기섭(야놀)").
+// 글자 수가 정해진 코드와 달리 이름은 여러 글자라, 괄호 안이 이 표와 '똑같을 때'만 채널로 본다.
+const CHANNEL_WORDS = {
+  '야놀': 'nol', '야놀자': 'nol', '놀': 'nol',
+  '여기어때': 'yeogi', '여기': 'yeogi',
+  '아고다': 'agoda', '꿀스테이': 'kkulstay', '꿀': 'kkulstay',
+  '네이버': 'naver', '현금': 'cash', '카드': 'card',
+};
+function channelCodeOfParenText(text) {
+  const key = String(text == null ? '' : text).trim();
+  if (!key) return null;
+  if (CHANNEL_BY_CODE[key]) return key;
+  return CHANNEL_WORDS[key] ? key : null;
+}
 // 캘린더 제목에 쓰는 코드는 기존 그대로: 현금결제는 (현), 카드결제는 (카).
 // 옛 '직접/전화'(manual) 예약은 현금으로 적어 둔다(채널 자체는 더 이상 쓰지 않는다).
 const CODE_BY_CHANNEL = { yeogi: '때', nol: '야', agoda: '아', kkulstay: '꿀', naver: '네', cash: '현', card: '카', manual: '현', direct: '현' };
 // 채널 표기가 없는 현장·전화 예약의 분류 — 제목/이름에 '카드'가 있으면 카드, 아니면 현금.
 function channelFromText(text) {
   return /카드/.test(String(text == null ? '' : text)) ? 'card' : 'cash';
+}
+// 괄호 안 코드(또는 채널 이름) → 채널 id. CHANNEL_BY_CODE 우선, 없으면 CHANNEL_WORDS.
+function channelFromCode(code) {
+  const key = channelCodeOfParenText(code);
+  return CHANNEL_BY_CODE[key] || CHANNEL_WORDS[key] || null;
+}
+
+// ---- 제목 꼬리(이름 + (채널) + 도/차 + 시간·메모) ---------------------------------
+// 실제 캘린더 제목에는 괄호 채널 코드 뒤에 시간·메모가 그대로 붙는다(태경님 2026-12-15):
+//   "301디럭스-심지윤(야)도 21시"  "305디럭스-이혜린(때)차21시"  "306디럭스-황수빈(야)도21시"
+//   "502디럭스-이다영(때)도 3시간연장 카드2,0결재완료"  "305디럭스-이진원(야)도(1인추가)"
+// 예전 정규식은 이 꼬리를 이름 하나로 통째로 삼켜(channelCode 없음) 채널을 "현금"으로 적었다.
+// 그래서 이름 바로 뒤 **첫 번째 채널 괄호**를 먼저 떼어 내고, 남은 글자에서 도/차와 시간대를
+// 읽는다. 괄호 뒤에 남는 글자(21시·미리입실·1인추가 등)는 메모라 채널·시간에 쓰지 않는다.
+// (채널 괄호가 없는 제목은 예전 규칙 그대로 읽는다 — 이름에 '카드' 등이 붙은 수기 제목.)
+const CODE_PAREN_RE = /\(([^()]{1,8})\)/g;
+// 시간대: '15-20' · '18:30-23:30' · '15시30-20시30' · '20시30-25시'
+const TAIL_TIME_RE = /^\s*(\d{1,2})\s*(?:시|:)?\s*(\d{2})?\s*[-–—~]\s*(\d{1,2})\s*(?:시|:)?\s*(\d{2})?/;
+const LEGACY_TAIL_RE = /^(.+?)(도|차)?(?:\s+(\d{1,2})(?::(\d{2}))?\s*[-–—~]\s*(\d{1,2})(?::(\d{2}))?)?$/;
+
+// 제목 꼬리에서 첫 번째 채널 괄호를 찾는다 — 괄호 안이 채널 코드·채널 이름일 때만.
+//   "최우혁(3809-7252)카드5.5만"의 (3809-7252)나 "김(15시30-22시30)" 같은 괄호는 건너뛴다.
+function findChannelCodeParen(text) {
+  const re = new RegExp(CODE_PAREN_RE.source, 'g');
+  let m;
+  while ((m = re.exec(String(text || '')))) {
+    if (channelCodeOfParenText(m[1])) return { index: m.index, length: m[0].length, code: String(m[1]).trim() };
+  }
+  return null;
+}
+
+function timeRangeFromMatch(m) {
+  if (!m) return null;
+  const [, sh, sm, eh, em] = m;
+  if (sh == null || eh == null) return null;
+  return {
+    startHour: Number(sh), endHour: Number(eh),
+    ...(sm != null || em != null ? { startMin: Number(sm || 0), endMin: Number(em || 0) } : {}),
+  };
+}
+
+// rest = 이름(+괄호·도/차·시간·메모). 반환 { guestName, channelCode, transportChar, timeRange }
+//   채널 괄호가 없는 제목은 예전 규칙(LEGACY_TAIL_RE)으로 읽어 이름·시간대를 그대로 살린다.
+function parseTitleTail(rest) {
+  const hit = findChannelCodeParen(rest);
+  if (!hit) {
+    const legacy = String(rest || '').match(LEGACY_TAIL_RE);
+    if (!legacy) return null;
+    const [, nameRaw, transportChar, startHour, startMin, endHour, endMin] = legacy;
+    return {
+      guestName: String(nameRaw || '').trim(),
+      channelCode: null,
+      transportChar: transportChar || null,
+      timeRange: timeRangeFromMatch([null, startHour, startMin, endHour, endMin]),
+    };
+  }
+  const nameRaw = rest.slice(0, hit.index);
+  let after = rest.slice(hit.index + hit.length);
+  // 코드 뒤의 도/차는 이동수단이다('(야)도 21시', '(때)차21시').
+  let transportChar = null;
+  const tr = after.match(/^\s*(도|차)/);
+  if (tr) {
+    transportChar = tr[1];
+    after = after.slice(tr[0].length);
+  }
+  const guestName = nameRaw.replace(/[\s\-–—~:]+$/, '').trim();
+  // 이름이 비는 제목(예: "디럭스-(야)도")은 예약으로 확신할 수 없다 — 꼬리 전체를 이름으로 두고
+  // 채널만 괄호에서 읽는다(예전처럼 예약에서 빠지지 않게).
+  if (!guestName) {
+    return { guestName: String(rest || '').trim(), channelCode: hit.code, transportChar: null, timeRange: null };
+  }
+  const tm = after.match(TAIL_TIME_RE);
+  return {
+    guestName,
+    channelCode: hit.code,
+    transportChar,
+    timeRange: timeRangeFromMatch(tm),
+  };
 }
 // 화면 표기는 '미니룸'으로 통일했지만, 구글 캘린더 제목은 오래 쓴 '미니'를 그대로 쓰고 둘 다 읽는다.
 const TYPE_BY_WORD = { '디럭스': 'DLX', '미니룸': 'MINI', '미니': 'MINI', '대실': null };
@@ -93,11 +185,10 @@ function parseCalendarTitle(title) {
   } else {
     return null; // 타입 바로 뒤에 이름이 붙어 있거나("306디럭스") 비어 있음
   }
-  // ④ 이름 + (채널) + (도/차) + 시간
-  const tail = rest.match(/^(.+?)(?:\((때|야|아|꿀|네|현|카)\))?(도|차)?(?:\s+(\d{1,2})(?::(\d{2}))?\s*[-–—~]\s*(\d{1,2})(?::(\d{2}))?)?$/);
+  // ④ 이름 + (채널) + (도/차) + 시간·메모
+  const tail = parseTitleTail(rest);
   if (!tail) return null;
-  const [, guestNameRaw, channelCode, transportChar, startHour, startMin, endHour, endMin] = tail;
-  const guestName = String(guestNameRaw || '').trim();
+  const { guestName, channelCode, transportChar, timeRange } = tail;
   if (!guestName) return null;
   // 띄어쓰기만으로 구분된 제목은 예약임을 확신할 근거가 더 필요하다.
   if (spaceSeparated) {
@@ -105,10 +196,6 @@ function parseCalendarTitle(title) {
     if (!strongRoom && !channelCode) return null;
   }
   const kind = DAYUSE_WORDS.has(typeWord) ? 'dayuse' : 'stay';
-  const timeRange = startHour != null && endHour != null
-    ? { startHour: Number(startHour), endHour: Number(endHour),
-        ...(startMin != null || endMin != null ? { startMin: Number(startMin || 0), endMin: Number(endMin || 0) } : {}) }
-    : null;
   return {
     raw: t,
     roomNumber: roomNumber || null,
@@ -116,7 +203,7 @@ function parseCalendarTitle(title) {
     typeId: typeKey === 'dayuse' ? null : typeKey,
     kind,
     guestName,
-    channel: channelCode ? CHANNEL_BY_CODE[channelCode] : channelFromText(t),
+    channel: channelCode ? channelFromCode(channelCode) : channelFromText(t),
     transport: transportChar ? TRANSPORT_BY_CHAR[transportChar] : null,
     timeRange,
     // 오타/띄어쓰기로 읽은 제목은 화면·로그에서 구분할 수 있게 표시해 둔다(원문은 그대로).

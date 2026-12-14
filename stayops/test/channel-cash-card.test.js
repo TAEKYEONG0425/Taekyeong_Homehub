@@ -100,8 +100,8 @@ test('로드: 이미 manual/direct로 저장된 예약이 제목·이름을 보�
   assert.equal(byId.B0004.channel, 'yeogi', '실제 OTA 채널은 그대로');
   // state.json 파일에도 바로 반영된다(다음 기동 때 다시 계산하지 않게)
   const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-  // v8: 대실 기본 요금 30,000원 마이그레이션까지 반영
-  assert.equal(saved.version, 8);
+  // v8(대실 기본 요금)·v9(괄호 채널 코드 보정) 마이그레이션까지 반영
+  assert.equal(saved.version, 9);
   for (const b of saved.bookings) {
     assert.ok(['naver', 'yeogi', 'nol', 'kkulstay', 'agoda', 'google', 'cash', 'card'].includes(b.channel), `${b.id} ${b.channel}`);
   }

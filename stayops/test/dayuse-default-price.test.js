@@ -92,7 +92,7 @@ test('예전에 요금 없이 저장된 대실은 불러올 때 30,000원으로 
     // 마이그레이션은 파일에도 바로 저장된다(다음 기동 때 다시 계산하지 않게).
     const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(onDisk.bookings.find(b => b.id === 'B0001').pricePerNight, 30000);
-    assert.equal(onDisk.version, 8);
+    assert.equal(onDisk.version, 9);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
