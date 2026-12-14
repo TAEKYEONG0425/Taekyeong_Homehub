@@ -18,6 +18,8 @@ const DAYUSE_PRICE = require('./lib/dayuse-price');
 const { extensionUntil, extensionLabel, extensionText, EXTENSION_OPTIONS } = boardMeta;
 // 메모 날짜·고정(📌) 규칙 — 화면(app.js)과 서버가 같은 파일을 본다.
 const memoView = require('./public/memo-view');
+// 미배정 판정(그 날짜에 걸리는가 · 이미 지난 건인가) — 화면(app.js)과 서버가 같은 파일을 본다.
+const unassignedFilter = require('./public/unassigned-filter');
 const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
@@ -636,6 +638,13 @@ const fmt = D.fmt;
 // 영업일 기준일 — 자정이 아니라 매일 11:00 KST에 날짜가 넘어간다(public/business-day.js).
 const businessToday = D.businessToday;
 const nights = D.nights;
+// 미배정 집계는 "아직 지나지 않은" 건만 센다 — 10/26 김하슬린·11/02 이성우처럼 이미 끝난
+// 미배정이 건수·팝업·달력에 계속 남았다(태경님 2026-12-15). 판정은 public/unassigned-filter.js isPast.
+function unassignedLive(today) {
+  const t = today || businessToday();
+  return bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned'
+    && !unassignedFilter.isPast(b, t));
+}
 
 // ---- 자동 세션 유지(keep-alive) ---------------------------------------------
 // 2026-12-12 태경 님 #7: 파트너센터 세션이 몇 시간 쓰지 않으면 만료된다. 정상 세션인 채널만
@@ -1581,6 +1590,8 @@ function roomGrid(dateStr) {
   // 미배정 목록은 해당 날짜에 걸리는 예약만 보여준다 — 다른 날짜의
   // 미배정 예약을 이 날짜 호실판에서 끌어다 넣으면 날짜가 어긋나기 때문이다.
   const unassigned = bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned' &&
+    // 이미 지나간 미배정(과거 체크인·체크아웃)은 어떤 날짜의 호실판에도 내놓지 않는다.
+    !unassignedFilter.isPast(b, businessToday()) &&
     (b.kind === 'dayuse' ? b.checkIn === dateStr : (b.checkIn <= dateStr && dateStr < b.checkOut)))
     .map(b => ({ id: b.id, typeId: b.typeId, kind: b.kind, guestName: b.guestName, channel: b.channel, checkIn: b.checkIn, checkOut: b.checkOut, transport: b.transport, timeRange: b.timeRange }));
   return { date: dateStr, layout: { mobile: '층당 4칸씩 2줄', pc: '층당 8칸 한 줄' }, floors, unassigned, unassignedCount: unassigned.length };
@@ -1939,7 +1950,7 @@ const server = http.createServer(async (req, res) => {
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
       // ?date= 로 받은 날짜의 일반 일정(예약이 아닌 구글 캘린더 일정 — 점검·청소·비품·메모성)도 함께 준다.
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorScheduleView(), overbookedCount: over.size, overbookedIds: [...over], unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorScheduleView(), overbookedCount: over.size, overbookedIds: [...over], unassignedCount: unassignedLive(today).length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
     }
     // ---- 일반 일정(예약이 아닌 캘린더 일정) 한 날짜치 ---------------------------
     // GET /api/calendar-events?date=YYYY-MM-DD
@@ -3692,7 +3703,7 @@ const server = http.createServer(async (req, res) => {
         sampleData: bookings.some(b => b.source === 'mock'),
         ...report,
         overbookedCount: over.size, overbookedIds: [...over],
-        unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length,
+        unassignedCount: unassignedLive().length,
         autoBlockChanges,
         generalEvents: genSummary,
         note: dryRun ? '미리보기입니다. 저장하지 않았습니다.' : '캘린더 기준으로 예약을 맞췄습니다.',
@@ -3783,7 +3794,7 @@ const server = http.createServer(async (req, res) => {
         sampleData: bookings.some(b => b.source === 'mock'),
         ...report,
         overbookedCount: over.size, overbookedIds: [...over],
-        unassignedCount: bookings.filter(b => b.status === 'confirmed' && b.assignment === 'unassigned').length,
+        unassignedCount: unassignedLive().length,
         autoBlockChanges,
         generalEvents: genSummary,
         cancelHeld: report.cancelHeld,

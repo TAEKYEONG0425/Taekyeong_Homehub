@@ -96,8 +96,8 @@ test('≤480px 일반 모드: 예약처 배지를 줄이고, 연장 [1시간 30�
 });
 
 // ---- 3) 캐시 버스트 통일 --------------------------------------------------------
-test('style.css·모든 스크립트의 캐시 버전이 20261214b 로 같다', () => {
+test('style.css·모든 스크립트의 캐시 버전이 20261215a 로 같다', () => {
   const versions = [...html.matchAll(/\?v=([0-9a-z]+)/g)].map(m => m[1]);
   assert.ok(versions.length >= 10);
-  for (const v of versions) assert.equal(v, '20261214b', `캐시 버전이 어긋남: ${v}`);
+  for (const v of versions) assert.equal(v, '20261215a', `캐시 버전이 어긋남: ${v}`);
 });

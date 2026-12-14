@@ -6,6 +6,13 @@
 //  - 숙박: checkIn <= date < checkOut   (그 날 밤 묵는 예약)
 //  - 대실: checkIn === date             (그 날 하루만)
 //  - 날짜가 아예 없으면 판단할 수 없으니 항상 보여준다(숨기면 영영 놓친다).
+//
+// 과거 건은 세지 않는다 (태경님 2026-12-15)
+//  "10/26 김하슬린, 11/02 이성우처럼 이미 지난 미배정이 계속 3건으로 뜬다"
+//  → 영업일(today) 기준으로 이미 끝난 미배정은 건수·팝업·달력 표시 어디에도 안 나온다.
+//  - 숙박: checkOut > today  (오늘 밤 묵는 연박은 남고, 오늘 퇴실·지난 숙박은 빠진다)
+//  - 대실: checkIn >= today  (그날 하루짜리라 지난 날 대실은 과거)
+//  - 오늘 체크인은 checkIn >= today 이므로 언제나 남는다.
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -42,5 +49,21 @@
   function onOtherDates(list, date) {
     return (list || []).filter(u => !occursOn(u, date)).length;
   }
-  return { ymd, isDayuse, occursOn, onDate, onOtherDates };
+  // 이미 지난 미배정인가 — 영업일(today)보다 앞선 건은 배정할 것이 없다.
+  //   날짜를 알 수 없으면(미정·깨진 값) 과거로 단정하지 않는다.
+  function isPast(u, today) {
+    if (!u) return false;
+    const t = ymd(today);
+    const checkIn = ymd(u.checkIn);
+    if (!t || !checkIn) return false;
+    if (isDayuse(u)) return checkIn < t;
+    const checkOut = ymd(u.checkOut);
+    if (!checkOut || checkOut <= checkIn) return checkIn < t; // 퇴실일이 없으면 하루짜리
+    return checkOut <= t; // 오늘 퇴실(checkOut === today)도 지난 건으로 본다
+  }
+  // 아직 지나지 않은 미배정만 — 화면·집계·팝업이 모두 이 목록을 쓴다.
+  function upcoming(list, today) {
+    return (list || []).filter(u => !isPast(u, today));
+  }
+  return { ymd, isDayuse, occursOn, onDate, onOtherDates, isPast, upcoming };
 });
