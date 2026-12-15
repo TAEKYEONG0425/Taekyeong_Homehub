@@ -18,6 +18,18 @@ server.listen(config.port, config.host, () => {
   const where = `http://${config.host}:${config.port}`;
   console.log(`[homehub] ${where}`);
   console.log(`[homehub] Home Assistant: ${app.ha.configured ? '연결' : '시뮬레이션'} · ThinQ: ${config.thinq.url ? '연결' : '시뮬레이션'} · WOL: ${app.wol.configured ? '연결' : '시뮬레이션'} · NORR: ${app.relay.norrEnabled ? '연결' : '로컬'}`);
+  // LG TV — 켜기(WOL)와 webOS 직접 제어는 각각 따로 설정된다. 키 값은 찍지 않는다.
+  const tvStatus = app.webos.status();
+  console.log(`[homehub] TV: WOL ${app.wol.tv && app.wol.tv.configured ? '설정' : '없음(TV_MAC)'} · webOS ${tvStatus.configured ? (tvStatus.paired ? `직결 ${tvStatus.port}` : 'IP만 있음 — TV_WEBOS_KEY 필요') : '없음(TV_IP)'}`);
+  // 아이패드 충전 컷 — 기준선과 플러그 어댑터만 알린다(계정·토큰 없음).
+  const charge = app.charge.summary();
+  console.log(`[homehub] 아이패드 충전컷: ${charge.enabled ? `켜짐 (${charge.offAt}% 이상 끄기 · ${charge.onAt}% 이하 켜기)` : '꺼짐'} · 플러그 ${charge.adapter.label}`);
+  if (charge.enabled && !charge.adapter.configured) {
+    const hint = charge.adapter.type === 'none'
+      ? '충전 플러그 어댑터가 설정되지 않아 이력만 남깁니다 (IPAD_CHARGE_PLUG=homebrain|relay).'
+      : `${charge.adapter.label} 설정이 아직 없어 이력만 남깁니다 (계정·릴레이 환경변수를 확인해 주세요).`;
+    console.warn(`[homehub] 경고: ${hint}`);
+  }
   console.log(`[homehub] 상태 파일: ${config.stateFile}`);
   // 인증 상태 — 키 값은 절대 찍지 않고 설정 여부만 알린다.
   if (config.apiKey) console.log('[homehub] API 인증: 켜짐 (HOMEHUB_API_KEY)');
