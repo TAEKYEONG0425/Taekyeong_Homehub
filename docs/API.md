@@ -96,6 +96,8 @@
 | `thinq` | `climate.living_aircon` | `set_hvac_mode` | `mode` (`냉방`/`제습`/`송풍`/`자동`) |
 | `thinq` | `sensor.living_washer` | `start` / `pause` | `course`(코스 이름·값, 없으면 지금 코스로 START) |
 | `wol` | `switch.desk_pc` | `wake` | – |
+| `wol` | `tv` (`media_player.living_tv`·`tv_on` 등) | `wake` / `turn_on` | – (TV_MAC이 있으면 매직 패킷 전송) |
+| `webos` (별칭 `tv`) | `tv` (`media_player.living_tv`·`tv_on`·`tv_off` 등) | `turn_off` · `volume_set` · `volume_step` · `volume_mute` · `select_source` · `launch_app` (`tv_off`·`tv_volume`·`tv_app`도 같은 뜻) | `volume`(0~100) / `volume_level`(0~1) · `delta` · `muted` · `source`(`HDMI 1`·`Netflix`·`YouTube`) · `app`(`netflix`·`youtube`·`disney`·`wavve`·`tving`·`watcha`·`coupang`·`browser` 또는 webOS 앱 id) · `ssap`(앱 id 직접 지정) |
 | `agent` | `vehicle.primary` | `engine_start` / `engine_stop` | – |
 | `agent` | `vehicle.primary` | `climate_on` / `climate_off` | `temperature` |
 | `agent` | `vehicle.primary` | `lock` / `unlock` | – |
@@ -114,6 +116,8 @@
 - 세탁기 `pause`는 이미 멈춰 있어도 `ok: true`로 답합니다(프론트가 데모 모드로 내려가지 않도록).
 - 씬 확장: `sleep`(취침 — 불·TV·에어컨 모두 끄기)을 추가로 지원합니다. 음성 "취침""잘 자"가 씁니다.
 - **HA를 연결하지 않았을 때** `ha`의 `light.living_room`·`media_player.living_tv`는 가상 상태를 바꾸지 않고 `thinqapp`(`light.living`·`tv`)으로 넘어갑니다 — 응답에 `pending: true`와 `commandId`가 오고, 실제 상태는 링콩이 결과를 보내야 바뀝니다. (`docs/API.md` 8-C)
+- **TV 켜기**는 `TV_MAC`이 있으면 HA 유무와 상관없이 WOL로 실제 전원을 켭니다(`route: ha, target: media_player.living_tv, action: turn_on`도 같은 길).
+- **TV 끄기·볼륨·앱**은 순서가 있습니다. ① `TV_IP` + `TV_WEBOS_KEY`(페어링 키)가 있으면 webOS로 **직접** 보내고 응답에 `transport: "webos"`가 붙습니다. ② 없거나 실패하면 링콩 릴레이(`pending: true`, `transport: "relay"`, 실패 시 `lan.code`)로 내려갑니다. 두 길 모두 안 되면 200으로 성공했다고 하지 않습니다. (19절)
 
 ## 3. `GET /api/weather`
 
@@ -1103,6 +1107,19 @@ https://trigger.macrodroid.com/<deviceId>/<identifier>?value=...
 | `THINQ_EVENT_TTL_MS` | `1800000`(30분) | 완료 알림을 화면이 가져갈 때까지 남기는 시간 |
 | `THINQ_PROXY_URL` | – | 예전 홈허브→홈허브 프록시를 쓸 때만 |
 | `WOL_MAC` / `WOL_BROADCAST` / `WOL_PORT` | – / `255.255.255.255` / `9` | 있으면 UDP 매직 패킷 실제 전송 |
+| `TV_MAC` | – | 거실 TV MAC. 있으면 WOL로 진짜 전원을 켠다 |
+| `TV_IP` | – | TV의 집 안 IP. webOS 직접 제어의 대상 |
+| `TV_WOL_BROADCAST` / `TV_WOL_PORT` / `TV_WOL_TIMEOUT_MS` | `WOL_*` 값 | TV 전용 WOL 설정(안 주면 PC 값 사용) |
+| `TV_WEBOS` | `1` | `0`이면 webOS 직접 제어를 쓰지 않는다 |
+| `TV_WEBOS_PORT` | `3001` | webOS WebSocket 포트 |
+| `TV_WEBOS_KEY` | – | TV가 허용해 준 페어링 키(**비밀값**, 응답·로그에 나가지 않음) |
+| `TV_WEBOS_SECURE` | `0` | `1`이면 `wss://`(TLS)로 접속 |
+| `TV_WEBOS_TIMEOUT_MS` | `4000` | webOS 응답 제한 시간(0.5~15초) |
+| `IPAD_CHARGE_ENABLED` | `1` | 충전 컷 규칙 사용 |
+| `IPAD_CHARGE_OFF_AT` / `IPAD_CHARGE_ON_AT` | `80` / `30` | 이 잔량 이상이면 플러그 끄기 / 이하이면 켜기 |
+| `IPAD_CHARGE_PLUG` | `none` | 플러그 어댑터: `none` \| `homebrain` \| `relay` |
+| `IPAD_CHARGE_PLUG_ROOM` / `IPAD_CHARGE_PLUG_UNIT` | `living` / – | 홈브레인 콘센트의 방·유닛 번호 |
+| `IPAD_CHARGE_PLUG_NAME` | `아이패드 충전 플러그` | 화면·릴레이 지시문에 쓰는 플러그 이름 |
 | `WEATHER_PLACE` / `WEATHER_TEMP` / `WEATHER_COND` / `WEATHER_ICON` / `WEATHER_DUST` / `WEATHER_HIGH` / `WEATHER_LOW` | 대구/3/맑음/clear/보통/8/-2 | 날씨 값 |
 | `NORR_URL` / `NORR_ROOM` / `NORR_KEY` | – | NORR 방 연동(셋 다 있어야 동작) |
 | `HOMEHUB_RELAY_KEY` | – | 릴레이 API 키(설정 시 검증) |
@@ -1162,7 +1179,7 @@ https://trigger.macrodroid.com/<deviceId>/<identifier>?value=...
 node --test test/*.test.mjs
 ```
 
-`test/`에는 상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·시간 예약(루틴)·매크로드로이드 웹훅·TTS·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API·Edge TTS·AI 대화는 가짜 서버(목업 fetch·가짜 WebSocket 서버)로 검증합니다 — 테스트는 실제 Gemini/OpenAI에 붙지 않습니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
+`test/`에는 상태·명령·타이머·음성·AI 대화(Gemini/OpenAI 폴백)·릴레이·영속화·보안·대기 화면(D-day·일정·사진)·타임트리 연동·ThinQ 어댑터·시간 예약(루틴)·매크로드로이드 웹훅·TTS·TV(WOL·webOS·릴레이 폴백)·아이패드 충전 컷·프론트 검사가 있고, 실제 HTTP 서버를 포트 0으로 띄워 확인합니다. NORR 연동·ThinQ API·Edge TTS·AI 대화·webOS는 가짜 서버(목업 fetch·가짜 WebSocket)로 검증합니다 — 테스트는 실제 Gemini/OpenAI·실제 TV에 붙지 않습니다. 프론트는 `test/helpers.mjs`의 가짜 DOM 하네스로 `app.js`를 실제로 실행해 확인합니다.
 
 ## 18. 다산지앤지 홈브레인 — 조명·콘센트·난방 직접 제어
 
@@ -1242,3 +1259,132 @@ node --test test/*.test.mjs
 | `HOMEBRAIN_USER_AGENT` | `Android_109` | 앱이 보내는 User-Agent |
 | `HOMEBRAIN_TIMEOUT_MS` | `8000` | 요청 제한 시간(1~30초) |
 | `HOMEBRAIN_CACHE_TTL_MS` | `15000` | 상태 캐시(5초~5분) |
+
+## 19. 거실 LG TV — WOL로 켜기 + webOS LAN 직접 제어
+
+TV는 LG ThinQ Connect 공식 API 목록에 없습니다. 지금까지는 링콩(폰)이 LG ThinQ 앱을 열어 손으로 눌렀죠(8-C).
+이제 서버가 집 안에서 **직접** 켜고 끕니다. 세 길을 순서대로 씁니다.
+
+| 순서 | 하는 일 | 필요한 설정 | 응답 표시 |
+| --- | --- | --- | --- |
+| ① 켜기 | UDP 매직 패킷(WOL) | `TV_MAC` | `simulated: false`, `wol: { sent: true }` |
+| ② 끄기·볼륨·앱 | webOS SSAP(`ws://TV_IP:3001`) | `TV_IP` + `TV_WEBOS_KEY` | `transport: "webos"`, `pending` 없음 |
+| ③ 폴백 | 링콩이 LG ThinQ 앱에서 누름 | `HOMEHUB_RELAY_KEY`(+NORR) | `transport: "relay"`, `pending: true`, `commandId` |
+
+어느 길도 없으면 **켜짐/꺼짐을 바꾸지 않고** `simulated: true`로 이유를 말합니다(예전 HA 시뮬레이션처럼 "껐어요"라고 하지 않습니다).
+
+### `GET /api/tv`
+
+연결 상태 — **페어링 키 값은 나가지 않고** 여부만 나갑니다.
+
+```json
+{
+  "ok": true,
+  "tv": {
+    "configured": true, "paired": true, "enabled": true,
+    "ipConfigured": true, "port": 3001, "mode": "live",
+    "wol": { "configured": true, "mac": "AA:BB:CC:DD:EE:FF" },
+    "state": { "on": false, "volume": 12, "muted": false, "input": "HDMI 1" },
+    "actions": ["turn_on","turn_off","volume_set","volume_step","volume_mute","select_source","launch_app"],
+    "apps": [{ "id": "netflix", "label": "넷플릭스" }]
+  }
+}
+```
+
+### `POST /api/command` — TV
+
+```json
+{ "route": "webos", "target": "tv", "action": "turn_off" }
+{ "route": "webos", "target": "tv", "action": "volume_set", "params": { "volume": 18 } }
+{ "route": "webos", "target": "tv", "action": "volume_step", "params": { "delta": -5 } }
+{ "route": "webos", "target": "tv", "action": "launch_app", "params": { "app": "netflix" } }
+{ "route": "wol", "target": "tv", "action": "wake" }
+```
+
+- 동작 이름은 `tv_on`·`tv_off`·`tv_volume`·`tv_app`도 같은 뜻으로 받습니다. `target: "tv_off"`처럼 동작을 target에 담아 보내도 읽습니다.
+- `target`은 `tv` 하나로 통일하되 `media_player.living_tv`·`switch.living_tv`도 받습니다.
+- 응답의 `transport`(`webos`|`relay`)로 화면이 "바로 됐다 / 폰이 곧 한다"를 구분합니다. 폰이 결과를 보내면 `devices.tv`가 그때 바뀝니다.
+- webOS 직결이 실패하면 `lan: { ok: false, code }`가 함께 오고 `code`는 `webos_pairing`·`webos_error`·`connect_failed`·`timeout`·`transport_unavailable` 중 하나입니다.
+
+### webOS 첫 페어링 (한 번만)
+
+1. `TV_IP`를 넣고 서버를 켭니다(같은 와이파이).
+2. TV 화면에 "허용" 창이 뜨면 리모컨으로 **허용**을 누릅니다.
+3. TV가 돌려준 client-key를 `TV_WEBOS_KEY`에 넣고 서버를 다시 켭니다. 다음부터는 창이 뜨지 않습니다.
+   (키를 넣기 전에는 서버가 소켓을 열지 않습니다 — 창이 계속 뜨는 것을 막기 위해서입니다.)
+
+## 20. 아이패드 홈허브 충전 컷 — 배터리 80%에서 플러그 끄기
+
+거실 아이패드는 대기 화면으로 세워 두느라 밤새 꽂혀 있습니다. 잔량을 받아 **80% 이상이면 플러그를 끄고,
+30% 이하이면 다시 켭니다**(사이는 그대로 — 경계에서 켜고 끄는 일이 반복되지 않게).
+플러그는 어댑터가 조작합니다: `homebrain`(홈브레인 콘센트) · `relay`(링콩이 LG ThinQ 앱에서) · `none`(기록만).
+
+새 엔드포인트는 모두 `X-Homehub-Key`(또는 `Authorization: Bearer`) 가드를 그대로 받습니다 — PR #147 규칙과 같습니다.
+
+### `POST /api/ipad/battery` (별칭 `POST /api/charge/battery`)
+
+아이패드 단축어·화면이 잔량을 보냅니다.
+
+```json
+{ "level": 82, "charging": true, "source": "shortcut" }
+```
+
+```json
+{
+  "ok": true, "level": 82, "charging": true,
+  "enabled": true, "offAt": 80, "onAt": 30,
+  "plug": { "on": false, "at": "2026-12-15T05:00:00.000Z", "source": "auto" },
+  "adapter": { "type": "homebrain", "configured": true, "mode": "live", "label": "홈브레인 콘센트" },
+  "actions": [{ "desired": "off", "ok": true, "action": "auto", "reason": "82% ≥ 80%", "message": "거실 콘센트를 껐어요." }],
+  "moved": true,
+  "message": "배터리 82% — 충전 플러그를 껐어요."
+}
+```
+
+- `level`은 `percent`·`battery`·`value`로도 받고 `'82%'` 문자열도 됩니다. 숫자가 아니거나 0~100 밖이면 `400 { code: "bad_level" }`.
+- 규칙이 움직이지 않으면 `actions: []`, `moved: false`이고 "지금은 그대로 둬요"라고 답합니다.
+- 어댑터가 없거나 실패하면 `ok: false`·`skipped: "plug_not_configured"`로 **정직하게** 남기고 `plug.on`은 `null`(모름)로 둡니다. 같은 시도를 1분 안에 반복하지 않습니다(수동 조작은 예외).
+
+### `GET /api/ipad/charge` (별칭 `GET /api/charge`)
+
+```json
+{
+  "ok": true, "enabled": true, "offAt": 80, "onAt": 30,
+  "level": 82, "charging": true, "batteryAt": "2026-12-15T05:00:00.000Z",
+  "plug": { "on": false, "at": "2026-12-15T05:00:00.000Z", "source": "auto" },
+  "adapter": { "type": "none", "configured": false, "mode": "off", "label": "어댑터 없음" },
+  "rule": "배터리 80% 이상이면 플러그 끄기 · 30% 이하이면 켜기",
+  "battery": { "level": 82, "charging": true, "source": "shortcut", "at": "…" },
+  "history": [{ "at": "…", "level": 82, "action": "auto", "desired": "off", "ok": true, "reason": "82% ≥ 80%", "plug": "off" }]
+}
+```
+
+`/api/status`의 `ipadCharge`는 이 중 이력을 뺀 같은 모양이고, `/api/config`의 `integrations.ipadCharge`는 기준·어댑터 종류만 담습니다.
+
+### `POST /api/ipad/charge` (별칭 `POST /api/charge`) — 수동 조작·설정
+
+```json
+{ "action": "off" }                          // 지금 바로 끄기(이력 action: "manual")
+{ "action": "auto" }                          // 지금 잔량으로 규칙을 다시 확인
+{ "offAt": 85, "onAt": 40 }                   // 기준 바꾸기(onAt < offAt)
+{ "enabled": false }                          // 규칙 잠시 끄기
+```
+
+- `onAt`이 `offAt`보다 크거나 같으면 `400 { code: "bad_threshold" }`.
+- 응답의 `ok`는 **요청을 처리했다**는 뜻이고, 실제 플러그가 움직였는지는 `result.ok`(그리고 이력의 `ok`)로 봅니다 — 어댑터가 없으면 `ok: true`, `result.ok: false`, `result.skipped: "plug_not_configured"`입니다.
+- 수동 조작은 자동 재시도 쿨다운(1분)에 막히지 않습니다.
+- 저장한 기준은 상태 파일(`data/state.json`)에 남아 재시작 뒤에도 환경변수 기본값보다 우선합니다.
+
+### `GET /api/ipad/charge/history?limit=50&order=asc`
+
+최근 이력(기본 최신 50건, 최대 100건). `order=asc`면 오래된 것부터.
+
+### 어댑터
+
+| `IPAD_CHARGE_PLUG` | 실제로 하는 일 | 준비물 |
+| --- | --- | --- |
+| `homebrain` | `PUT /remote/wall_socket/{room}/{unit}` (18절) | `HOMEBRAIN_*` 계정, 방·유닛 번호 |
+| `relay` | 릴레이 큐 `target: "charge.plug"` — 폰이 LG ThinQ 앱에서 플러그를 누름 | `HOMEHUB_RELAY_KEY`, 켜 둔 링콩 |
+| `none`(기본) | 조작하지 않고 이력에 이유만 남김 | – |
+
+새 플러그(Tapo·Shelly·HA switch 등)는 `lib/smartplug.mjs`의 `setPower(on)` 하나만 맞춰 붙이면 됩니다.
