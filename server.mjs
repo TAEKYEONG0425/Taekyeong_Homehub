@@ -19,6 +19,10 @@ server.listen(config.port, config.host, () => {
   console.log(`[homehub] ${where}`);
   console.log(`[homehub] Home Assistant: ${app.ha.configured ? '연결' : '시뮬레이션'} · ThinQ: ${config.thinq.url ? '연결' : '시뮬레이션'} · WOL: ${app.wol.configured ? '연결' : '시뮬레이션'} · NORR: ${app.relay.norrEnabled ? '연결' : '로컬'}`);
   console.log(`[homehub] 상태 파일: ${config.stateFile}`);
+  // 인증 상태 — 키 값은 절대 찍지 않고 설정 여부만 알린다.
+  if (config.apiKey) console.log('[homehub] API 인증: 켜짐 (HOMEHUB_API_KEY)');
+  else console.warn('[homehub] 경고: HOMEHUB_API_KEY가 없어 API 인증이 꺼져 있어요 — 같은 네트워크면 누구나 기기를 조작할 수 있어요.');
+  if (!config.relayKey) console.warn('[homehub] 경고: HOMEHUB_RELAY_KEY가 없어 릴레이 API는 401로 닫혀 있어요.');
   // 하이브리드 AI 대화 — 키가 없으면 이 줄만 '꺼짐'으로 남고, 정해진 명령은 그대로 돈다.
   const ai = app.aiChat.publicInfo();
   console.log(`[homehub] AI 대화: ${ai.configured ? `${ai.provider}/${ai.model}` : '꺼짐 (키 없음 — 정해진 명령만)'}`);
