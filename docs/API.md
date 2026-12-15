@@ -369,8 +369,10 @@ id는 예전 그대로라 저장된 기록과 API 호출이 그대로 살아납�
 | --- | --- |
 | 분유 타이머 시작해 / 수유 멈춰 / 수유 리셋 | `timer` start · pause · reset |
 | 방금 아기 낮잠 잤어 / 기저귀 갈았어 / 수유 80ml 먹였어 | `timer` log (`amountMl`) |
-| 거실 불 꺼 / 불 40퍼센트로 켜 / 침실2 불 켜 | `thinqapp` light `turn_off` · `turn_on` (LG ThinQ 앱 릴레이) |
-| 거실 난방 켜 / 침실1 난방 꺼 / 환기 켜 | `thinqapp` heat · vent |
+| 거실 불 꺼 / 불 40퍼센트로 켜 / 침실2 불 켜 | `thinqapp` light `turn_off` · `turn_on` (LG ThinQ 앱 릴레이) — **홈브레인 계정이 설정된 집은 켜기·끄기가 `homebrain` light로 직접**, 밝기만 `thinqapp` |
+| 거실 난방 켜 / 침실1 난방 꺼 / 환기 켜 | `thinqapp` heat · vent — 홈브레인 설정 시 난방 켜기·끄기는 `homebrain` heating |
+| 거실 불 켜줘 / 방1 콘센트 꺼줘 / 안방 난방 켜줘 | `homebrain` light · socket · heating — 방 이름은 `거실`·`방1`~`3`·`안방(=방2)`·`3번 방`·`침실N` |
+| 방2 난방 22도로 해줘 / 거실 난방 외출 모드로 | `homebrain` heating `set_temperature` · `set_mode` |
 | 주방 가스밸브 잠가 | `thinqapp` gas `turn_off` (열기는 400으로 막음) |
 | 티비 볼륨 20 / 음소거 / 넷플릭스 틀어줘 | `ha` media_player (HA 없으면 `thinqapp` tv) |
 | 에어컨 24도로 해 줘 / 에어컨 제습 / 에어컨 꺼 | `thinq` climate |
@@ -1196,8 +1198,17 @@ node --test test/*.test.mjs
 ```
 
 - `syncedAt`은 마지막으로 홈브레인과 통신한 시각입니다. 서버는 `HOMEBRAIN_CACHE_TTL_MS`(기본 15초) 동안 캐시하고, `?refresh=1`이면 다시 읽습니다.
-- `rooms[].key`는 음성·UI가 쓰는 이름(`living`·`bedroom1`~`3`·`room<번호>`)입니다. 방 이름은 홈브레인이 주는 이름을 그대로 씁니다.
+- `rooms[].key`는 음성·UI가 쓰는 이름(`living`·`bedroom1`~`3`·`room<번호>`)입니다. 방 이름은 홈브레인이 주는 이름을 그대로 씁니다. `안방`·`부부방`·`큰방`은 이 단지 도면의 `bedroom2`(방2)로 읽습니다.
 - 실패해도 HTTP 200으로 `ok:false` + `message`를 돌려 화면이 조용히 안내합니다.
+
+### 화면 — 홈브레인 12개 기기 보드
+
+제어판의 **홈브레인 12개 기기** 섹션은 위 응답을 `거실·방1~3 × 조명·콘센트·난방` **12칸**으로 고정해 그립니다(방마다 한 묶음, 칸마다 켜기·끄기 스위치).
+
+- 홈브레인에 등록되지 않은 칸은 **미등록**으로 자리만 지키고 스위치를 그리지 않습니다(어느 방의 무엇이 비었는지 한눈에 보이게).
+- 12칸 밖의 기기(서재·주방처럼 이름이 다른 방)는 **그 밖의 기기** 묶음으로 따로 보여 줍니다.
+- 조명은 방 전체 스위치 + 전등별 스위치, 콘센트는 구멍(유닛)별 스위치, 난방은 스위치 + ±1℃ + 외출·예약·온수 모드입니다.
+- 모든 제어는 `POST /api/command`(`route: homebrain`)로 가고, 화면은 `X-Homehub-Key` 헤더를 붙입니다(키는 그 기기의 localStorage에만).
 
 ### `POST /api/homebrain/control`
 

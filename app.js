@@ -4658,62 +4658,196 @@ function homebrainKindLabel(kind) {
   return kind === 'light' ? '조명' : kind === 'socket' ? '콘센트' : '난방';
 }
 
-/** 방마다 기기카드 하나 — 콘센트는 구멍(unit)마다 줄을 나눈 다. */
-function homebrainRows() {
-  const h = state.homebrain || {};
-  const rows = [];
-  for (const room of Array.isArray(h.lights) ? h.lights : []) rows.push({ kind: 'light', room });
-  for (const room of Array.isArray(h.sockets) ? h.sockets : []) {
-    const units = Array.isArray(room.units) && room.units.length ? room.units : [{ unit: null, on: room.on }];
-    for (const unit of units) rows.push({ kind: 'socket', room, unit });
-  }
-  for (const item of Array.isArray(h.heating) ? h.heating : []) rows.push({ kind: 'heating', room: item, unit: { unit: item.unit, on: item.on } });
-  return rows;
+/** 종류별 아이콘 — 카드 머리에 쓴다. */
+const HOMEBRAIN_ICONS = { light: '💡', socket: '🔌', heating: '🔥' };
+
+/** 이 집의 방 — 서버가 다른 이름을 주면 그 이름을 쓰고, 없으면 이 기본 이름. */
+const HOMEBRAIN_ROOMS = [
+  { key: 'living', name: '거실' },
+  { key: 'bedroom1', name: '방1' },
+  { key: 'bedroom2', name: '방2' },
+  { key: 'bedroom3', name: '방3' },
+];
+const HOMEBRAIN_KINDS = ['light', 'socket', 'heating'];
+
+/** 기기 항목이 어느 방인지 — 서버가 준 key가 우선, 없으면 이름·방 번호로 읽는다. */
+function homebrainRoomKey(entry) {
+  const key = entry && typeof entry.key === 'string' ? String(entry.key).trim() : '';
+  if (key) return key;
+  const name = String((entry && entry.name) || '');
+  const named = name.match(/(?:침실|방)\s*([123])/);
+  if (named) return `bedroom${named[1]}`;
+  if (/(?:안방|부부방|큰방)/.test(name)) return 'bedroom2';
+  if (/거실/.test(name)) return 'living';
+  const num = Number(entry && entry.room);
+  return Number.isFinite(num) ? `room${num}` : '';
 }
 
-function homebrainRowCard({ kind, room, unit }) {
-  const kindLabel = homebrainKindLabel(kind);
-  const name = room.name || '방';
-  const on = kind === 'heating' ? Boolean(room.on) : Boolean(unit ? unit.on : room.on);
-  const roomAttr = esc(String(room.key || room.room));
-  const unitAttr = unit && Number.isFinite(unit.unit) ? ` data-unit="${Number(unit.unit)}"` : '';
-  const powerButtons = `
-        <button class="chip" type="button" data-act="hb:power" data-kind="${kind}" data-room="${roomAttr}"${unitAttr} data-on="true" aria-pressed="${on}">켜기</button>
-        <button class="chip" type="button" data-act="hb:power" data-kind="${kind}" data-room="${roomAttr}"${unitAttr} data-on="false" aria-pressed="${!on}">끄기</button>`;
-
-  let body = '';
-  if (kind === 'heating') {
-    const temp = Number.isFinite(room.target) ? room.target : null;
-    const current = Number.isFinite(room.current) ? `현재 ${room.current}℃ · ` : '';
-    const modeChips = HOMEBRAIN_MODE_CHOICES.map((choice) => {
-      const active = room.modeName === choice.value;
-      return `<button class="chip thinq-chip" type="button" data-act="hb:mode" data-room="${roomAttr}"${unitAttr} data-mode="${choice.value}" aria-pressed="${active}">${choice.label}</button>`;
-    }).join('');
-    body = `
-      <div class="hb-temp">
-        <button class="round-btn" type="button" data-act="hb:temp" data-room="${roomAttr}"${unitAttr} data-delta="-1" aria-label="${esc(name)} 난방 온도 낮추기">−</button>
-        <span class="hb-temp-value">${temp === null ? '–' : `${temp}℃`}</span>
-        <button class="round-btn" type="button" data-act="hb:temp" data-room="${roomAttr}"${unitAttr} data-delta="1" aria-label="${esc(name)} 난방 온도 높이기">+</button>
-      </div>
-      <p class="hb-sub">${current}${esc(room.modeLabel || '상태 확인 중')}</p>
-      <div class="chip-row thinq-actions">${powerButtons}</div>
-      <div class="chip-row hb-modes">${modeChips}</div>`;
-  } else {
-    body = `<div class="chip-row thinq-actions">${powerButtons}</div>`;
+/**
+ * 홈브레인 12칸 — 거실·방1~3 × 조명·콘센트·난방.
+ * 홈브레인에 없는 칸도 '미등록'으로 남겨, 어느 방의 무엇이 비었는지 한눈에 보이게 한다.
+ * 12칸 밖의 기기(서재·주방처럼 이름이 다른 방)는 extra로 모아 따로 보여 준다.
+ */
+function homebrainSlots() {
+  const h = state.homebrain || {};
+  const lists = {
+    light: Array.isArray(h.lights) ? h.lights : [],
+    socket: Array.isArray(h.sockets) ? h.sockets : [],
+    heating: Array.isArray(h.heating) ? h.heating : [],
+  };
+  const used = { light: new Set(), socket: new Set(), heating: new Set() };
+  const slots = [];
+  for (const room of HOMEBRAIN_ROOMS) {
+    for (const kind of HOMEBRAIN_KINDS) {
+      const items = lists[kind].filter((entry) => homebrainRoomKey(entry) === room.key);
+      for (const entry of items) used[kind].add(entry);
+      slots.push({
+        kind,
+        room: room.key,
+        name: (items[0] && String(items[0].name || '').trim()) || room.name,
+        present: items.length > 0,
+        items,
+      });
+    }
   }
+  const extra = [];
+  for (const kind of HOMEBRAIN_KINDS) {
+    for (const entry of lists[kind]) {
+      if (used[kind].has(entry)) continue;
+      extra.push({
+        kind,
+        room: homebrainRoomKey(entry) || `room${entry.room}`,
+        name: String(entry.name || '').trim() || `${entry.room}번 방`,
+        present: true,
+        items: [entry],
+        extra: true,
+      });
+    }
+  }
+  return { slots, extra };
+}
 
-  return `
-  <article class="thinq-card hb-card" role="listitem" data-on="${on}" data-kind="${kind}">
-    <header class="thinq-head">
-      <span class="thinq-icon" aria-hidden="true">${kind === 'light' ? '💡' : kind === 'socket' ? '🔌' : '🔥'}</span>
+/** 슬롯의 방 이름 — 제어 문구("방1 조명 켜기")에 쓴다. */
+function homebrainRoomName(roomKey) {
+  const { slots, extra } = homebrainSlots();
+  const found = [...slots, ...extra].find((slot) => slot.present && String(slot.room) === String(roomKey));
+  if (found) return found.name;
+  const room = HOMEBRAIN_ROOMS.find((item) => item.key === String(roomKey));
+  return room ? room.name : String(roomKey);
+}
+
+/**
+ * 켜기·끄기 스위치 — 지금 상태(aria-checked)와 누르면 갈 상태(data-on)를 함께 담는다.
+ * data-act="hb:power"라서 기존 handleAction 분기를 그대로 탄다.
+ */
+function hbSwitchHtml({ kind, room, unit, on, label }) {
+  const unitAttr = Number.isFinite(unit) ? ` data-unit="${Number(unit)}"` : '';
+  return `<button class="hb-switch" type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}" data-act="hb:power" data-kind="${kind}" data-room="${esc(String(room))}"${unitAttr} data-on="${on ? 'false' : 'true'}"><span class="hb-knob" aria-hidden="true"></span></button>`;
+}
+
+/** 슬롯 머리 — 방 이름·종류·지금 상태. */
+function hbSlotHead({ kind, name, state }) {
+  return `<header class="thinq-head">
+      <span class="thinq-icon" aria-hidden="true">${HOMEBRAIN_ICONS[kind]}</span>
       <div class="thinq-titles">
-        <h3>${esc(name)} ${kindLabel}${kind === 'socket' && Number.isFinite(unit?.unit) ? ` ${unit.unit}번` : ''}</h3>
-        <p>홈브레인${room.modeLabel ? ` · ${esc(room.modeLabel)}` : ''}</p>
+        <h3>${esc(name)} ${homebrainKindLabel(kind)}</h3>
+        <p>${esc(state)}</p>
       </div>
-      <span class="state-chip" data-on="${on}">${on ? '켜짐' : '꺼짐'}</span>
-    </header>
-    <div class="thinq-body">${body}</div>
+    </header>`;
+}
+
+/** 홈브레인에 등록되지 않은 칸 — 누를 것 없이 자리만 지킨다. */
+function hbMissingCard(slot) {
+  return `
+  <article class="thinq-card hb-card hb-slot" role="listitem" data-kind="${slot.kind}" data-room="${esc(String(slot.room))}" data-present="false" data-on="false">
+    ${hbSlotHead({ kind: slot.kind, name: slot.name, state: '홈브레인에 등록되지 않음' })}
   </article>`;
+}
+
+function hbLightCard(slot) {
+  const room = slot.items[0] || {};
+  const on = Boolean(room.on);
+  const units = Array.isArray(room.units) ? room.units : [];
+  const onCount = units.filter((item) => item.on).length;
+  const state = units.length > 1 ? `전등 ${units.length}개 · ${onCount}개 켜짐` : on ? '켜짐' : '꺼짐';
+  // 전등이 여러 개면 방 전체 스위치(서버가 방 경로로 보냄)와 전등별 스위치를 함께 둔다.
+  const unitRows = units.length > 1
+    ? `<div class="hb-units">${units.map((item) => `
+        <div class="hb-line">
+          <span class="hb-line-label">${Number.isFinite(Number(item.unit)) ? `${item.unit}번` : '전등'}</span>
+          ${hbSwitchHtml({ kind: 'light', room: slot.room, unit: Number(item.unit), on: Boolean(item.on), label: `${slot.name} 조명 ${item.unit}번 ${item.on ? '끄기' : '켜기'}` })}
+        </div>`).join('')}</div>`
+    : '';
+  return `
+  <article class="thinq-card hb-card hb-slot" role="listitem" data-kind="light" data-room="${esc(String(slot.room))}" data-present="true" data-on="${on}">
+    ${hbSlotHead({ kind: 'light', name: slot.name, state })}
+    <div class="thinq-body hb-body">
+      <div class="hb-line">
+        <span class="hb-line-label">${units.length > 1 ? '전체' : '전원'}</span>
+        ${hbSwitchHtml({ kind: 'light', room: slot.room, unit: NaN, on, label: `${slot.name} 조명 ${on ? '끄기' : '켜기'}` })}
+      </div>
+      ${unitRows}
+    </div>
+  </article>`;
+}
+
+function hbSocketCard(slot) {
+  const room = slot.items[0] || {};
+  const units = Array.isArray(room.units) && room.units.length ? room.units : [{ unit: NaN, on: Boolean(room.on) }];
+  const onCount = units.filter((item) => item.on).length;
+  const state = units.length > 1 ? `콘센트 ${units.length}개 · ${onCount}개 켜짐` : units[0].on ? '켜짐' : '꺼짐';
+  const rows = units.map((item) => {
+    // 유닛 번호가 없거나 0이면 번호를 보내지 않는다(서버가 방 전체로 처리).
+    const unit = Number(item.unit) > 0 ? Number(item.unit) : NaN;
+    return `
+      <div class="hb-line">
+        <span class="hb-line-label">${units.length > 1 && Number.isFinite(unit) ? `${unit}번` : '전원'}</span>
+        ${hbSwitchHtml({ kind: 'socket', room: slot.room, unit, on: Boolean(item.on), label: `${slot.name} 콘센트 ${Number.isFinite(unit) && units.length > 1 ? `${unit}번 ` : ''}${item.on ? '끄기' : '켜기'}` })}
+      </div>`;
+  }).join('');
+  return `
+  <article class="thinq-card hb-card hb-slot" role="listitem" data-kind="socket" data-room="${esc(String(slot.room))}" data-present="true" data-on="${onCount > 0}">
+    ${hbSlotHead({ kind: 'socket', name: slot.name, state })}
+    <div class="thinq-body hb-body">${rows}</div>
+  </article>`;
+}
+
+function hbHeatingCard(slot) {
+  const rows = slot.items.map((item) => {
+    const unit = Number(item.unit) > 0 ? Number(item.unit) : NaN;
+    const unitAttr = Number.isFinite(unit) ? ` data-unit="${unit}"` : '';
+    const on = Boolean(item.on);
+    const temp = Number.isFinite(item.target) ? item.target : null;
+    const current = Number.isFinite(item.current) ? `현재 ${item.current}℃ · ` : '';
+    const modeChips = HOMEBRAIN_MODE_CHOICES.map((choice) => `<button class="chip thinq-chip" type="button" data-act="hb:mode" data-room="${esc(String(slot.room))}"${unitAttr} data-mode="${choice.value}" aria-pressed="${item.modeName === choice.value}">${choice.label}</button>`).join('');
+    const unitLabel = slot.items.length > 1 && Number.isFinite(unit) ? `${unit}번 난방 · ` : '';
+    return `
+      <div class="hb-heat">
+        <div class="hb-temp">
+          <button class="round-btn" type="button" data-act="hb:temp" data-room="${esc(String(slot.room))}"${unitAttr} data-delta="-1" aria-label="${esc(slot.name)} 난방 온도 낮추기">−</button>
+          <span class="hb-temp-value">${temp === null ? '–' : `${temp}℃`}</span>
+          <button class="round-btn" type="button" data-act="hb:temp" data-room="${esc(String(slot.room))}"${unitAttr} data-delta="1" aria-label="${esc(slot.name)} 난방 온도 높이기">+</button>
+          ${hbSwitchHtml({ kind: 'heating', room: slot.room, unit, on, label: `${slot.name} 난방 ${on ? '끄기' : '켜기'}` })}
+        </div>
+        <p class="hb-sub">${unitLabel}${current}${esc(item.modeLabel || '상태 확인 중')}</p>
+        <div class="chip-row hb-modes">${modeChips}</div>
+      </div>`;
+  }).join('');
+  const on = slot.items.some((item) => item.on);
+  const state = slot.items.length > 1 ? `난방기 ${slot.items.length}대` : on ? '켜짐' : '꺼짐';
+  return `
+  <article class="thinq-card hb-card hb-slot" role="listitem" data-kind="heating" data-room="${esc(String(slot.room))}" data-present="true" data-on="${on}">
+    ${hbSlotHead({ kind: 'heating', name: slot.name, state })}
+    <div class="thinq-body hb-body">${rows}</div>
+  </article>`;
+}
+
+/** 12칸 중 한 칸 — 종류에 맞는 카드. 없는 기기는 '미등록'. */
+function hbSlotCard(slot) {
+  if (!slot.present) return hbMissingCard(slot);
+  if (slot.kind === 'light') return hbLightCard(slot);
+  if (slot.kind === 'socket') return hbSocketCard(slot);
+  return hbHeatingCard(slot);
 }
 
 function renderHomebrain() {
@@ -4725,24 +4859,55 @@ function renderHomebrain() {
   badge.dataset.state = !h.known ? 'unknown' : !h.configured ? 'off' : h.connected ? 'connected' : 'error';
   badge.textContent = !h.known ? '홈브레인: 확인 중' : !h.configured ? '홈브레인: 미설정' : h.connected ? '홈브레인: 연결됨' : '홈브레인: 확인 필요';
 
+  const { slots, extra } = homebrainSlots();
+  const registered = slots.filter((slot) => slot.present).length;
+  const onCount = slots.filter((slot) => slot.present && slot.items.some((item) => item.on)).length;
+
   if (statusEl) {
     if (!h.known) statusEl.textContent = '홈브레인 상태를 읽는 중…';
     else if (!h.configured) statusEl.textContent = '서버에 홈브레인 계정(HOMEBRAIN_ACCOUNT · HOMEBRAIN_PASSWORD · HOMEBRAIN_APT_NUM)이 아직 없어요.';
     else if (!h.connected) statusEl.textContent = h.message || '홈브레인 상태를 읽지 못했어요.';
-    else statusEl.textContent = `${h.aptName ? `${h.aptName} · ` : ''}방 ${h.rooms.length}개 · 조명 ${h.lights.length} · 콘센트 ${h.sockets.length} · 난방 ${h.heating.length}`;
+    else statusEl.textContent = `${h.aptName ? `${h.aptName} · ` : ''}12칸 중 ${registered}칸 등록 · ${onCount}칸 켜짐`;
   }
 
   if (!list) return;
   if (!h.configured) {
-    list.innerHTML = '<p class="thinq-empty">서버에 홈브레인 계정을 넣으면 집 안 조명·콘센트·난방이 여기에 보입니다.</p>';
+    list.innerHTML = '<p class="thinq-empty">서버에 홈브레인 계정을 넣으면 거실·방1~3의 조명·콘센트·난방 12칸이 여기에 보입니다.</p>';
     return;
   }
-  const rows = homebrainRows();
-  if (!rows.length) {
-    list.innerHTML = `<p class="thinq-empty">${esc(h.message || '홈브레인 기기를 찾지 못했어요.')}</p>`;
+  if (!h.known) {
+    list.innerHTML = '<p class="thinq-empty">홈브레인 기기를 불러오는 중…</p>';
     return;
   }
-  list.innerHTML = rows.map(homebrainRowCard).join('');
+
+  // 방마다 한 묶음 — 조명·콘센트·난방 세 칸이 늘 같은 순서로 놓인다.
+  const groups = HOMEBRAIN_ROOMS.map((room) => {
+    const roomSlots = slots.filter((slot) => slot.room === room.key);
+    const roomOn = roomSlots.filter((slot) => slot.present && slot.items.some((item) => item.on)).length;
+    const roomRegistered = roomSlots.filter((slot) => slot.present).length;
+    const name = (roomSlots[0] && roomSlots[0].name) || room.name;
+    return `
+    <section class="hb-room" data-room="${esc(room.key)}" role="group" aria-label="${esc(name)}">
+      <div class="hb-room-head">
+        <h3>${esc(name)}</h3>
+        <span class="hb-room-count">${roomRegistered}/3 등록 · ${roomOn} 켜짐</span>
+      </div>
+      <div class="hb-room-grid">${roomSlots.map(hbSlotCard).join('')}</div>
+    </section>`;
+  }).join('');
+
+  const extraGroup = extra.length
+    ? `
+    <section class="hb-room hb-room-extra" role="group" aria-label="그 밖의 홈브레인 기기">
+      <div class="hb-room-head">
+        <h3>그 밖의 기기</h3>
+        <span class="hb-room-count">${extra.length}개</span>
+      </div>
+      <div class="hb-room-grid">${extra.map(hbSlotCard).join('')}</div>
+    </section>`
+    : '';
+
+  list.innerHTML = groups + extraGroup;
 }
 
 /** 홈브레인 상태 읽기 — 서버가 15초 캐시를 두므로 화면은 20초에 한 번만 부른다. */
@@ -4799,31 +4964,43 @@ function hbPower(el) {
   const room = el.dataset.room;
   const unit = el.dataset.unit === undefined ? undefined : Number(el.dataset.unit);
   const on = el.dataset.on === 'true';
-  const roomLabel = (homebrainRows().find((row) => String(row.room.key || row.room.room) === String(room)) || {}).room;
-  const name = roomLabel && roomLabel.name ? roomLabel.name : room;
+  const name = homebrainRoomName(room);
   return homebrainControl(
     { kind, room, unit, action: on ? 'turn_on' : 'turn_off' },
     `${name} ${homebrainKindLabel(kind)} ${on ? '켜기' : '끄기'}`,
   );
 }
 
+/** 12칸에서 이 방의 난방 슬롯을 찾는다(온도·모드 제어가 같은 카드를 본다). */
+function homebrainHeatingSlot(room, unit) {
+  const { slots, extra } = homebrainSlots();
+  const slot = [...slots, ...extra].find((item) => item.kind === 'heating' && item.present && String(item.room) === String(room));
+  if (!slot) return null;
+  if (!Number.isFinite(unit)) return slot.items[0] || null;
+  return slot.items.find((item) => Number(item.unit) === unit) || slot.items[0] || null;
+}
+
 function hbTemperature(el) {
   const room = el.dataset.room;
   const unit = el.dataset.unit === undefined ? undefined : Number(el.dataset.unit);
   const delta = Number(el.dataset.delta) || 0;
-  const rows = homebrainRows();
-  const row = rows.find((item) => item.kind === 'heating' && String(item.room.key || item.room.room) === String(room) && (unit === undefined || Number(item.room.unit) === unit));
-  const base = row && Number.isFinite(row.room.target) ? row.room.target : 22;
+  const item = homebrainHeatingSlot(room, unit);
+  const base = item && Number.isFinite(item.target) ? item.target : 22;
   const next = clamp(base + delta, 5, 40);
-  return homebrainControl({ kind: 'heating', room, unit, action: 'set_temperature', temperature: next }, `${row ? row.room.name : room} 난방 ${next}도`);
+  return homebrainControl(
+    { kind: 'heating', room, unit: Number.isFinite(unit) ? unit : undefined, action: 'set_temperature', temperature: next },
+    `${homebrainRoomName(room)} 난방 ${next}도`,
+  );
 }
 
 function hbMode(el) {
   const room = el.dataset.room;
   const unit = el.dataset.unit === undefined ? undefined : Number(el.dataset.unit);
   const mode = el.dataset.mode;
-  const row = homebrainRows().find((item) => item.kind === 'heating' && String(item.room.key || item.room.room) === String(room) && (unit === undefined || Number(item.room.unit) === unit));
-  return homebrainControl({ kind: 'heating', room, unit, action: 'set_mode', mode }, `${row ? row.room.name : room} 난방 ${mode}`);
+  return homebrainControl(
+    { kind: 'heating', room, unit: Number.isFinite(unit) ? unit : undefined, action: 'set_mode', mode },
+    `${homebrainRoomName(room)} 난방 ${homebrainKindLabel('heating')} 모드`,
+  );
 }
 
 /* ---------------------------------------------------------------- 시간 예약(루틴) */
@@ -8197,7 +8374,8 @@ window.HomeHub = {
   loadHomebrain,
   renderHomebrain,
   homebrainControl,
-  homebrainRows,
+  homebrainSlots,
+  homebrainRoomName,
   loadThinqEnergy,
   renderThinqCountdowns,
   handleThinqEvents,
