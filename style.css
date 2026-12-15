@@ -3758,10 +3758,16 @@ body.night .macrodroid-empty { background: #202a33; border-color: #2c3742; }
   .macrodroid-macro-actions { justify-content: flex-end; }
 }
 
-/* 다산지앤지 홈브레인 — 세대 조명·콘센트·난방 직접 제어 */
-.hb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+/* 다산지앤지 홈브레인 — 거실·방1~3 × 조명·콘센트·난방 12칸 */
+.hb-grid { display: flex; flex-direction: column; gap: 14px; }
+.hb-room { display: flex; flex-direction: column; gap: 8px; }
+.hb-room-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.hb-room-head h3 { margin: 0; font-size: 14px; font-weight: 800; letter-spacing: -.01em; color: var(--ink); }
+.hb-room-count { font-size: 11.5px; color: var(--muted); }
+.hb-room-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
 .hb-card { gap: 8px; padding: 13px 15px; }
 .hb-card[data-on="true"] { border-color: #cfe8e0; }
+.hb-card[data-present="false"] { opacity: .55; border-style: dashed; }
 .hb-card .thinq-titles h3 { font-size: 14px; }
 .hb-card .thinq-body { flex-direction: column; align-items: stretch; gap: 8px; }
 .hb-actions, .hb-card .thinq-actions { gap: 6px; flex-wrap: wrap; justify-content: flex-start; }
@@ -3770,5 +3776,33 @@ body.night .macrodroid-empty { background: #202a33; border-color: #2c3742; }
 .hb-sub { margin: 0; font-size: 11.5px; color: var(--muted); }
 .hb-modes { display: flex; gap: 6px; flex-wrap: wrap; }
 .hb-modes .chip { min-height: 32px; padding: 0 11px; font-size: 12.5px; }
+/* 켜기·끄기 토글 — 한 손으로 누를 수 있는 44px */
+.hb-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; }
+.hb-line-label { font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.hb-units { display: flex; flex-direction: column; gap: 2px; }
+.hb-heat { display: flex; flex-direction: column; gap: 8px; }
+.hb-heat + .hb-heat { padding-top: 8px; border-top: 1px dashed #e6ece9; }
+.hb-switch { position: relative; width: 52px; height: 30px; flex: 0 0 auto; padding: 0; border-radius: 999px; border: 1px solid #d6ded9; background: #e9eeeb; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+.hb-switch[aria-checked="true"] { background: #2f9e79; border-color: #2f9e79; }
+.hb-knob { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .18); transition: transform .15s ease; }
+.hb-switch[aria-checked="true"] .hb-knob { transform: translateX(22px); }
+.hb-switch:focus-visible { outline: 2px solid #2f9e79; outline-offset: 2px; }
 body.night .hb-card[data-on="true"] { border-color: #24303a; }
 body.night .hb-temp-value { color: var(--ink); }
+body.night .hb-switch { background: #2a333b; border-color: #3a4650; }
+body.night .hb-switch[aria-checked="true"] { background: #3fae87; border-color: #3fae87; }
+body.night .hb-heat + .hb-heat { border-top-color: #2a333b; }
+
+@media (max-width: 620px) {
+  .hb-room-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 좁은 폰 — 12칸을 한 줄에 하나씩, 스위치는 엄지에 맞게 조금 크게 */
+@media (max-width: 480px) {
+  .hb-grid { gap: 12px; }
+  .hb-room-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .hb-card { padding: 12px 13px; }
+  .hb-switch { width: 56px; height: 34px; }
+  .hb-knob { width: 26px; height: 26px; }
+  .hb-switch[aria-checked="true"] .hb-knob { transform: translateX(24px); }
+}

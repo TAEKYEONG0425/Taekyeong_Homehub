@@ -422,9 +422,14 @@ test('음성 — 콘센트는 홈브레인 라우트로 방까지 지정해 읽�
   assert.equal(bedroom.commands[0].action, 'turn_on');
 });
 
-test('음성 — 모르는 방(안방)은 거실로 잘못 잡지 않는다', () => {
+test('음성 — 안방은 방2로 읽고, 거실로 잘못 잡지 않는다', () => {
   const parsed = parseVoice('안방 콘센트 꺼');
-  assert.notEqual(parsed.ok && parsed.commands[0].route, 'homebrain');
+  assert.equal(parsed.commands[0].route, 'homebrain');
+  assert.equal(parsed.commands[0].target, 'homebrain.socket.bedroom2');
+
+  // 홈브레인에 없는 방(주방)은 거실로 바꿔 잡지 않고 파서가 넘긴다.
+  const kitchen = parseVoice('주방 콘센트 꺼');
+  assert.notEqual(kitchen.ok && kitchen.commands[0].route, 'homebrain');
 });
 
 test('음성 — 난방 온도·모드는 홈브레인이 설정된 집에서만 홈브레인으로 간다', () => {
@@ -443,11 +448,22 @@ test('음성 — 난방 온도·모드는 홈브레인이 설정된 집에서만
   assert.notEqual(without.ok && without.commands[0].route, 'homebrain');
 });
 
-test('음성 — 켜기·끄기만 말하면 기존 ThinQ 앱(링콩) 길을 그대로 둔다', () => {
+test('음성 — 홈브레인이 설정된 집은 조명·난방 켜기·끄기도 서버가 직접 제어한다', () => {
   const heat = parseVoice('거실 난방 켜', { homebrain: true });
-  assert.equal(heat.commands[0].route, 'thinqapp');
+  assert.equal(heat.commands[0].route, 'homebrain');
+  assert.equal(heat.commands[0].target, 'homebrain.heating.living');
+  assert.equal(heat.commands[0].action, 'turn_on');
+
   const light = parseVoice('거실 불 꺼', { homebrain: true });
-  assert.equal(light.commands[0].route, 'thinqapp');
+  assert.equal(light.commands[0].route, 'homebrain');
+  assert.equal(light.commands[0].target, 'homebrain.light.living');
+  assert.equal(light.commands[0].action, 'turn_off');
+
+  // 설정이 없으면 예전처럼 ThinQ 앱(링콩) 길로 내려간다.
+  const fallbackHeat = parseVoice('거실 난방 켜');
+  assert.equal(fallbackHeat.commands[0].route, 'thinqapp');
+  const fallbackLight = parseVoice('거실 불 꺼');
+  assert.equal(fallbackLight.commands[0].route, 'thinqapp');
 });
 
 test('음성 — "홈브레인"을 직접 말하면 조명도 홈브레인으로 제어한다', () => {
