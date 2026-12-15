@@ -17,7 +17,12 @@ export function tempDir() {
  */
 export async function startTestServer({ env = {}, dataDir = null, fetchImpl = null, lookupImpl = null, allowLocalIcs = true, ttsSynthesize = null } = {}) {
   const dir = dataDir || tempDir();
+  // 릴레이는 키가 없으면 401로 닫힌다(fail-closed). 기존 테스트가 큐 흐름 자체를 보므로
+  // 명시하지 않으면 테스트용 릴레이 키를 넣고, 아래 get/post가 릴레이 경로에만 헤더를 붙인다.
+  // HOMEHUB_RELAY_KEY를 직접 넘긴 테스트(빈 문자열 포함)는 그 값을 그대로 쓰고 헤더도 직접 책임진다.
+  const relayKeyExplicit = 'HOMEHUB_RELAY_KEY' in env;
   const merged = {
+    HOMEHUB_RELAY_KEY: 'test-relay-key',
     ...env,
     HOMEHUB_DATA_DIR: dir,
     HOMEHUB_STATE_FILE: env.HOMEHUB_STATE_FILE || path.join(dir, 'state.json'),
@@ -39,6 +44,12 @@ export async function startTestServer({ env = {}, dataDir = null, fetchImpl = nu
   const base = `http://127.0.0.1:${server.address().port}`;
   let closed = false;
 
+  function relayHeaders(pathname, headers) {
+    if (relayKeyExplicit || !String(pathname).startsWith('/api/relay/')) return headers;
+    const has = Object.keys(headers).some((k) => ['x-homehub-key', 'authorization'].includes(k.toLowerCase()));
+    return has ? headers : { 'X-Homehub-Key': 'test-relay-key', ...headers };
+  }
+
   return {
     base,
     app,
@@ -52,14 +63,14 @@ export async function startTestServer({ env = {}, dataDir = null, fetchImpl = nu
       if (cleanup) fs.rmSync(dir, { recursive: true, force: true });
     },
     async get(pathname, headers = {}) {
-      const res = await fetch(base + pathname, { headers });
+      const res = await fetch(base + pathname, { headers: relayHeaders(pathname, headers) });
       const body = await res.json().catch(() => null);
       return { status: res.status, body, headers: res.headers };
     },
     async post(pathname, payload, headers = {}) {
       const res = await fetch(base + pathname, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...headers },
+        headers: { 'content-type': 'application/json', ...relayHeaders(pathname, headers) },
         body: JSON.stringify(payload ?? {}),
       });
       const body = await res.json().catch(() => null);

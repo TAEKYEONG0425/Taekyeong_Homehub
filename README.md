@@ -260,6 +260,10 @@ PORT=8787 HA_URL=http://homeassistant.local:8123 HA_TOKEN=... node server.mjs
 THINQ_TOKEN=thinqpat_... node server.mjs
 # 타임트리 연동 (설정은 제어판에서 저장하거나 아래 환경변수로 위치를 바꿈)
 TIMETREE_SYNC_ON_START=1 TIMETREE_TIMEOUT_MS=12000 node server.mjs
+# API 인증 — 화면/쓰기 키와 릴레이 키는 분리해서 둘 다 설정 (값은 서버 환경에만)
+# HOMEHUB_API_KEY를 설정하면 태블릿·폰에서 처음 한 번 같은 값을 입력한다(localStorage 보관).
+# HOMEHUB_RELAY_KEY가 없으면 릴레이 API는 401로 닫힌다. HOMEHUB_API_KEY가 없으면 API가 열린 채로 시작 로그에 경고가 남는다.
+HOMEHUB_API_KEY=... HOMEHUB_RELAY_KEY=... node server.mjs
 # 링콩 릴레이
 NORR_URL=https://... NORR_ROOM=... NORR_KEY=... HOMEHUB_RELAY_KEY=... node server.mjs
 # 시간 예약(루틴) — 기본 30초마다 확인, 예약 시각이 지난 뒤 2분까지는 실행
@@ -371,4 +375,6 @@ data/timetree-upload.ics    올린 ICS 파일(쓸 때만)
 - 상태를 바꾸는 요청은 `Content-Type: application/json`만 받습니다(아니면 415). 본문은 200KB까지이고, 넘으면 연결을 끊지 않고 413 JSON으로 답합니다. 예외는 사진 업로드 하나로 `image/*` 원본을 받되, 출처 검사·매직 바이트 검사·용량 제한(기본 5MB)을 그대로 둡니다.
 - CORS에 `Access-Control-Allow-Origin: *`를 쓰지 않습니다. 같은 호스트와 `ALLOWED_ORIGINS`에 적은 출처만 허용하고, 교차 출처 POST(`Sec-Fetch-Site: cross-site` 또는 허용되지 않은 `Origin`)는 403입니다. (LAN CSRF 차단)
 - 서버는 `index.html`·`style.css`·`app.js`·`assets/*`만 정적으로 내보내고, `server.mjs`·`lib/`·`data/`·`docs/`는 404입니다.
-- 집 밖에 노출할 때는 리버스 프록시 인증(또는 VPN) 뒤에 두세요. 릴레이 API는 `HOMEHUB_RELAY_KEY`로 보호합니다.
+- `HOMEHUB_API_KEY`를 설정하면 `/api/*` 전체(공개 `GET /api/health`, 릴레이·NORR·매크로 이벤트처럼 자기 인증이 있는 라우트 제외)가 `X-Homehub-Key` 헤더 또는 인증 쿠키를 요구합니다. 사진·TTS처럼 헤더를 못 붙이는 요청은 헤더 인증 성공 시 내려주는 HttpOnly 쿠키(HMAC 파생값, 30일)로 이어집니다. 키 비교는 `timingSafeEqual`, 같은 IP에서 1분에 10번 틀리면 잠깐 429입니다.
+- 릴레이 API는 `HOMEHUB_RELAY_KEY`가 없으면 401로 닫힙니다(fail-closed). NORR 수신도 방 키·릴레이 키가 둘 다 없으면 401입니다.
+- 집 밖에 노출할 때는 리버스 프록시 인증(또는 VPN) 뒤에 두세요. LAN 평문 HTTP에서는 키가 그대로 오가므로, 외부 노출 시 HTTPS가 필요합니다.

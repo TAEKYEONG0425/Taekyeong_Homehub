@@ -338,14 +338,52 @@ function weatherIconFor(cond, icon) {
 
 /* ---------------------------------------------------------------- API */
 
-async function request(method, path, payload, timeoutMs) {
+/**
+ * 홈허브 키(HOMEHUB_API_KEY) — 처음 한 번 입력받아 localStorage에만 보관하고
+ * 모든 API 요청에 X-Homehub-Key 헤더로 붙인다. 키 값은 코드에 넣지 않는다.
+ * 서버에 키가 없으면(열린 모드) 입력 없이 그대로 동작한다.
+ */
+const API_KEY_STORE = 'homehub.apiKey';
+let apiKeyPromptAt = 0;
+
+function storedApiKey() {
+  try { return window.localStorage.getItem(API_KEY_STORE) || ''; } catch (_) { return ''; }
+}
+
+function saveApiKey(value) {
+  try {
+    if (value) window.localStorage.setItem(API_KEY_STORE, value);
+    else window.localStorage.removeItem(API_KEY_STORE);
+  } catch (_) { /* 저장소 없음 — 이번 세션만 못 이어 간다 */ }
+}
+
+function apiKeyHeaders(extra) {
+  const headers = { ...(extra || {}) };
+  const key = storedApiKey();
+  if (key) headers['X-Homehub-Key'] = key;
+  return headers;
+}
+
+/** 401을 받았을 때 키를 묻는다. 폴링이 몰려도 30초에 한 번만 묻는다. */
+function askApiKey() {
+  const t = Date.now();
+  if (t - apiKeyPromptAt < 30_000) return '';
+  if (typeof window === 'undefined' || typeof window.prompt !== 'function') return '';
+  apiKeyPromptAt = t;
+  const entered = window.prompt('홈허브 키를 입력해 주세요. (서버 HOMEHUB_API_KEY와 같은 값, 이 기기에만 저장돼요)');
+  const key = typeof entered === 'string' ? entered.trim() : '';
+  if (key) saveApiKey(key);
+  return key;
+}
+
+async function request(method, path, payload, timeoutMs, retried) {
   const url = /^https?:/.test(path) ? path : CONFIG.apiBase + path;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs || CONFIG.timeoutMs);
   try {
     const res = await fetch(url, {
       method,
-      headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+      headers: apiKeyHeaders(payload ? { 'Content-Type': 'application/json' } : undefined),
       body: payload ? JSON.stringify(payload) : undefined,
       signal: controller.signal,
       cache: 'no-store',
@@ -355,6 +393,14 @@ async function request(method, path, payload, timeoutMs) {
       data = await res.json();
     } catch (_) {
       data = null;
+    }
+    // 키가 없거나 틀리면 한 번 묻고 같은 요청을 다시 보낸다.
+    if (res.status === 401 && !retried && String(path).includes('/api/')) {
+      if (askApiKey()) return request(method, path, payload, timeoutMs, true);
+      toast('홈허브 키가 필요해요. 키를 입력해야 연결돼요', 'warn');
+    } else if (res.status === 401 && retried) {
+      saveApiKey('');
+      toast('홈허브 키가 맞지 않아요. 다시 입력해 주세요', 'warn');
     }
     return { ok: res.ok, status: res.status, data };
   } finally {
@@ -5499,12 +5545,14 @@ async function uploadPhotoFile(file) {
 
   try {
     const query = file.name ? `?name=${encodeURIComponent(String(file.name).slice(0, 80))}` : '';
-    const res = await fetch(CONFIG.apiBase + CONFIG.endpoints.photos + query, {
+    const upload = () => fetch(CONFIG.apiBase + CONFIG.endpoints.photos + query, {
       method: 'POST',
-      headers: { 'Content-Type': blob.type || 'image/jpeg' },
+      headers: apiKeyHeaders({ 'Content-Type': blob.type || 'image/jpeg' }),
       body: blob,
       cache: 'no-store',
     });
+    let res = await upload();
+    if (res.status === 401 && askApiKey()) res = await upload();
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || body.ok === false) {
       toast((body && body.message) || '사진을 올리지 못했어요', 'warn');

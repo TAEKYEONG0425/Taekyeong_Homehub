@@ -138,9 +138,36 @@ charImg.addEventListener('load', () => {
 });
 
 /* ---------------- API client ---------------- */
-async function apiGet(path) {
+/**
+ * 홈허브 키 — 메인 화면과 같은 localStorage 칸(homehub.apiKey)을 쓴다.
+ * 같은 오리진이라 메인 화면에서 한 번 입력하면 여기도 바로 이어진다.
+ */
+const API_KEY_STORE = 'homehub.apiKey';
+let apiKeyPromptAt = 0;
+function apiKeyHeaders(extra) {
+  const headers = { ...(extra || {}) };
   try {
-    const res = await fetch(path, { headers: { Accept: 'application/json' } });
+    const key = window.localStorage.getItem(API_KEY_STORE);
+    if (key) headers['X-Homehub-Key'] = key;
+  } catch (e) { /* 저장소 없음 */ }
+  return headers;
+}
+function askApiKey() {
+  const t = Date.now();
+  if (t - apiKeyPromptAt < 30_000) return '';
+  if (typeof window.prompt !== 'function') return '';
+  apiKeyPromptAt = t;
+  const entered = window.prompt('홈허브 키를 입력해 주세요. (서버 HOMEHUB_API_KEY와 같은 값, 이 기기에만 저장돼요)');
+  const key = typeof entered === 'string' ? entered.trim() : '';
+  if (key) {
+    try { window.localStorage.setItem(API_KEY_STORE, key); } catch (e) { /* noop */ }
+  }
+  return key;
+}
+async function apiGet(path, retried) {
+  try {
+    const res = await fetch(path, { headers: apiKeyHeaders({ Accept: 'application/json' }) });
+    if (res.status === 401 && !retried && askApiKey()) return apiGet(path, true);
     if (!res.ok) return null;
     return await res.json();
   } catch (e) {
@@ -148,13 +175,14 @@ async function apiGet(path) {
   }
 }
 /** POST는 늘 JSON으로 보낸다(서버가 JSON만 받는다 — 415 방지). */
-async function apiPost(path, body) {
+async function apiPost(path, body, retried) {
   try {
     const res = await fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: apiKeyHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
       body: JSON.stringify(body || {}),
     });
+    if (res.status === 401 && !retried && askApiKey()) return apiPost(path, body, true);
     const data = await res.json().catch(() => null);
     return { ok: res.ok && (!data || data.ok !== false), status: res.status, data };
   } catch (e) {
@@ -313,7 +341,7 @@ async function speak(text) {
   try {
     const res = await fetch('/api/tts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: apiKeyHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ text }),
     });
     if (res.ok) {
