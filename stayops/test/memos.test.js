@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = 3493;
+const PORT = 3633; // manual-login 과 겹치지 않는 포트
 const BASE = `http://127.0.0.1:${PORT}`;
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stayops-memo-test-'));
 const STATE_FILE = path.join(tmpDir, 'state.json');

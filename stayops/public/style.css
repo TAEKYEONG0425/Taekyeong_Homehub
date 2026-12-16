@@ -401,6 +401,42 @@ main{padding:14px 12px 44px;max-width:1180px;margin:0 auto}
    테두리 색(1px 선·왼쪽 3px 막대의 채널 색)은 위 .room-card.occupied 가 정한다.
    여기서 border-color:var(--purple-line) 로 덮으면 야놀자 대실 카드도 보라 테두리가 돼 채널 색이 가려진다(2026-12-12 정리). */
 .room-card.occupied.dayuse{background:linear-gradient(180deg,#eff6ff 0%,#dbeafe 100%)}
+/* 대실 줄 방 (태경님 2026-12-16) — 대실과 **같은 색**(연한 파랑) 블록.
+   가운데에 '대실 줄 방'을 크게 쓴다. 숙박이 있는 방이면 위/아래 2단으로 함께 쌓인다.
+   예약이 아니라 방 표시이므로 왼쪽 채널 막대·손님 줄이 없다. */
+.room-card.queue-room{
+  background:linear-gradient(180deg,#eff6ff 0%,#dbeafe 100%);
+  border:1.5px dashed #7d9be0;border-left:3px solid #4f74d8;padding-left:7px;
+  align-items:center;justify-content:center;text-align:center;cursor:pointer;
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
+}
+.room-card.queue-room:hover{filter:brightness(.985)}
+#roomBoard .room-card.queue-room.dragging{opacity:.6}
+/* 대실 줄 방만 있는 방 — 미배정 손님을 끌어다 놓을 수 있는 방(빈 방처럼 동작한다) */
+.room-group.queue-only{outline:0}
+.room-card.queue-room .rc-qtag{
+  margin-left:auto;font-size:9px;font-weight:900;line-height:1.5;padding:0 4px;border-radius:5px;
+  background:#7d9be0;color:#fff;letter-spacing:-.02em;
+}
+.rc-queue-title{
+  /* 좁은 칸(폰 4열)·큰 화면 어디서나 한 줄로 읽히게 — 미디어 쿼리를 새로 만들지 않고 clamp로 줄인다
+     (새 @media 블록을 위에 끼워 넣으면 뒤쪽 640px 블록을 첫 번째로 잡는 테스트가 흔들린다) */
+  font-size:clamp(12.5px,3.4vw,15px);font-weight:900;letter-spacing:-.03em;color:#1e3a8a;
+  line-height:1.15;word-break:keep-all;padding:1px 2px 0;
+}
+/* 대실 줄 방 팝업 — 빈 방 톡 · 예약 있는 방 1초 꾹 */
+.modal-box.rm-box{max-width:430px;width:100%}
+.rm-body{display:flex;flex-direction:column;gap:10px;margin:4px 0 10px}
+.rm-sec{border:1px solid #e5e7eb;border-radius:12px;padding:9px 10px;background:#fbfdff}
+.rm-sec>b{display:block;font-size:12.5px;color:#1f2937;margin-bottom:5px;letter-spacing:-.02em}
+.rm-list{display:flex;flex-direction:column;gap:5px;max-height:34vh;overflow:auto}
+.rm-item{display:flex;align-items:baseline;gap:7px;width:100%;text-align:left;cursor:pointer;
+  border:1px solid #dbe6f5;background:#fff;border-radius:9px;padding:7px 9px;font:inherit}
+.rm-item:hover{background:#f1f7ff;border-color:#9dbcff}
+.rm-item-name{font-size:13px;font-weight:900;color:#111827;letter-spcing:-.02em}
+.rm-item-sub{font-size:11px;color:#6b7280;margin-left:auto;white-space:nowrap}
+.rm-queue-btn{width:100%}
+.rm-queue-btn.on{background:#fee2e2;border-color:#fca5a5;color:#991b1b}
 /* 칸 배경 색 최종 규칙 (태경님 2026-12-12) — 연장(노랑) 최우선 > 대실(연한 파랑) > 연박 2박 이상(연한 연두) > 1박(기본 흰·크림)
    연장은 #roomBoard .room-card.extended(머스타드)가, 대실은 위 .dayuse가 맡고,
    여기는 그 둘이 아닌 연박 칸만 칠한다. 색은 room-card.js cellTone 이 정한다.

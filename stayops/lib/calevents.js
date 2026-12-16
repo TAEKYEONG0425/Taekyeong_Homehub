@@ -20,7 +20,7 @@
 // 시간대: 구글은 dateTime 을 '+09:00' 또는 'Z' 로 준다. 화면은 KST 기준이어야 하므로
 // 다른 오프셋은 Asia/Seoul 로 바꿔 읽는다(서버 TZ 와 무관하게 같은 결과).
 const D = require('./dates');
-const { parseCalendarTitle, isExtensionTitle } = require('./calendar');
+const { parseCalendarTitle, isExtensionTitle, isDayuseQueueTitle } = require('./calendar');
 
 const KST = 'Asia/Seoul';
 const STAYOPS_MARKER_RE = /\[STAYOPS_(?:BOOKING|EXT):/i;
@@ -85,6 +85,8 @@ function endOf(ev) { return (ev && (ev.end != null ? ev.end : ev.endDate)) ?? nu
 function isBookingEvent(ev) {
   const title = titleOf(ev);
   if (isExtensionTitle(title)) return true;
+  // 대실 줄 방 표시 일정도 예약 취급이다(일반 일정 카드에 올리지 않는다 — StayOps가 직접 그린다).
+  if (isDayuseQueueTitle(title)) return true;
   if (parseCalendarTitle(title)) return true;
   return STAYOPS_MARKER_RE.test(String((ev && ev.description) || ''));
 }
@@ -97,6 +99,8 @@ function normalizeEvent(ev) {
   const title = titleOf(ev);
   if (!title) return { skip: true, reason: '제목 없음' };
   if (isExtensionTitle(title)) return { skip: true, reason: '연장 표시 일정(일반 일정 아님)' };
+  // 대실 줄 방 표시 일정("302호 대실 줄 방") — StayOps가 호실 카드에 직접 그리므로 일반 일정에서 뺀다.
+  if (isDayuseQueueTitle(title)) return { skip: true, reason: '대실 줄 방 표시 일정(일반 일정 아님)' };
   if (parseCalendarTitle(title)) return { skip: true, reason: '예약 일정' };
   const description = String(ev.description == null ? '' : ev.description);
   if (STAYOPS_MARKER_RE.test(description)) return { skip: true, reason: 'StayOps가 만든 일정' };

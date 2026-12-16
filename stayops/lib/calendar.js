@@ -156,6 +156,17 @@ function isOurRoomNumber(n) { return VALID_ROOM_NUMBERS.has(String(n || '')); }
 const EXTENSION_TITLE_RE = /^\s*\d{3}\s*(?:호)?(?!\s*(?:디럭스|미니룸|미니|대실))[^\n]{0,20}?연\s*장/;
 function isExtensionTitle(title) { return EXTENSION_TITLE_RE.test(String(title == null ? '' : title)); }
 
+// ---- 대실 줄 방 표시 일정 (예약이 아니다) --------------------------------------
+// 태경님 2026-12-16: 대실 줄 방을 지정하면 그 영업일 날짜에
+//   "302호 대실 줄 방"  (호실 + '대실 줄 방')
+// 종일 일정을 적는다. 이 일정은 **예약도 미배정 예약도 아니다** —
+//   · 대실 예약으로 읽히면 건수·매출·문자 발송이 부풀고,
+//   · '미배당'으로 읽히면 배정 팝업에 없는 손님이 생긴다.
+// 그래서 파서는 이 제목을 예약으로 보지 않고(parseCalendarTitle → null),
+// 동기화(lib/calsync)·일반 일정(lib/calevents)도 각자 이 제목을 먼저 걸러 낸다.
+const DAYUSE_QUEUE_TITLE_RE = /^\s*\d{3}\s*호\s*대실\s*줄\s*방\s*$/;
+function isDayuseQueueTitle(title) { return DAYUSE_QUEUE_TITLE_RE.test(String(title == null ? '' : title)); }
+
 // "306디럭스-황선민(때)도" 같은 제목을 파싱한다.
 // 예약 제목이 아니면 null을 반환한다 (노르·해밀·개인 일정 등).
 // 호실 범위를 벗어난 제목(예: "201디럭스-...")은 파싱은 되지만
@@ -163,6 +174,8 @@ function isExtensionTitle(title) { return EXTENSION_TITLE_RE.test(String(title =
 function parseCalendarTitle(title) {
   const t = String(title || '').trim();
   if (!t) return null;
+  // 대실 줄 방 표시 일정("302호 대실 줄 방")은 예약이 아니다 — 먼저 걸러 낸다.
+  if (isDayuseQueueTitle(t)) return null;
   // ① 앞의 호실 3자리(없어도 됨) — "305 디럭스-..."처럼 띄어 쓴 제목도 있다.
   const roomMatch = t.match(/^(\d{3})?\s*/);
   const roomNumber = roomMatch[1] || null;
@@ -322,4 +335,5 @@ module.exports = {
   isOurRoomNumber, parseCalendarTitle, buildCalendarTitle, normalizeTimeRange, formatTimeRange, calendarTimeText, VALID_ROOM_NUMBERS,
   replaceRoomNumber, titleForRoom, LEADING_ROOM_RE, removeRoomNumber,
   EXTENSION_TITLE_RE, isExtensionTitle, channelFromText,
+  DAYUSE_QUEUE_TITLE_RE, isDayuseQueueTitle,
 };

@@ -7,6 +7,9 @@ let rooms = [], types = [], channels = [], bookings = [], rules = [], comps = []
 // 서버가 아직 안 내려주면 board-meta.js 의 같은 값(DAYUSE_DEFAULT_PRICE)을 쓴다.
 let dayusePrice = 0;
 let unassigned = []; // 미배정 예약 (호실 미지정: "디럭스-/미니-/대실-" 제목)
+// 대실 줄 방 (태경님 2026-12-16) — 서버 /api/status 의 dayuseQueue.
+// 항목: { roomId, roomNumber, title:'302호 대실 줄 방', fromDate, calendarDate, calendarState }
+let dayuseQueue = [];
 let radiusKm = 3;
 // 사장이 [반경 적용]으로 직접 고르기 전에는 서버 설정(settings.competitorRadiusKm)을 따른다.
 // (예전에는 설정 화면에 저장한 반경이 대시보드·수집 기본값에 반영되지 않았다 — 2026-12-12 점검)
@@ -31,6 +34,8 @@ const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || 
 const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
 // 대실 시간(현장 5시간 대실) 계산은 dayuse-time.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const DayUseTime = (typeof window !== 'undefined' && window.StayOpsDayUseTime) || null;
+// 대실 줄 방 롱프레스(1초)·팝업 메뉴 규칙은 room-press.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+const RoomPress = (typeof window !== 'undefined' && window.StayOpsRoomPress) || null;
 // 대실 시간 표기('15-20시' · '14:30-19:30')도 board-meta.js 한 곳에서만 만든다.
 function dayuseTimeLabel(b) {
   if (!b) return '';
@@ -668,6 +673,8 @@ async function loadAll() {
   isSampleData = !!st.sampleData;
   // 영업일(11:00 KST 기준)은 서버가 알려 준다. 서버가 없거나 값을 안 주면 브라우저에서 같은 규칙로 계산.
   todayStr = st.today || (BusinessDay ? BusinessDay.businessToday() : todayLocal());
+  // 대실 줄 방 — 서버가 오늘 영업일 기준 목록을 함께 준다.
+  dayuseQueue = Array.isArray(st.dayuseQueue) ? st.dayuseQueue : [];
   // 경쟁가 반경 기본값 — 설정에 저장한 값을 사장이 직접 고르기 전까지 쓴다.
   if (!radiusUserSet && Number.isFinite(Number(st.radiusKmDefault)) && Number(st.radiusKmDefault) > 0) {
     radiusKm = Number(st.radiusKmDefault);
@@ -2408,6 +2415,21 @@ function occupiedCellHtml(p) {
     </div>`;
 }
 
+// ---- 대실 줄 방 칸 (태경님 2026-12-16) --------------------------------------
+// 대실과 **같은 색**(연한 파랑) 블록으로 그리되 중앙에 '대실 줄 방'을 크게 쓴다.
+//  · 숙박이 있는 방이면 숙박 칸과 함께 위·아래 2단으로 쌓인다(칸 하나 = 카드 한 장).
+//  · 이 칸은 예약이 아니라 '방 표시'다 — 끌어 옮길 수 없다(draggable=false, data-booking-id 없음).
+//  · 대실이 실제로 들어가거나 숙박 채로 영업일이 지나면 서버가 지우고, 다음 화면부터 안 보인다.
+function queueCellHtml(p) {
+  const room = p.room;
+  const label = (RoomPress && RoomPress.LABEL) ? RoomPress.LABEL : '대실 줄 방';
+  const tip = `${room.number}호 — ${label} (새 대실·미배정 대실이 이 방으로 먼저 배정됩니다. 대실이 들어가면 표시가 사라집니다.)`;
+  return `<div class="room-card queue-room" title="${escHtml(tip)}" draggable="false" data-room="${room.id}" data-date="${p.date || baseDate}" data-queue-room="1">
+      <div class="rc-top"><span class="rc-head"><span class="rc-no">${room.number}</span></span><span class="rc-qtag">대실</span></div>
+      <div class="rc-queue-title">${escHtml(label)}</div>
+    </div>`;
+}
+
 function renderBoard() {
   const tf = $('#typeFilter') ? $('#typeFilter').value : '';
   let html = '';
@@ -2423,12 +2445,18 @@ function renderBoard() {
       const own = bookingsOn(baseDate, r.id);
       const carry = carryOverOn(baseDate, r.id);
       const hits = carry.length ? own.concat(carry) : own;
-      if (hits.length) {
+      // 대실 줄 방(태경님 2026-12-16) — 영업일 '오늘'을 보고 있을 때만 그린다.
+      //   숙박이 있어도 지우지 않는다: 숙박 칸 + '대실 줄 방' 칸으로 2단(추가 조건).
+      const queueEntry = RoomPress
+        ? RoomPress.queueOn(dayuseQueue, { roomId: r.id, date: baseDate, today: todayStr })
+        : dayuseQueue.find(e => e.roomId === r.id) || null;
+      const queueOn = (baseDate === todayStr) ? queueEntry : null;
+      if (hits.length || queueOn) {
         // 개별 칸 구성·방 이동 판정은 room-card.js 한 곳에서만(브라우저·테스트 공통).
         // 계약: 숙박이 있으면 아래 칸=숙박 손님, 위 칸=대실(들). 숙박+대실은 경고 없음.
         //   퇴실일 연장 줄은 늘 맨 위(노란 카드), 그 아래 오늘 예약이 선다.
         const card = RoomCard
-          ? RoomCard.buildCard({ room: r, hits, formatName: guestDisplay, date: baseDate })
+          ? RoomCard.buildCard({ room: r, hits, formatName: guestDisplay, date: baseDate, queue: queueOn ? { title: queueOn.title } : null })
           : null;
         const cells = (card && card.cells && card.cells.length)
           ? card.cells
@@ -2444,8 +2472,11 @@ function renderBoard() {
         const tierCls = cells.length > 2 ? ' multi-tier two-tier' : (cells.length > 1 ? ' two-tier' : '');
         // 연장 줄만 있는 방 = 아직 오늘 예약이 없는 방 → 미배정 손님을 이 방에 배정할 수 있다
         const carryOnly = cells.length > 0 && cells.every(c => c.carryOver);
-        html += `<div class="room-group droptarget${tierCls}${carryOnly ? ' carry-only' : ''}" data-room="${r.id}" data-date="${baseDate}" data-tiers="${cells.length}">`;
+        // 대실 줄 방 칸만 있는 방도 '오늘 예약 없는 방'이다 — 미배정 배정 대상.
+        const queueOnly = cells.length > 0 && cells.every(c => c.carryOver || c.queueRoom);
+        html += `<div class="room-group droptarget${tierCls}${carryOnly ? ' carry-only' : ''}${queueOnly ? ' queue-only' : ''}" data-room="${r.id}" data-date="${baseDate}" data-tiers="${cells.length}">`;
         cells.forEach((cell, i) => {
+          if (cell.queueRoom) { html += queueCellHtml({ room: r, title: cell.title || (queueOn && queueOn.title) || '대실 줄 방' }); return; }
           const ext = cell.extension || null;
           html += occupiedCellHtml({
             booking: cell.booking,
@@ -2520,7 +2551,7 @@ function renderBoard() {
       const free = cell.classList.contains('free');
       // 퇴실일 연장 줄만 서 있는 방은 오늘 예약이 없는 '빈 방' — 미배정 손님을 배정할 수 있다
       // (연장 줄은 화면 표시 전용이라 방을 잡고 있지 않다).
-      const freeLike = free || cell.classList.contains('carry-only');
+      const freeLike = free || cell.classList.contains('carry-only') || cell.classList.contains('queue-only');
       if (selectedExtend) {
         // 퇴실은 숙박 칸에도 대실 칸에도 놓을 수 있다 — 누를 때마다 퇴실 ↔ 퇴실 취소
         if (selectedExtend === 'checkout') {
@@ -2535,12 +2566,15 @@ function renderBoard() {
       }
       if (!freeLike) return;
       if (!selectedUnassignedId) {
-        showAssignMsg(cell.dataset.room.replace(/^R/, '') + '호 빈 방 — 배정할 미배정 손님을 먼저 선택하세요.');
-        $('#unassignedCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        // 태경님 2026-12-16: 빈 방을 톡 누르면 팝업 — ① 미배정 예약 배정 ② 대실 줄 방 지정/해제.
+        openRoomMenu(cell.dataset.room);
         return;
       }
       assignRoom(selectedUnassignedId, cell.dataset.room);
     };
+    // 1초 이상 꾹 누르기(롱프레스) — 이미 손님이 있는 방도 '대실 줄 방' 지정/해제 팝업.
+    //   터치는 touch-dnd 경로(onTouchEnd)가, 마우스는 여기(pointerdown)가 맡는다.
+    bindRoomLongPress(cell);
   });
   // 예약 칸: 각 칸이 자기 data-booking-id로 끌린다(대실·숙박이 같이 움직이지 않는다)
   document.querySelectorAll('#roomBoard .room-card[draggable="true"]').forEach(card => {
@@ -2567,6 +2601,131 @@ function renderBoard() {
       if (id) toggleCheckout(id);
     };
   });
+}
+
+// ---- 대실 줄 방 팝업 (태경님 2026-12-16) --------------------------------------
+//  · 빈 방 **톡** 누르기 → 팝업: ① 이 방에 미배정 예약 배정 ② 대실 줄 방 지정/해제
+//  · 이미 손님이 있는 방 **1초 이상 꾹** 누르기 → 팝업: 대실 줄 방 지정/해제
+//    (짧은 탭은 예약 수정·상세 등 기존 동작 그대로 — 1초를 채워야 뜼다)
+//  · 터치·마우스 모두. 브라우저 기본 컨텍스트 메뉴·글자 선택은 막는다.
+const ROOM_PRESS_MS = (RoomPress && RoomPress.LONG_PRESS_MS) || 1000;
+const ROOM_PRESS_SLOP = (RoomPress && RoomPress.MOVE_SLOP_PX) || 10;
+let roomMenuRoomId = null;
+let roomPressTimer = 0;
+let roomPressEl = null;
+let roomPressStart = null;
+function clearRoomPress() {
+  if (roomPressTimer) { clearTimeout(roomPressTimer); roomPressTimer = 0; }
+  if (roomPressEl && roomPressEl.classList) roomPressEl.classList.remove('press-arming');
+  roomPressEl = null;
+  roomPressStart = null;
+}
+// 마우스(포인터) 롱프레스 — 누른 채 1초가 지나면 팝업. 10px 이상 움직이면 취소.
+function bindRoomLongPress(el) {
+  if (!el || !el.addEventListener) return;
+  el.addEventListener('pointerdown', (e) => {
+    if (!e || e.button !== 0) return;
+    const pt = e.pointerType || 'mouse';
+    if (pt !== 'mouse') return;                 // 터치·펜은 touch-dnd 경로(onTouchEnd)가 맡는다
+    if (e.target && e.target.closest && e.target.closest('button,a,select,input,textarea')) return;
+    clearRoomPress();
+    roomPressEl = el;
+    roomPressStart = { x: e.clientX, y: e.clientY, at: Date.now() };
+    el.classList.add('press-arming');
+    roomPressTimer = setTimeout(() => {
+      roomPressTimer = 0;
+      if (!roomPressEl || !roomPressStart) return;
+      const heldMs = Date.now() - roomPressStart.at;
+      const ok = RoomPress ? RoomPress.isLongPress({ heldMs, movedPx: 0 }) : heldMs >= ROOM_PRESS_MS;
+      const roomId = roomPressEl.dataset ? roomPressEl.dataset.room : null;
+      clearRoomPress();
+      if (!ok || !roomId) return;
+      suppressClickUntil = Date.now() + 700;
+      vibrate(HAPTIC.arm);
+      openRoomMenu(roomId);
+    }, ROOM_PRESS_MS);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!roomPressTimer || !roomPressStart) return;
+    if (Math.hypot(e.clientX - roomPressStart.x, e.clientY - roomPressStart.y) >= ROOM_PRESS_SLOP) clearRoomPress();
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => el.addEventListener(ev, clearRoomPress));
+  // 브라우저 기본 컨텍스트 메뉴·글자 선택 방지(안드로이드 크롬·WebView)
+  el.addEventListener('contextmenu', (e) => { if (e && e.preventDefault) e.preventDefault(); });
+}
+
+function openRoomMenu(roomId) {
+  const modal = $('#roomMenuModal');
+  const room = rooms.find(r => r.id === roomId);
+  if (!modal || !room) return;
+  roomMenuRoomId = roomId;
+  renderRoomMenu();
+  modal.style.display = 'flex';
+}
+function closeRoomMenu() {
+  const modal = $('#roomMenuModal');
+  if (modal) modal.style.display = 'none';
+  roomMenuRoomId = null;
+}
+function renderRoomMenu() {
+  const room = rooms.find(r => r.id === roomMenuRoomId);
+  const body = $('#roomMenuBody'), title = $('#roomMenuTitle');
+  if (!room || !body) { closeRoomMenu(); return; }
+  const day = baseDate || todayStr;
+  const q = dayuseQueue.find(e => e && e.roomId === room.id) || null;
+  const items = bookingsOn(day, room.id);
+  const free = items.length === 0;
+  const list = free ? unassignedOn(day) : [];
+  if (title) title.textContent = `${room.number}호`;
+  let html = '';
+  html += `<p class="hint">${escapeHtml(String(day))} 기준${free ? ' · 빈 방' : ' · 예약 ' + items.length + '건'}</p>`;
+  if (free) {
+    html += '<div class="rm-sec"><b>① 미배정 예약을 이 방에 배정</b>';
+    html += list.length
+      ? `<div class="rm-list">${list.map(u => `<button type="button" class="rm-item" data-assign="${escapeHtml(u.id)}"><span class="rm-item-name">${escapeHtml(u.guestName || u.title || u.id)}</span><span class="rm-item-sub">${escapeHtml((u.kind === 'dayuse' ? '대실 ' : '숙박 ') + (u.checkIn || '') + (dayuseTimeLabel(u) ? ' · ' + dayuseTimeLabel(u) : ''))}</span></button>`).join('')}</div>`
+      : '<p class="hint">이 날짜에 미배정 예약이 없습니다.</p>';
+    html += '</div>';
+  }
+  const menu = RoomPress ? RoomPress.menuItems({ free, on: !!q, hasUnassigned: list.length > 0 }) : [{ id: 'queue', label: q ? '대실 줄 방 해제' : '대실 줄 방으로 지정', active: !!q }];
+  for (const it of menu) {
+    if (it.id !== 'queue') continue;
+    html += '<div class="rm-sec"><b>② 대실 줄 방</b>';
+    html += `<button type="button" id="roomQueueBtn" class="btn-gold rm-queue-btn${it.active ? ' on' : ''}"${it.disabled ? ' disabled' : ''}>${escapeHtml(it.label)}</button>`;
+    if (it.hint) html += `<p class="hint">${escapeHtml(it.hint)}</p>`;
+    html += '</div>';
+  }
+  html += '<p class="hint">대실이 들어가면 표시가 사라집니다. 숙박이 배정된 채로 영업일(오전 11시)이 지나면 정리되고, 비어 있으면 하루가 지나도 유지됩니다.</p>';
+  body.innerHTML = html;
+  body.querySelectorAll('[data-assign]').forEach(btn => {
+    btn.onclick = async (e) => {
+      if (e && e.stopPropagation) e.stopPropagation();
+      const id = btn.dataset.assign;
+      closeRoomMenu();
+      await assignRoom(id, room.id, free ? {} : { stack: true });
+    };
+  });
+  const qBtn = $('#roomQueueBtn');
+  if (qBtn) qBtn.onclick = async (e) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    await toggleDayuseQueue(room.id, !q);
+  };
+}
+// 대실 줄 방 지정/해제 — 서버가 규칙대로 대실을 배정하고 캘린더 일정도 맞춘다.
+async function toggleDayuseQueue(roomId, on) {
+  const room = rooms.find(r => r.id === roomId);
+  const label = room ? room.number + '호' : roomId;
+  try {
+    const r = await api('/api/rooms/' + encodeURIComponent(roomId) + '/dayuse-queue', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: !!on }),
+    });
+    closeRoomMenu();
+    const moves = Array.isArray(r.assignments) ? r.assignments : [];
+    const moved = moves.length ? ` · 대실 ${moves.map(m => (m.guestName || m.bookingId) + '→' + (m.roomNumber || m.toRoomId)).join(', ')} 배정` : '';
+    showAssignMsg((r.note || `${label} 대실 줄 방 ${on ? '지정' : '해제'}`) + moved, false);
+    await loadAll();
+  } catch (err) {
+    showAssignMsg('대실 줄 방 저장 실패: ' + (err && err.message ? err.message : err), true);
+  }
 }
 
 // ---- 주간 달력 월 표시 긴 바 ------------------------------------------------
@@ -4911,6 +5070,10 @@ function stopEdgeScroll() {
     edgeScroll.raf = 0;
   }
 }
+// 대실 줄 방 팝업 닫기 — [닫기] 버튼·바깥 틀 누르기 모두.
+if ($('#roomMenuClose')) $('#roomMenuClose').onclick = closeRoomMenu;
+if ($('#roomMenuModal')) $('#roomMenuModal').onclick = (e) => { if (e.target.id === 'roomMenuModal') closeRoomMenu(); };
+
 function startTouchDrag(el, x, y) {
   const p = dragPayloadOf(el);
   if (!p || !p.id) return null;
@@ -4931,12 +5094,15 @@ function startTouchDrag(el, x, y) {
   vibrate(HAPTIC.grab);
   paintDropHints();
   beginEdgeScrollTracking(x, y); // 끌기 시작 위치부터 가장자리 판정(가장자리면 바로 따라 스크롤)
-  return { el, kind: p.kind, id: p.id, ghost, target: null };
+  // 롱프레스(1초) 뒤 손을 때면 '대실 줄 방' 팝업 — 움직였는지를 여기서 잰다(onTouchEnd).
+  return { el, kind: p.kind, id: p.id, ghost, target: null, startedAt: Date.now(), startX: x, startY: y, moved: 0 };
 }
 function moveTouchDrag(x, y) {
   if (!touchDrag) return;
   touchDrag.ghost.style.left = x + 'px';
   touchDrag.ghost.style.top = y + 'px';
+  // 시작점에서 얼마나 움직였는지 — 롱프레스(팝업)와 끌기(이동·배정)를 가른다.
+  touchDrag.moved = Math.max(touchDrag.moved || 0, Math.hypot(x - (touchDrag.startX || x), y - (touchDrag.startY || y)));
   updateEdgeScrollPointer(x, y); // 위/아래 가장자리에 머물면 화면이 따라 스크롤된다
   const cell = touchDropTargetAt(x, y);
   // 후보 점선은 드래그가 끝날 때까지 그대로 두고, 지금 손가락 밑의 방만 더 진하게.
@@ -5106,7 +5272,30 @@ function onTouchMove(e) {
 }
 function onTouchEnd() {
   cancelPress();
-  if (touchDrag) endTouchDrag();
+  if (touchDrag) {
+    // 1초 이상 꾹 누른 뒤 **움직이지 않고** 손을 때면 대실 줄 방 팝업(태경님 2026-12-16).
+    // 움직였으면(10px 이상) 그대로 끌어다 놓기·이동이다.
+    const heldMs = Date.now() - (touchDrag.startedAt || Date.now());
+    const movedPx = touchDrag.moved || 0;
+    const el = touchDrag.el;
+    const isRoomCard = !!(el && el.classList && el.classList.contains('room-card'));
+    const longPress = RoomPress
+      ? RoomPress.isLongPress({ heldMs, movedPx })
+      : (heldMs >= ROOM_PRESS_MS && movedPx < ROOM_PRESS_SLOP);
+    if (longPress && isRoomCard) {
+      const roomId = el.dataset ? el.dataset.room : null;
+      cancelTouchDrag();
+      releaseTouchHold();
+      resetDragArtifacts();
+      if (roomId) {
+        suppressClickUntil = Date.now() + 700;
+        vibrate(HAPTIC.arm);
+        openRoomMenu(roomId);
+      }
+      return;
+    }
+    endTouchDrag();
+  }
   releaseTouchHold();
   // 네이티브 dragstart가 먼저 붙여 둔 반투명(.dragging)까지 확실히 되돌린다
   resetDragArtifacts();
