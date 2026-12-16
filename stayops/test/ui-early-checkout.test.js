@@ -130,3 +130,22 @@ test('폰이 새 화면을 받도록 캐시 버스트를 올렸다', () => {
   assert.equal(new Set(versions).size, 1, '모든 정적 파일 버전이 같아야 한다');
   assert.ok(versions[0] > '20261212q', `퇴실 버튼 이전보다 새 버전이어야 함: ${versions[0]}`);
 });
+
+test('방 이동(moveBooking)도 퇴실 카드를 충돌로 보지 않는다 — 끌어서 퇴실한 방으로 옮길 수 있다', () => {
+  // 예전에는 moveBooking의 clash 판정에 !x.checkedOut이 빠져 있어,
+  // 퇴실 카드만 남은 방으로 카드를 끌면 API도 보내기 전에 '이미 예약이 있어요'로 막혔다.
+  const move = fnBody('moveBooking');
+  assert.match(move, /x\.status === 'confirmed' && !x\.checkedOut && x\.roomId === roomId && x\.checkIn < b\.checkOut/);
+  // 드롭 판정(dropStateFor)과 같은 기준 — 아직 묵는 중인 예약만 충돌
+  const state = fnBody('dropStateFor');
+  assert.match(state, /x\.status === 'confirmed' && !x\.checkedOut && x\.roomId === room\.id/);
+  // 퇴실 카드가 남은 방은 activeRoomBookingsOn이 비어 있어 'ok'로 들어온다
+  assert.match(state, /if \(!clash\) return 'ok';/);
+});
+
+test('화면 캐시 버스트를 퇴실 방 이동 수정판으로 올렸다', () => {
+  const versions = [...html.matchAll(/\?v=([0-9a-z]+)/g)].map(m => m[1]);
+  assert.ok(versions.length >= 5);
+  assert.equal(new Set(versions).size, 1, '모든 정적 파일 버전이 같아야 한다');
+  assert.ok(versions[0] > '20261216a', `퇴실 방 이동 수정 이전 버전: ${versions[0]}`);
+});
