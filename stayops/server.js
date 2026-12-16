@@ -24,6 +24,10 @@ const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
 const calevents = require('./lib/calevents');
+// 대실 줄 방(태경님 2026-12-16) — 판단은 lib/dayuse-queue.js, 저장·캘린더·화면은 이 파일.
+const dayuseQueueLib = require('./lib/dayuse-queue');
+// 영업일(11시) 계산 — 줄 방의 새 날짜 일정·입실 시간 판정에 쓴다(public/business-day.js).
+const businessDay = require('./public/business-day');
 const { enrichCompetitors, competitorSummary, refreshCompetitors, collectCompetitors } = require('./lib/competitors');
 // 경쟁가 하루 4회(11:00·16:00·19:00·22:00 KST) 자동 수집 스케줄(순수 계산) — lib/competitor-schedule.js
 const competitorSchedule = require('./lib/competitor-schedule');
@@ -132,6 +136,8 @@ let nextUndo = Number(state.nextUndo) || 1;
 // 예약 목록 위 공용 메모 (가족이 함께 보는 인수인계 메모)
 let memos = Array.isArray(state.memos) ? state.memos : [];
 let nextMemo = Number(state.nextMemo) || 1;
+// 대실 줄 방 (태경님 2026-12-16) — 예약이 아닌 '방 표시'라 bookings와 따로 둔다.
+let dayuseQueue = Array.isArray(state.dayuseQueue) ? state.dayuseQueue : [];
 // 예전 메모(날짜 없이 저장된 것)를 작성 시각의 영업일(KST)로 보정한다.
 // 서버를 다시 켜도, 화면을 새로 그려도 예전 메모가 어느 날짜에도 안 뜨는 일이 없어야 한다.
 // 보정이 실제로 있었을 때만 한 번 저장한다(그냥 GET만 해서는 rev가 오르지 않는다).
@@ -229,6 +235,7 @@ function persist() {
   state.nextUndo = nextUndo;
   state.memos = memos;
   state.nextMemo = nextMemo;
+  state.dayuseQueue = dayuseQueue;
   saveState(STATE_FILE, state);
   // 저장이 끝났으니 다른 화면에 알린다 — SSE가 없거나 실패해도 저장은 그대로 성공이다.
   try { broadcastStateChanged(); } catch (_) { /* 알림 실패는 무시 */ }
@@ -868,6 +875,11 @@ const CAL_DELAY_MS = (() => {
 const CAL_IMMEDIATE = CAL_DELAY_MS === 0;
 // 지연 큐를 훑는 주기 — 짧은 지연(테스트)에서는 그에 맞춰 더 자주 본다.
 const CAL_FLUSH_TICK_MS = Math.max(25, Math.min(1000, Number(process.env.STAYOPS_CAL_FLUSH_TICK_MS) || (CAL_DELAY_MS > 0 ? Math.min(1000, Math.max(50, Math.floor(CAL_DELAY_MS / 4))) : 1000)));
+// 대실 줄 방 확인 주기(기본 1분) — 영업일 넘김·오늘자 캘린더 일정 유지.
+const QUEUE_REFRESH_MS = (() => {
+  const n = Number(process.env.STAYOPS_QUEUE_REFRESH_MS);
+  return Number.isFinite(n) && n > 0 ? n : 60 * 1000;
+})();
 const calWebhookInFlight = new Set();
 function roomById(id) { return CONFIG.rooms.find(r => r.id === id) || null; }
 
@@ -1351,6 +1363,173 @@ async function pushCalendarWrites(writes) {
   }
 }
 
+// ---- 대실 줄 방 (태경님 2026-12-16) ------------------------------------------
+// 지시(3-1·3-2·3-3):
+//  ① 줄 방을 정해 두면 새로 들어오거나 미배정·아직 입실 전인 대실을 그 방으로 먼저 넣는다.
+//     (판단 규칙은 lib/dayuse-queue.js 한 곳 — 서버·화면·테스트가 같은 규칙을 쓴다)
+//  ② 방 안에 대실과 같은 색으로 '대실 줄 방'을 크게 보여 주고,
+//     대실이 실제로 들어가거나 숙박이 배정된 채 영업일이 지나면 표시가 사라진다.
+//     대실 없이 비어 있으면 하루가 지나도 유지된다.
+//  ③ 해밀스테이 캘린더에도 그 영업일 날짜에 '302호 대실 줄 방' 종일 일정을 매일 적고,
+//     표시가 사라지면 아직 지나지 않은(오늘자) 일정을 지운다.
+//
+// 캘린더 쓰기는 **연장 노란 일정과 같은 통로(kind:'extension')**를 쓴다 —
+// Apps Script의 upsertExtension/deleteExtension이 표식(key)·날짜로 만들고 지우며,
+// 30분 백업 스크립트도 이미 이 통로를 처리한다(새 배포 없이 바로 동작).
+// 표식 열쇠는 예약ID가 아니라 줄 방 열쇠(DAYUSEQUEUE-R302)라 예약·연장 일정과 섞이지 않는다.
+const QUEUE_COLOR_ID = '9';            // Google 색 9 = Blueberry(대실 블록 색과 맞춘 파랑)
+function queueTitleOf(roomId) { return dayuseQueueLib.queueTitle(roomId, CONFIG.rooms); }
+function queueOf(roomId) { return dayuseQueue.find(e => e && e.roomId === roomId) || null; }
+// 그 줄 방이 '이 날짜'에 쓸 캘린더 일정 쓰기를 큐에 넣는다(upsert/delete).
+function enqueueQueueCalendarWrite(entry, { action = 'upsert', date, eventId = null, reason = 'dayuse-queue' } = {}) {
+  if (!entry || !entry.roomId || !isValidYmd(date)) return null;
+  const summary = queueTitleOf(entry.roomId);
+  const deleteMode = action === 'delete';
+  const write = {
+    id: 'W' + String(nextCalendarWrite++).padStart(4, '0'),
+    kind: 'extension',
+    action: deleteMode ? 'delete' : 'upsert',
+    eventId: eventId || null,
+    // 연장 통로의 'key' 자리 — 예약ID 대신 줄 방 열쇠를 쓴다(표식 [STAYOPS_EXT:DAYUSEQUEUE-R302])
+    bookingId: dayuseQueueLib.queueKey(entry.roomId),
+    roomId: entry.roomId,
+    date,
+    summary: deleteMode ? null : summary,
+    oldSummary: deleteMode ? summary : null,
+    newSummary: deleteMode ? null : summary,
+    colorId: QUEUE_COLOR_ID,
+    reason: reason || 'dayuse-queue',
+    status: 'delayed',
+    scheduledAt: new Date(Date.now() + CAL_DELAY_MS).toISOString(),
+    delayMs: CAL_DELAY_MS,
+    attempts: 0,
+    createdAt: new Date().toISOString(),
+    completedAt: null,
+    note: '대실 줄 방 표시 일정',
+  };
+  calendarWrites.push(write);
+  if (calendarWrites.length > CALENDAR_WRITE_KEEP) calendarWrites.splice(0, calendarWrites.length - CALENDAR_WRITE_KEEP);
+  return write;
+}
+// 오늘(영업일) 날짜의 '000호 대실 줄 방' 일정이 아직 없으면 만든다.
+// 이미 만들어 두었거나(발송 대기 포함) 보냈으면 다시 만들지 않는다.
+async function ensureQueueCalendarEvent(entry, today, { flush = true } = {}) {
+  if (!entry || !entry.roomId || !isValidYmd(today)) return null;
+  if (!entry.calendar || typeof entry.calendar !== 'object') entry.calendar = {};
+  const cur = entry.calendar[today];
+  if (cur && !cur.deletedAt && (cur.eventId || cur.writeId)) return null;
+  const write = enqueueQueueCalendarWrite(entry, { action: 'upsert', date: today });
+  if (!write) return null;
+  entry.calendar[today] = {
+    writeId: write.id, eventId: null, summary: queueTitleOf(entry.roomId),
+    at: new Date().toISOString(), status: write.status,
+  };
+  if (flush) await flushWritesNow([write]);
+  entry.calendar[today].eventId = write.eventId || null;
+  entry.calendar[today].status = write.status;
+  dayuseQueueLib.pruneCalendar(entry, { today });
+  return write;
+}
+// 그 줄 방의 오늘 이후(아직 지나지 않은) 일정을 지운다.
+//  - 아직 안 보낸 '만들기' 쓰기는 취소만 한다(일정이 생기지 않게).
+//  - 이미 반영된 것·결과를 모르는 것은 Apps Script에 지우기 요청을 보낸다.
+async function deleteQueueCalendarEvents(entry, { today, flush = true } = {}) {
+  if (!entry || !entry.calendar || typeof entry.calendar !== 'object') return [];
+  const writes = [];
+  for (const date of Object.keys(entry.calendar)) {
+    if (today && date < today) continue;         // 지난 날짜 일정은 기록으로 남긴다
+    const cur = entry.calendar[date];
+    if (!cur || cur.deletedAt) continue;
+    if (cur.writeId) {
+      const pendingWrite = calendarWrites.find(w => w && w.id === cur.writeId);
+      if (pendingWrite && pendingWrite.status === 'delayed') {
+        pendingWrite.status = 'cancelled';
+        pendingWrite.cancelledAt = new Date().toISOString();
+        pendingWrite.resultNote = 'superseded(대실 줄 방 해제)';
+        cur.deletedAt = new Date().toISOString();
+        cur.status = 'deleted';
+        continue;
+      }
+    }
+    const w = enqueueQueueCalendarWrite(entry, {
+      action: 'delete', date, eventId: cur.eventId || null, reason: 'dayuse-queue-release',
+    });
+    if (w) writes.push(w);
+    cur.deletedAt = new Date().toISOString();
+    cur.status = 'deleted';
+  }
+  if (flush && writes.length) await flushWritesNow(writes);
+  return writes;
+}
+// 줄 방 상태를 지금 상태에 맞춘다 — 지정·해제·새 대실·캘린더 동기화·영업일 넘김 뒤에 부른다.
+//   1) 살아 있지 않아야 하는 줄 방(대실이 들어감 / 숙박 채로 하루 지남)을 정리하고 일정을 지운다
+//   2) 아직 입실 전인 대실을 줄 방으로 옮긴다(순서: lib/dayuse-queue.js)
+//   3) 옮겨서 자리가 찬 줄 방은 실제 대실로 대체되어 사라진다
+//   4) 남은 줄 방은 오늘 날짜 일정을 만든다(하루가 지나면 새 날짜 일정이 매일 생긴다)
+async function refreshDayuseQueue({ now = new Date(), reason = 'refresh', forceIds = [] } = {}) {
+  const today = businessToday(now);
+  const nowMinutes = businessDay.nowMinutes(now);
+  const out = { reason, today, removed: [], moves: [], calendar: [], open: [], changed: false };
+  const rm = async (removed) => {
+    for (const r of removed) {
+      const entry = queueOf(r.roomId);
+      if (!entry) continue;
+      await deleteQueueCalendarEvents(entry, { today });
+      dayuseQueue = dayuseQueue.filter(e => e !== entry);
+      out.changed = true;
+    }
+    out.removed.push(...removed.map(r => ({ ...r, title: queueTitleOf(r.roomId) })));
+  };
+  // 1) 생명주기 — 없어져야 하는 줄 방 정리
+  const ev = dayuseQueueLib.evaluate(dayuseQueue, { bookings, today });
+  if (ev.removed.length) await rm(ev.removed);
+  // 2) 대실 우선 배정/이동
+  const plan = dayuseQueueLib.plan({ entries: dayuseQueue, bookings, rooms: CONFIG.rooms, today, nowMinutes, forceIds });
+  if (plan.moves.length) {
+    const undoBefore = newUndoCollector();
+    const writeIds = [];
+    for (const mv of plan.moves) {
+      const b = bookings.find(x => x.id === mv.bookingId);
+      const to = roomById(mv.toRoomId);
+      if (!b || !to) continue;
+      undoBefore.snap(b);
+      const oldTitle = b.calendarTitle || null;
+      b.roomId = to.id;
+      b.assignment = 'assigned';
+      b.calendarTitle = titleForRoom(b, to.number);
+      const w = enqueueCalendarWrite(b, oldTitle, b.calendarTitle, 'dayuse-queue');
+      if (w) writeIds.push(w.id);
+      out.moves.push({
+        bookingId: b.id, guestName: b.guestName || null, fromRoomId: mv.fromRoomId || null,
+        toRoomId: to.id, roomNumber: to.number, calendarTitle: b.calendarTitle,
+      });
+    }
+    if (out.moves.length) {
+      const summary = out.moves.length === 1
+        ? `${out.moves[0].roomNumber}호 대실 줄 방 배정(${out.moves[0].guestName || ''})`.trim()
+        : `대실 줄 방 ${out.moves.length}건 배정(${out.moves.map(m => `${m.guestName || m.bookingId}→${m.roomNumber}호`).join(', ')})`;
+      pushUndoEntry('dayuse-queue', summary, undoBefore.list, writeIds);
+      out.changed = true;
+      await flushWritesNow(writeIds.map(id => calendarWrites.find(w => w && w.id === id)));
+    }
+  }
+  // 3) 방금 대실이 들어간 줄 방은 실제 대실로 대체 — 표시를 없앤다(3-1: 겹쳐 들어가지 않게)
+  const ev2 = dayuseQueueLib.evaluate(dayuseQueue, { bookings, today });
+  if (ev2.removed.length) await rm(ev2.removed);
+  // 4) 남은 줄 방 — 오늘 날짜 일정이 없으면 만든다(매일 새 영업일마다 다시 적힌다)
+  for (const entry of dayuseQueue) {
+    const w = await ensureQueueCalendarEvent(entry, today);
+    if (w) {
+      out.changed = true;
+      out.calendar.push({ roomId: entry.roomId, title: queueTitleOf(entry.roomId), date: today, writeId: w.id, eventId: w.eventId || null, status: w.status });
+    }
+  }
+  out.open = dayuseQueue.map(e => e.roomId);
+  out.queue = dayuseQueueLib.view(dayuseQueue, { rooms: CONFIG.rooms, today });
+  if (out.changed) persist();
+  return out;
+}
+
 // ---- 실행취소(Undo) 스냅샷 스택 -------------------------------------------
 // 방 배정·이동·맞바꾸기·연쇄이동 직전 상태를 쌓아 두고, POST /api/bookings/undo로
 // 가장 최근 것 하나를 즉시 되돌린다(여러 번 누르면 차례로 거슬러 올라간다).
@@ -1569,6 +1748,12 @@ function roomGrid(dateStr) {
         const overbooked = todayBookings.some(b => over.has(b.id));
         const dayuse = todayBookings.find(b => b.kind === 'dayuse' && !b.checkedOut);
         const stay = todayBookings.find(b => b.kind !== 'dayuse' && !b.checkedOut);
+        // 대실 줄 방(태경님 2026-12-16) — 그 날짜에 줄 방이 지정되어 있으면 카드 한 칸 더.
+        //   숙박이 함께 있는 방은 숙박 칸 + '대실 줄 방' 칸으로 2단이 된다.
+        const queueEntry = dayuseQueue.find(e => e && e.roomId === r.id) || null;
+        const queue = (dateStr === businessToday() && queueEntry)
+          ? { title: dayuseQueueLib.queueTitle(r.id, CONFIG.rooms), roomId: r.id, fromDate: queueEntry.fromDate || null }
+          : null;
         // 조기 퇴실로 흐려진 카드 — 새 숙박이 없으면 방은 빈 방(free)이고, 카드만 흐리게 남는다.
         const checkedOutBooking = todayBookings.find(b => b.checkedOut) || null;
         const status = overbooked ? 'overbooked' : stay ? 'occupied' : dayuse ? 'dayuse' : 'free';
@@ -1577,6 +1762,9 @@ function roomGrid(dateStr) {
           id: r.id, number: r.number, typeId: r.typeId, status,
           booking: main ? { id: main.id, guestName: main.guestName, channel: main.channel, kind: main.kind, timeRange: main.timeRange, overbooked: over.has(main.id) } : null,
           bookingCount: todayBookings.length,
+          // 대실 줄 방 칸 — 화면·테스트가 '몇 단으로 보이는지'를 같은 수로 센다.
+          queue,
+          cellCount: todayBookings.length + (queue ? 1 : 0),
           // 퇴실 카드(흐린 아래칸) — 화면·다른 기기가 같은 상태를 알 수 있게 함께 준다.
           checkedOut: checkedOutBooking ? {
             id: checkedOutBooking.id, guestName: checkedOutBooking.guestName, channel: checkedOutBooking.channel,
@@ -1950,7 +2138,7 @@ const server = http.createServer(async (req, res) => {
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
       // ?date= 로 받은 날짜의 일반 일정(예약이 아닌 구글 캘린더 일정 — 점검·청소·비품·메모성)도 함께 준다.
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorScheduleView(), overbookedCount: over.size, overbookedIds: [...over], unassignedCount: unassignedLive(today).length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, rev: stateRev, sseClients: sseClients.size });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorScheduleView(), overbookedCount: over.size, overbookedIds: [...over], unassignedCount: unassignedLive(today).length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, dayuseQueue: dayuseQueueLib.view(dayuseQueue, { rooms: CONFIG.rooms, today }), rev: stateRev, sseClients: sseClients.size });
     }
     // ---- 일반 일정(예약이 아닌 캘린더 일정) 한 날짜치 ---------------------------
     // GET /api/calendar-events?date=YYYY-MM-DD
@@ -1970,6 +2158,57 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/rooms/grid' && req.method === 'GET') {
       const date = url.searchParams.get('date') || businessToday();
       return send(res, 200, roomGrid(date));
+    }
+    // ---- 대실 줄 방 (태경님 2026-12-16) --------------------------------------
+    // GET /api/dayuse-queue[?date=YYYY-MM-DD] → 지금 지정된 줄 방 목록
+    if (p === '/api/dayuse-queue' && req.method === 'GET') {
+      const today = businessToday();
+      return send(res, 200, {
+        ok: true, today,
+        queue: dayuseQueueLib.view(dayuseQueue, { rooms: CONFIG.rooms, today }),
+        color: QUEUE_COLOR_ID,
+        rule: '대실이 실제로 들어가면 사라지고, 숙박이 배정된 채 영업일이 지나도 사라집니다. 비어 있으면 하루가 지나도 유지됩니다.',
+      });
+    }
+    // POST /api/rooms/:id/dayuse-queue   body { on?: true|false }  (없으면 토글)
+    //   on:true  → 그 방을 대실 줄 방으로 지정 (오늘 영업일 기준)
+    //   on:false → 해제(오늘자 '000호 대실 줄 방' 일정도 지운다)
+    // 지정하자마자 lib/dayuse-queue.js 규칙대로 대실을 우선 배정/이동한다.
+    if (p.startsWith('/api/rooms/') && p.endsWith('/dayuse-queue') && req.method === 'POST') {
+      const roomId = p.split('/')[3];
+      const room = roomById(roomId);
+      if (!room) return send(res, 404, { ok: false, error: `없는 객실입니다: ${roomId}`, code: 'no_room' });
+      let body = {};
+      try { body = await readJson(req); } catch (_) { body = {}; }
+      const today = businessToday();
+      const exists = Boolean(queueOf(roomId));
+      const on = body && body.on === true ? true : (body && body.on === false ? false : !exists);
+      let calendar = null;
+      if (on && !exists) {
+        dayuseQueue.push(dayuseQueueLib.newEntry(roomId, { today }));
+      } else if (!on && exists) {
+        const entry = queueOf(roomId);
+        await deleteQueueCalendarEvents(entry, { today });
+        dayuseQueue = dayuseQueue.filter(e => e !== entry);
+      }
+      const r = await refreshDayuseQueue({ reason: on ? 'designate' : 'release' });
+      persist();
+      const still = queueOf(roomId);
+      const made = (r.calendar || []).find(c => c.roomId === roomId) || null;
+      if (made) calendar = { action: 'create', date: made.date, title: made.title, eventId: made.eventId, writeId: made.writeId, status: made.status }; else if (!on && exists) calendar = { action: 'delete', date: today, title: queueTitleOf(roomId) };
+      // 지정하자마자 대실이 들어가 표시가 바로 사라지는 경우(그 방에 이미 대실이 있음)를 알려 준다.
+      const replaced = (r.removed || []).find(x => x.roomId === roomId && x.reason === 'replaced-by-dayuse') || null;
+      return send(res, 200, {
+        ok: true, roomId, roomNumber: room.number, on: Boolean(still),
+        title: queueTitleOf(roomId), today,
+        queue: dayuseQueueLib.view(dayuseQueue, { rooms: CONFIG.rooms, today }),
+        assignments: r.moves || [], removed: r.removed || [], calendar,
+        note: still
+          ? `${room.number}호를 대실 줄 방으로 지정했습니다. 구글 캘린더에도 '${queueTitleOf(roomId)}' 일정을 적었습니다.`
+          : replaced
+            ? `${room.number}호에는 이미 대실(${replaced.guestName || replaced.bookingId})이 배정되어 있어 대실 줄 방 표시는 실제 대실로 대체되었습니다.`
+            : `${room.number}호 대실 줄 방을 해제했습니다. 오늘자 캘린더 일정도 정리했습니다.`,
+      });
     }
     if (p === '/api/channels') return send(res, 200, CONFIG.channels);
 
@@ -2842,6 +3081,14 @@ const server = http.createServer(async (req, res) => {
       }
       const blockChanges = refreshAutoBlocks(kind === 'dayuse' ? [body.checkIn] : datesInRange(body.checkIn, body.checkOut));
       persist();
+      // 대실 줄 방(태경님 2026-12-16) — 방금 들어온 대실은 '새로 들어온 대실'이라
+      // 입실 시각이 아직 안 됐다면 줄 방으로 먼저 보낸다(forceIds).
+      // 새 예약 일정(createWrite)보다 먼저 돌려야 캘린더가 옛 호실 제목으로 만들어지지 않는다
+      // — enqueueCalendarWrite가 아직 안 나간 create 쓰기의 제목을 새 제목으로 고쳐 준다.
+      if (kind === 'dayuse') {
+        const qr = await refreshDayuseQueue({ reason: 'booking-create', forceIds: [nb.id] });
+        if (qr.moves.length) persist();
+      }
       // 즉시 반영: 웹훅이 있으면 이 요청안에서 바로 만들어 eventId를 받아 둔다.
       if (createWrite) { await flushWritesNow([createWrite]); persist(); }
       const over = overbookedIds();
@@ -3696,6 +3943,8 @@ const server = http.createServer(async (req, res) => {
         }))];
         autoBlockChanges = refreshAutoBlocks(dates);
         if (autoBlockChanges.length) persist();
+        // 대실 줄 방 — 동기화로 새로 들어오거나 미배정으로 바뀐 대실을 줄 방으로 보낸다.
+        await refreshDayuseQueue({ reason: 'calendar-sync' });
       }
       const over = overbookedIds();
       return send(res, 200, {
@@ -3786,6 +4035,8 @@ const server = http.createServer(async (req, res) => {
         state.calendarInbound.missed = report.missed.slice(0, 20);
         if (state.calendarInboundHistory.length > 30) state.calendarInboundHistory = state.calendarInboundHistory.slice(-30);
         persist();
+        // 대실 줄 방 — 인바운드 동기화로 새로 들어온/바뀐 대실도 같은 규칙으로 정리한다.
+        await refreshDayuseQueue({ reason: 'calendar-inbound' });
       }
       const over = overbookedIds();
       return send(res, 200, {
@@ -4149,6 +4400,13 @@ if (require.main === module) {
   if (calFlushTimer.unref) calFlushTimer.unref();
   // 재시작으로 남아 있던 지연 건은 곧바로 한 번 훑어 본다.
   flushDueCalendarWrites().catch(() => {});
+  // 대실 줄 방 — 영업일(11:00)이 넘어가면 오늘 날짜 일정을 새로 적고,
+  // 숙박이 배정된 채 하루가 지난 줄 방을 정리한다. 1분마다 한 번 확인한다.
+  const queueTimer = setInterval(() => {
+    refreshDayuseQueue({ reason: 'timer' }).catch(err => console.warn('[stayops] dayuse queue refresh failed:', err && err.message));
+  }, QUEUE_REFRESH_MS);
+  if (queueTimer.unref) queueTimer.unref();
+  refreshDayuseQueue({ reason: 'boot' }).catch(() => {});
 }
 
 module.exports = { server, CONFIG, simulate, parseIcs, persist, STATE_FILE, parseCalendarTitle, buildCalendarTitle, isOurRoomNumber, broadcastStateChanged, sseClients, sseCloseAll, runChannelKeepAlive, startChannelKeepAlive, channelKeepAliveInfo, homeAgentHub, homeAgentView, frontViewerHub, frontViewerView };

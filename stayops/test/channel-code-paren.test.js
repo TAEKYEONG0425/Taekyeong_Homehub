@@ -178,7 +178,7 @@ test('로드: 이미 현금/카드로 잘못 저장된 캘린더 예약이 제�
   assert.equal(byId.B0008.channel, 'agoda', '이미 맞는 건 그대로');
   // 파일에도 바로 저장된다(다음 기동 때 다시 계산하지 않게)
   const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-  assert.equal(saved.version, 9);
+  assert.equal(saved.version, 10);
   const savedById = Object.fromEntries(saved.bookings.map(b => [b.id, b]));
   assert.equal(savedById.B0001.channel, 'nol');
   assert.equal(savedById.B0003.channel, 'nol');

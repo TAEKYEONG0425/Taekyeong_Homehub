@@ -154,11 +154,16 @@
   }
 
   // 카드 한 장 계산
-  //   input: { room, hits: [booking...], formatName: (name)=>string, date: 'YYYY-MM-DD' }
+  //   input: { room, hits: [booking...], formatName: (name)=>string, date: 'YYYY-MM-DD',
+  //            queue: { title } | null  — 대실 줄 방(태경님 2026-12-16) }
   //     date = 화면이 보고 있는 날짜 — 그 날짜에 이미 퇴실한 예약만 흐린 카드로 그린다.
+  //     queue = 이 방이 오늘 '대실 줄 방'이면 카드 한 칸을 더 세운다.
+  //       · 숙박이 함께 있으면 숙박 칸 + '대실 줄 방' 칸 = 위·아래 2단(추가 조건).
+  //       · 예약이 없는 빈 방이면 '대실 줄 방' 칸 하나가 그 방의 카드가 된다.
   function buildCard(input) {
     const o = input || {};
     const day = ymd(o.date);
+    const queue = (o.queue && o.queue.title) ? o.queue : null;
     const outNow = (b) => checkedOutOn(b, day);
     // 취소된 예약은 카드에 올리지 않는다 — 캘린더에서 취소·삭제돼 사라진 일정만큼 카드가 줄어든다.
     const rawHits = (Array.isArray(o.hits) ? o.hits : []).filter(b => b && b.status !== 'cancelled');
@@ -233,13 +238,19 @@
     }
     // 조기 퇴실 카드는 **아래칸** — 새 숙박(위칸) 아래로 내려 보낸다(태경님 2026-12-12).
     //   같은 묶음 안에서만 순서를 바꾼다(위·아래 2단은 CSS가 세로로 세운다).
-    //   순서: 체크아웃 연장 줄(맨 위) → 대실 → 숙박 → 퇴실한 카드(맨 아래).
-    cells.sort((a, b) => (b.carryOver ? 1 : 0) - (a.carryOver ? 1 : 0)
-      || (a.checkedOut ? 1 : 0) - (b.checkedOut ? 1 : 0)
-      || (a.isDayuse ? 0 : 1) - (b.isDayuse ? 0 : 1));
+    //   순서: 체크아웃 연장 줄(맨 위) → 대실 → 대실 줄 방 → 숙박 → 퇴실한 카드(맨 아래).
+    //   (대실 줄 방은 대실 자리를 나타내는 칸이라 대실 바로 뒤에 선다)
+    if (queue) {
+      cells.push({
+        kind: 'queue', queue: true, bookingId: null, booking: null, title: queue.title,
+        isDayuse: false, extension: null, extText: '', checkedOut: false, queueRoom: true,
+      });
+    }
+    const rank = (c) => (c.carryOver ? 0 : (c.kind === 'queue' ? 2 : (c.isDayuse ? 1 : 3)));
+    cells.sort((a, b) => (a.checkedOut ? 1 : 0) - (b.checkedOut ? 1 : 0) || rank(a) - rank(b));
 
     return {
-      occupied: hits.length > 0,
+      occupied: hits.length > 0 || Boolean(queue),
       main,
       mainIsDayuse,
       showMain,
@@ -249,6 +260,9 @@
       twoTier,
       cells,
       cellCount: cells.length,
+      // 대실 줄 방 칸 수 — 화면·테스트가 "숙박+줄 방 = 2단"을 확인한다.
+      queueCount: cells.filter(c => c.queueRoom).length,
+      queueTitle: queue ? queue.title : null,
       // 흐린 퇴실 카드 수 — 화면·테스트가 "퇴실 카드가 아래칸"을 확인한다.
       checkedOutCount: cells.filter(c => c.checkedOut).length,
       // 체크아웃 연장 줄 수 — 1분 감시·화면이 "연장 줄만 따로" 확인할 때 쓴다.

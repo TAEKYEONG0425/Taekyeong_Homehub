@@ -18,7 +18,7 @@ const DAYUSE_PRICE = require('./dayuse-price');
 // 샘플 예약은 새 호실로 재배정했다 (날짜·채널·가격은 그대로).
 function defaultState() {
   return {
-    version: 9,
+    version: 10,
     updatedAt: new Date().toISOString(),
     nextBooking: 13,
     nextCalendarWrite: 1,
@@ -89,6 +89,11 @@ function defaultState() {
     // 항목: { id, text, at(ISO), date(선택: YYYY-MM-DD) }
     memos: [],
     nextMemo: 1,
+    // 대실 줄 방 (태경님 2026-12-16) — lib/dayuse-queue.js
+    // 항목: { roomId:'R302', fromDate:'YYYY-MM-DD'(지정한 영업일), createdAt:ISO,
+    //        calendar: { 'YYYY-MM-DD': { eventId, summary, writeId, at, deletedAt? } } }
+    // 대실이 실제로 들어가거나 숙박이 배정된 채로 영업일이 지나면 서버가 지운다.
+    dayuseQueue: [],
   };
 }
 
@@ -100,6 +105,7 @@ function defaultState() {
 // v8: 대실 기본 요금 30,000원 — 요금이 비어 있는 대실만 채운다(lib/dayuse-price.js).
 // v9: 캘린더 제목의 괄호 채널 코드를 우선 — 코드 뒤에 시간·메모가 붙은 제목이
 //   '현금'으로 저장된 예약을 제목 기준으로 바로잡는다(2026-12-15).
+// v10: 대실 줄 방(dayuseQueue) — 예약이 아닌 '방 표시'라 bookings와 따로 둔다(2026-12-16).
 const ROOM_REMAP = { R201: 'R302', R202: 'R303', R203: 'R305', R204: 'R307', R205: 'R309', R206: 'R306', R207: 'R308', R101: 'R301', R102: 'R509', R304: 'R308', R504: 'R508' };
 function normalize(state) {
   if (!state.settings) state.settings = defaultState().settings;
@@ -138,6 +144,9 @@ function normalize(state) {
   // 공용 메모(v7에서 추가)
   if (!Array.isArray(state.memos)) state.memos = [];
   if (typeof state.nextMemo !== 'number') state.nextMemo = 1;
+  // 대실 줄 방(v10에서 추가) — 없으면 빈 배열. 항목은 roomId·fromDate만 있으면 쓸 수 있다.
+  if (!Array.isArray(state.dayuseQueue)) state.dayuseQueue = [];
+  state.dayuseQueue = state.dayuseQueue.filter(e => e && typeof e === 'object' && e.roomId);
   if (!state.bridge || typeof state.bridge !== 'object') state.bridge = { bridgeId: null, lastSeenAt: null, channels: {} };
   if (!state.bridge.channels) state.bridge.channels = {};
   // 채널 파트너센터 '직접 로그인'(noVNC 원격 화면) 상태 — 창이 열려 있는 동안 브리지는 쉰다.
@@ -146,7 +155,7 @@ function normalize(state) {
   }
   if (typeof state.bridgePaused !== 'boolean') state.bridgePaused = state.manualLogin.active === true;
   if (state.settings.autoCloseChannels == null) state.settings.autoCloseChannels = false;
-  if (typeof state.version !== 'number' || state.version < 9) state.version = 9;
+  if (typeof state.version !== 'number' || state.version < 10) state.version = 10;
   for (const b of state.bookings) {
     if (ROOM_REMAP[b.roomId]) b.roomId = ROOM_REMAP[b.roomId];
     if (!b.kind) b.kind = 'stay';
