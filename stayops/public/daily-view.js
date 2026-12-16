@@ -18,6 +18,12 @@
   const B = (typeof module === 'object' && module.exports)
     ? require('./board-meta.js')
     : (root && root.StayOpsBoardMeta) || null;
+  // 요금 — '실제로 확인된 금액'만 그린다(public/booking-price.js).
+  //   캘린더에서 들어온 예약은 서버가 채워 둔 기본가(85,000·45,000·30,000)를 쓰지 않는다
+  //   (태경님 2026-12-16: "이거 왜 다 85000원으로 나와?" · "예약 문자에 가격없으면 가격 적지마" · "싹 빼").
+  const P = (typeof module === 'object' && module.exports)
+    ? require('./booking-price.js')
+    : (root && root.StayOpsBookingPrice) || null;
 
   const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const TYPE_NAME = { DLX: '디럭스', MINI: '미니룸' };
@@ -95,11 +101,20 @@
     const tr = String(b.transport || '').toLowerCase();
     if (tr) parts.push((tr === '차' || tr === 'car' || tr === '차량') ? '차량' : (tr === '도' || tr === 'walk' || tr === '도보') ? '도보' : String(b.transport));
     const when = parts.join(' · ');
-    // 요금 — 대실은 비어 있어도 기본 30,000원을 보여 준다(board-meta.dayusePriceOf, 태경님 2026-12-13).
-    const price = won(day && B && B.dayusePriceOf ? B.dayusePriceOf(b) : b.pricePerNight);
+    // 요금 — 실제로 확인된 금액만 그린다(태경님 2026-12-16 "싹 빼").
+    //   · 수기로 넣은 금액 → '1박 90,000원 · 2박 합계 180,000원'
+    //   · 예약 문자(제목·이름)에 적힌 금액('카드5만') → 성격을 알 수 없으니 '50,000원'만
+    //   · 캘린더 유입 예약의 기본가(85,000·45,000·30,000)는 아예 그리지 않는다.
+    const money = P && P.amountOf
+      ? P.amountOf(b)
+      : { amount: Number(day && B && B.dayusePriceOf ? B.dayusePriceOf(b) : b.pricePerNight) || 0, perNight: !day };
+    const price = won(money.amount);
     let priceText = '';
     if (price) {
-      priceText = day ? price : (nights >= 2 ? `1박 ${price} · ${nights}박 합계 ${won(Number(b.pricePerNight) * nights)}` : `1박 ${price}`);
+      priceText = day ? price
+        : (money.perNight
+          ? (nights >= 2 ? `1박 ${price} · ${nights}박 합계 ${won(money.amount * nights)}` : `1박 ${price}`)
+          : price);
     }
     const extension = b.extension && b.extension.minutes ? ((B && B.extensionText) ? B.extensionText(b.extension) : '') : '';
     const typeName = type ? type.label : (b.typeId ? (TYPE_NAME[b.typeId] || b.typeId) : (day ? '대실' : ''));

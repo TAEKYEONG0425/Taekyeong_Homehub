@@ -3878,12 +3878,12 @@ const server = http.createServer(async (req, res) => {
         const type = CONFIG.roomTypes.find(t => t.id === parsed.typeId)
           || (roomId ? CONFIG.roomTypes.find(t => t.id === CONFIG.rooms.find(r => r.id === roomId)?.typeId) : null)
           || CONFIG.roomTypes[0];
-        // 대실도 요금을 남긴다 — 비어 있으면 기본 30,000원(태경님 2026-12-13).
-        const price = isDayuse ? CONFIG.dayuseBasePrice : type.basePrice;
+        // 캘린더 가져오기도 금액을 지어내지 않는다 — 제목에 금액이 없으면 비워 둔다
+        // (태경님 2026-12-16 "예약 문자에 가격없으면 가격 적지마" · "싹 빼").
         const nb = {
           id: 'B' + String(nextBooking++).padStart(4, '0'),
           roomId, typeId: type.id, channel: parsed.channel, guestName: parsed.guestName,
-          checkIn, checkOut, pricePerNight: price, totalPrice: isDayuse ? price : price * nights(checkIn, checkOut),
+          checkIn, checkOut, pricePerNight: null, totalPrice: 0,
           status: 'confirmed', source: 'calendar',
           kind: parsed.kind, assignment: roomId ? 'assigned' : 'unassigned',
           transport: parsed.transport, timeRange: parsed.timeRange,
@@ -4308,8 +4308,8 @@ const server = http.createServer(async (req, res) => {
         const type = CONFIG.roomTypes.find(t => t.id === ev.typeId)
           || CONFIG.roomTypes.find(t => t.id === room.typeId)
           || CONFIG.roomTypes[0];
-        const n = nights(ev.checkIn, ev.checkOut);
-        const nb = { id: 'B' + String(nextBooking++).padStart(4, '0'), roomId: room.id, typeId: type.id, channel: 'google', guestName: ev.summary || 'Google Calendar 예약', checkIn: ev.checkIn, checkOut: ev.checkOut, pricePerNight: type.basePrice, totalPrice: type.basePrice * n, status: 'confirmed', source: 'ics', icsUid: ev.uid || null, kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: ev.uid || null, calendarTitle: ev.summary || null };
+        // ICS로 들어온 예약도 금액을 지어내지 않는다(태경님 2026-12-16 "싹 빼").
+        const nb = { id: 'B' + String(nextBooking++).padStart(4, '0'), roomId: room.id, typeId: type.id, channel: 'google', guestName: ev.summary || 'Google Calendar 예약', checkIn: ev.checkIn, checkOut: ev.checkOut, pricePerNight: null, totalPrice: 0, status: 'confirmed', source: 'ics', icsUid: ev.uid || null, kind: 'stay', assignment: 'assigned', transport: null, timeRange: null, calendarEventId: ev.uid || null, calendarTitle: ev.summary || null };
         bookings.push(nb);
         created.push(nb);
       }

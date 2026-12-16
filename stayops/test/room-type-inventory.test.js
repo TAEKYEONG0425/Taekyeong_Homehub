@@ -132,8 +132,9 @@ test('캘린더 "305미니-…" 동기화: 방은 디럭스, 요금·상품은 �
   const b = r.body.created[0];
   assert.equal(b.roomId, 'R305');
   assert.equal(b.typeId, 'MINI', '제목의 미니가 상품 타입이어야 함');
-  assert.equal(b.pricePerNight, 45000);
-  assert.equal(b.totalPrice, 45000);
+  // 금액은 제목에 없다 — 캘린더 유입 예약은 금액을 지어내지 않는다(태경님 2026-12-16 "싹 빼").
+  assert.equal(b.pricePerNight, null);
+  assert.equal(b.totalPrice, 0);
 
   const d = await sim(date, 'DLX');
   assert.equal(d.body.remaining, 13, '미니 손님이 묵는 305호는 디럭스 재고에서 빠져야 함');

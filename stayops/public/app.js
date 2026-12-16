@@ -30,6 +30,9 @@ let carryOverSig = null; // 퇴실일 연장 줄 서명 — 1분 감시에서 �
 const UnassignedFilter = (typeof window !== 'undefined' && window.StayOpsUnassigned) || null;
 // 호실 카드 타입 배지·주간 달력 건수 표기는 board-meta.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const BoardMeta = (typeof window !== 'undefined' && window.StayOpsBoardMeta) || null;
+// '실제로 확인된 금액' 판정은 booking-price.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
+// — 캘린더 유입 예약의 기본가(85,000·45,000·30,000)를 금액처럼 그리지 않는다(태경님 2026-12-16 "싹 빼").
+const BookingPrice = (typeof window !== 'undefined' && window.StayOpsBookingPrice) || null;
 // 터치 드래그 시작 규칙(1초 꾹 누르기)은 touch-dnd.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
 const TouchDnd = (typeof window !== 'undefined' && window.StayOpsTouchDnd) || null;
 // 대실 시간(현장 5시간 대실) 계산은 dayuse-time.js 한 곳에서만 (서버 테스트도 같은 파일을 쓴다)
@@ -3486,10 +3489,14 @@ async function deleteMemo(id) {
 
 function renderBookings() {
   const tb = document.querySelector('#bookingTable tbody');
-  // 요금 칸: 대실은 비어 있어도 기본 30,000원을 보여 주고(태경님 2026-12-13), 숙박은 '/박'을 붙인다.
+  // 요금 칸: **실제로 확인된 금액만** 그린다 — 캘린더 유입 예약의 기본가(85,000·45,000·30,000)는
+  // 금액이 아니므로 '—'로 둔다(태경님 2026-12-16: "이거 왜 다 85000원으로 나와?" · "싹 빼").
+  // 수기로 넣은 금액은 '/박'을 붙이고(대실은 안 붙인다), 예약 문자에 적힌 금액은 그대로 쓴다.
   tb.innerHTML = bookings.map(b => {
-    const wonN = b.kind === 'dayuse' && BoardMeta && BoardMeta.dayusePriceOf ? BoardMeta.dayusePriceOf(b) : b.pricePerNight;
-    const priceTd = wonN == null || wonN === '' ? '—' : fmt(wonN) + (b.kind === 'dayuse' ? '' : '/박');
+    const money = (BookingPrice && BookingPrice.amountOf)
+      ? BookingPrice.amountOf(b)
+      : { amount: Number(b.pricePerNight) || 0, perNight: b.kind !== 'dayuse' };
+    const priceTd = money.amount > 0 ? fmt(money.amount) + (money.perNight ? '/박' : '') : '—';
     return `<tr><td>${b.id}${bookingOverbooked(b) ? ' <b style="color:red">오버부킹</b>' : ''}${bookingHasMove(b) ? ' <b style="color:#e65100">방 이동</b>' : ''}</td><td>${b.roomId ? b.roomId.replace('R', '') + '호' : '미배정'}</td><td>${chName(b.channel)}</td><td>${guestDisplay(b.guestName)}${b.kind === 'dayuse' ? ' (대실' + (dayuseTimeLabel(b) ? ' ' + dayuseTimeLabel(b) : '') + ')' : ''}${b.transport === 'walk' ? ' 도보' : b.transport === 'car' ? ' 차량' : ''}</td><td>${b.checkIn} ~ ${b.checkOut}</td><td>${priceTd}</td><td>${b.status}${b.assignment === 'unassigned' ? ' · 미배정' : ''}${b.checkedOut ? ' · 퇴실' : ''}</td><td>${b.status === 'confirmed' ? `<button data-cancel="${b.id}">취소</button>` : ''}</td></tr>`;
   }).join('');
   tb.querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = async () => { await api('/api/bookings/' + btn.dataset.cancel, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'cancelled' }) }); await loadAll(); });

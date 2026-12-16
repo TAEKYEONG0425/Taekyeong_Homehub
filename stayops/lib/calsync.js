@@ -28,8 +28,6 @@
 // 있어 접미사를 떼고 비교한다(같은 일정을 다른 id로 두 번 만들지 않게).
 const { parseCalendarTitle, isExtensionTitle, isDayuseQueueTitle } = require('./calendar');
 const D = require('./dates');
-// 대실 기본 요금(30,000원) — 캘린더에서 온 대실도 요금을 남긴다(lib/dayuse-price.js).
-const DAYUSE_PRICE = require('./dayuse-price');
 
 // 연속 누락 몇 번째에 취소할지. 운영에서 조정할 수 있게 환경변수도 받는다(1~10).
 const MISS_THRESHOLD_DEFAULT = (() => {
@@ -188,17 +186,17 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
       continue;
     }
     if (!existing) {
-      // 대실도 요금을 남긴다 — 비어 있으면 기본 30,000원(태경님 2026-12-13).
-      // 이름에 금액을 적어 둔 채널 대실('카드5만')은 이름 쪽 금액이 정답이라 여기서는 기본값만 둔다.
-      const price = n.kind === 'dayuse'
-        ? DAYUSE_PRICE.DAYUSE_DEFAULT_PRICE
-        : (roomTypes.find(t => t.id === n.typeId) || {}).basePrice;
+      // 캘린더에서 들어온 예약은 **금액을 지어내지 않는다**(태경님 2026-12-16: "이거 왜 다 85000원으로 나와?"
+      // "예약 문자에 가격없으면 가격 적지마" · "싹 빼").
+      //   제목에 금액이 적혀 있으면 화면이 그 금액을 읽어 보여 주고(public/booking-price.js),
+      //   없으면 금액 칸을 비워 둔다. 예전에는 상품 타입 기본가(85,000·45,000)와 대실 30,000원을
+      //   pricePerNight 에 채워 저장해서, 그 기본가가 실제 결제 금액처럼 '오늘 일정'에 떴다.
       const nb = {
         id: 'B' + String(nextId++).padStart(4, '0'),
         roomId: n.roomId, typeId: n.typeId, channel: n.channel, guestName: n.guestName,
         checkIn: n.checkIn, checkOut: n.checkOut,
-        pricePerNight: price == null ? null : price,
-        totalPrice: price == null ? 0 : (n.kind === 'dayuse' ? price : price * D.nights(n.checkIn, n.checkOut)),
+        pricePerNight: null,
+        totalPrice: 0,
         status: 'confirmed', source: 'calendar',
         kind: n.kind, assignment: n.roomId ? 'assigned' : 'unassigned',
         transport: n.transport, timeRange: n.timeRange,

@@ -83,11 +83,11 @@ test('직접 등록한 현장 건은 그대로 금액을 보여 준다', () => {
   assert.equal(RoomCard.guestNameWithAmount({ ...base, id: 'B-N', guestName: '카드5만', source: 'manual' }).amountText, '');
 });
 
-test('오늘 일정 목록의 금액 표시는 그대로 — 카드판만 숨긴다', () => {
+test('오늘 일정 목록도 같은 규칙 — 캘린더 유입 예약의 기본가는 그리지 않는다', () => {
   const DailyView = require('../public/daily-view.js');
   const b = { ...base, source: 'calendar' };
   const row = DailyView.rowOf(b, '2026-12-12', { rooms: [{ id: 'R503', number: '503', typeId: 'DLX' }], types: [] });
-  assert.match(row.priceText, /85,000/, '오늘 일정에는 금액이 남는다');
+  assert.equal(row.priceText, '', '오늘 일정에도 서버가 채운 기본가는 남기지 않는다(2026-12-16 "싹 빼")');
 });
 
 test('카드 한 장에 금액이 없다 — 캘린더 유입 예약으로 그려도', () => {
