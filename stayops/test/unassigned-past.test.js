@@ -179,6 +179,6 @@ test('화면도 같은 판정(isPast)을 쓰고 캐시 버전을 올렸다', asy
   const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   assert.match(app, /UnassignedFilter\.isPast\(u, unassignedDay\)/, '미배정 목록을 읽을 때 과거 건을 뺀다');
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
-  assert.match(html, /unassigned-filter\.js\?v=20261216a/, '브라우저·웹뷰 캐시를 갱신한다');
-  assert.match(html, /app\.js\?v=20261216a/);
+  assert.match(html, /unassigned-filter\.js\?v=20261216b/, '브라우저·웹뷰 캐시를 갱신한다');
+  assert.match(html, /app\.js\?v=20261216b/);
 });

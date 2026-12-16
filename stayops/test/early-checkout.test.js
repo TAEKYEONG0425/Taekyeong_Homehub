@@ -264,3 +264,71 @@ test('조기 퇴실로 15실이 깨지면 닫혔던 채널을 다시 연다', as
   const blocks2 = (await api('/api/channels/blocks')).body.blocks || [];
   assert.equal(blocks2.filter(b => b.date === date && b.active).length, 0, '자동 마감이 풀려야 함');
 });
+
+test('이미 배정된 숙박 카드를 퇴실 카드가 남은 방으로 옮긴다 — 막히지 않고 위 새 숙박·아래 퇴실 카드 2단', async () => {
+  // ① R501에 3박 숙박을 넣고 퇴실시킨다(흐린 퇴실 카드만 남은 방)
+  const old = await createBooking({
+    roomId: 'R501', typeId: 'DLX', channel: 'card', guestName: '퇴실된손님',
+    checkIn: '2027-08-01', checkOut: '2027-08-03',
+  });
+  const out = await api(`/api/bookings/${old.id}/checkout`, json({}));
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  // ② 다른 방(R502)에 이미 배정된 숙박 카드를 만든다 — 이 카드를 퇴실 카드 방으로 끌어 옮기는 상황
+  const moving = await createBooking({
+    roomId: 'R502', typeId: 'DLX', channel: 'yeogi', guestName: '옮길손님',
+    checkIn: '2027-08-01', checkOut: '2027-08-04',
+  });
+  // ③ 방 이동 API(POST assign-room)가 퇴실 카드를 충돌로 보지 않고 그 방에 받는다
+  const res = await api(`/api/bookings/${moving.id}/assign-room`, json({ roomId: 'R501' }));
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.booking.roomId, 'R501', '퇴실 카드가 남은 방으로 그대로 옮겨진다');
+  // ④ 호실판: 예약 2건(퇴실 카드 + 새 숙박)·2칸으로 쌓인다
+  const room = await gridRoom('R501', '2027-08-01');
+  assert.equal(room.bookingCount, 2);
+  assert.equal(room.cellCount, 2);
+  assert.equal(room.checkedOut.id, old.id);
+  // ⑤ 카드 계산(room-card): 위칸=새 숙박, 아래칸=흐린 퇴실 카드, 방 이동 경고 없음
+  const list = (await api('/api/bookings')).body;
+  const hits = [list.find(b => b.id === old.id), list.find(b => b.id === moving.id)];
+  const card = RoomCard.buildCard({
+    room: { id: 'R501', number: '501', typeId: 'DLX' }, hits, formatName: n => n, date: '2027-08-01',
+  });
+  assert.equal(card.cellCount, 2);
+  assert.deepEqual(card.cells.map(c => c.bookingId), [moving.id, old.id], '위칸=옮긴 숙박, 아래칸=퇴실 카드');
+  assert.deepEqual(card.cells.map(c => c.checkedOut), [false, true]);
+  assert.equal(card.checkedOutCount, 1);
+  assert.equal(card.move, false);
+});
+
+test('대실 퇴실 후 같은 방에 새 숙박을 배정하면 퇴실 대실 + 새 숙박이 2단으로 쌓인다', async () => {
+  // ① R505에 대실을 넣고 퇴실시킨다
+  const day = await createBooking({
+    roomId: 'R505', channel: 'cash', guestName: '대실나간손님', kind: 'dayuse',
+    checkIn: '2027-08-10', checkOut: '2027-08-10', timeRange: { startHour: 14, endHour: 19 },
+  });
+  const out = await api(`/api/bookings/${day.id}/checkout`, json({}));
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  // ② 같은 방에 새 숙박을 배정한다
+  const stay = await createBooking({
+    roomId: 'R505', typeId: 'DLX', channel: 'cash', guestName: '새숙박손님',
+    checkIn: '2027-08-10', checkOut: '2027-08-11',
+  });
+  assert.equal(stay.roomId, 'R505', '대실 퇴실 카드가 남은 방에 새 숙박이 그대로 들어간다');
+  assert.equal(stay.overbooked, false);
+  // ③ 호실판·카드: 새 숙박(위) + 퇴실한 대실(아래) 2단
+  const room = await gridRoom('R505', '2027-08-10');
+  assert.equal(room.status, 'occupied');
+  assert.equal(room.bookingCount, 2);
+  assert.equal(room.cellCount, 2);
+  assert.equal(room.checkedOut.id, day.id);
+  const list = (await api('/api/bookings')).body;
+  const card = RoomCard.buildCard({
+    room: { id: 'R505', number: '505', typeId: 'DLX' },
+    hits: [list.find(b => b.id === day.id), list.find(b => b.id === stay.id)],
+    formatName: n => n, date: '2027-08-10',
+  });
+  assert.equal(card.cellCount, 2);
+  assert.deepEqual(card.cells.map(c => c.bookingId), [stay.id, day.id], '위칸=새 숙박, 아래칸=퇴실한 대실');
+  assert.deepEqual(card.cells.map(c => c.checkedOut), [false, true]);
+  assert.equal(card.move, false);
+});

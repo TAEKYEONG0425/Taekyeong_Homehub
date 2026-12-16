@@ -2318,7 +2318,7 @@ function renderWeekly(opts) {
   const typeChips = types.map(t => {
     const tRooms = rooms.filter(r => r.typeId === t.id);
     if (!tRooms.length) return '';
-    const tRem = tRooms.filter(r => !bookings.some(x => x.roomId === r.id && x.status === 'confirmed' && (x.kind === 'dayuse' ? x.checkIn === baseDate : (x.checkIn <= baseDate && baseDate < x.checkOut)))).length;
+    const tRem = tRooms.filter(r => !bookings.some(x => x.roomId === r.id && x.status === 'confirmed' && !x.checkedOut && (x.kind === 'dayuse' ? x.checkIn === baseDate : (x.checkIn <= baseDate && baseDate < x.checkOut)))).length;
     // 잔여 0실 → '마감', 1실 → '마감 임박', 2실 → '주의' (board-meta.js 한 곳)
     const st = BoardMeta && BoardMeta.remainStatus ? BoardMeta.remainStatus(tRem, tRooms.length, { kind: 'chip' }) : null;
     const cls = st && st.label ? 'chip ' + st.tone : 'chip';
@@ -3359,7 +3359,10 @@ async function moveBooking(id, roomId) {
   if (!b || !room) return;
   if (b.roomId === roomId) return showAssignMsg(`${room.number}호에 이미 배정된 예약이에요.`, true);
   if (!typeFits(b.typeId, room.typeId)) return showAssignMsg('미니 방은 작아서 디럭스 예약을 옮길 수 없어요.', true);
-  const clash = bookings.some(x => x.id !== id && x.status === 'confirmed' && x.roomId === roomId && x.checkIn < b.checkOut && b.checkIn < x.checkOut);
+  // 조기 퇴실(checkedOut)한 예약은 방을 차지하지 않는다 — 그 방으로는 막지 않고 옮긴다.
+  //   (dropStateFor의 판정과 같은 기준. 여기만 checkedOut을 빼먹어서 퇴실 카드가 남은 방으로
+  //    카드를 끌면 '이미 예약이 있어요'로 막혔다 — 2026-12-16 태경님 피드백.)
+  const clash = bookings.some(x => x.id !== id && x.status === 'confirmed' && !x.checkedOut && x.roomId === roomId && x.checkIn < b.checkOut && b.checkIn < x.checkOut);
   if (clash && !chainable(b, roomId)) return showAssignMsg(`${room.number}호는 ${b.checkIn}~${b.checkOut}에 이미 예약이 있어요.`, true);
   // 0초 즉시 반영: 카드를 새 호실로 바로 옮겨 그린다. 연쇄 이동(clash)은 서버가 정하므로 기다린다.
   const instant = !clash;
