@@ -244,6 +244,23 @@ test('3-1 순서 — 입실 시각이 빠른 손님 먼저, 같은 시각이면 
   assert.equal((await byId(dUn.id)).assignment, 'unassigned');
 });
 
+test('3-1 줄 방이 옮겨 놓은 대실은 다른 줄 방을 지정해도 따라가지 않는다(방마이 옮겨 다니지 않음)', { skip: !CAN_USE_LATER_TIME }, async () => {
+  const q1 = await freeRoom();
+  const q2 = await freeRoom();
+  const day = await addBooking({
+    kind: 'dayuse', channel: 'cash', guestName: TEST_PREFIX + '안옮겨짐', checkIn: TODAY, checkOut: TODAY,
+    timeRange: laterTime(90), noAutoAssign: true,
+  });
+  await designate(q1.id, true);
+  const first = (await api('/api/bookings')).body.find(b => b.id === day.id);
+  assert.equal(first.roomId, q1.id, '첫 줄 방으로 들어간다');
+  // 두 번째 줄 방을 지정해도 그 손님은 첫 줄 방에 그대로 — 줄 방만 남는다
+  const second = await designate(q2.id, true);
+  assert.equal(second.assignments.length, 0, '이미 줄 방이 옮긴 손님은 다시 옮기지 않는다');
+  assert.equal((await api('/api/bookings')).body.find(b => b.id === day.id).roomId, q1.id);
+  assert.deepEqual(await queueIds(), [q2.id], '두 번째 줄 방은 손님을 기다리며 남아 있다');
+});
+
 // ───────────────────────────────────────── 3-2 표시(숙박과 2단) · 생명주기
 test('3-2 숙박이 배정된 방에도 줄 방은 사라지지 않고 숙박 칸 + 「대실 줄 방」 칸 2단으로 보인다 (태경님 추가 조건)', async () => {
   const room = await freeRoom();
@@ -341,6 +358,8 @@ test('3-3 순수 규칙 — 생명주기·후보·순서·롱프레스·팝업 �
     day('D_un', null, 20),
     { ...day('D_past', 'R307', 0) },
     { id: 'D_notime', roomId: 'R308', kind: 'dayuse', status: 'confirmed', checkIn: TODAY, checkOut: TODAY },
+    // 이미 줄 방이 옮겨 놓은 손님(그 방에 그대로 있음)은 후보가 아니다 — 방마이 옮겨 다니지 않게
+    { ...day('D_queued', 'R309', 21), queuedRoomId: 'R309' },
   ];
   const cand = dayuseQueueLib.candidates(list, { today: TODAY, nowMinutes: 12 * 60 });
   assert.deepEqual(cand.map(b => b.id), ['D_un'], '미배정만 대상(입실 지난 사람·시간 없는 사람은 제외)');

@@ -1496,6 +1496,9 @@ async function refreshDayuseQueue({ now = new Date(), reason = 'refresh', forceI
       const oldTitle = b.calendarTitle || null;
       b.roomId = to.id;
       b.assignment = 'assigned';
+      // '줄 방이 옮겨 놓은 손님' 표시 — 다음에 다른 줄 방을 지정해도 이 방에 그대로 둔다.
+      b.queuedRoomId = to.id;
+      b.queuedAt = new Date().toISOString();
       b.calendarTitle = titleForRoom(b, to.number);
       const w = enqueueCalendarWrite(b, oldTitle, b.calendarTitle, 'dayuse-queue');
       if (w) writeIds.push(w.id);
@@ -1540,6 +1543,8 @@ function snapshotBooking(b) {
   return {
     id: b.id, roomId: b.roomId || null, assignment: b.assignment || null, calendarTitle: b.calendarTitle || null,
     extension: b.extension ? { ...b.extension } : null,
+    // 대실 줄 방이 옮겨 놓은 표시도 함께 적어 둔다 — 실행취소로 원위치하면 표시도 사라져야 한다.
+    queuedRoomId: b.queuedRoomId || null,
     // 조기 퇴실([퇴실]) 상태도 함께 적어 둔다 — 실행취소로 퇴실 전으로 돌아온다.
     checkedOut: Boolean(b.checkedOut), checkedOutAt: b.checkedOutAt || null, checkedOutDate: b.checkedOutDate || null,
   };
@@ -1622,6 +1627,9 @@ function undoLastChange() {
     // assignment는 호실에서 다시 정한다 — 미배정으로 돌아가면 반드시 unassigned다.
     b.assignment = snap.roomId ? (snap.assignment || 'assigned') : 'unassigned';
     b.calendarTitle = snap.calendarTitle;
+    if ('queuedRoomId' in snap) {
+      if (snap.queuedRoomId) b.queuedRoomId = snap.queuedRoomId; else delete b.queuedRoomId;
+    }
     // 호실 연장도 스냅샷이 담고 있으면 함께 되돌린다(연장·연장취소 실행취소)
     if ('extension' in snap) b.extension = snap.extension ? { ...snap.extension } : null;
     // 조기 퇴실([퇴실]) 실행취소 — 퇴실 전 상태로 되돌린다.

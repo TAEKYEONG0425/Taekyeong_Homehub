@@ -123,6 +123,9 @@ function candidates(bookings, { today, nowMinutes = null, forceIds = [] } = {}) 
     if (!isDayuse(b) || !holds(b)) return false;
     if (!day || ymd(b.checkIn) !== day) return false;
     if (!b.roomId) return true;
+    // 이미 줄 방이 옮겨 놓은 손님은 그 방에 그대로 둔다 — 줄 방을 하나 더 지정할 때마다
+    // 이 손님이 방마다 옮겨 다니면 안 된다(태경님 2026-12-16 확인: 303 → 301 → 305 로 따라갔다).
+    if (b.queuedRoomId && b.queuedRoomId === b.roomId) return false;
     if (force.has(String(b.id))) return true;
     const sm = startMinutes(b);
     if (sm == null) return false;
