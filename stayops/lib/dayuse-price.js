@@ -25,9 +25,16 @@ function isDayuse(b) {
 // 이 대실 예약에 채워 줄 기본 요금 — 이미 금액이 있으면 null(= 채우지 않음)
 function missingDayusePrice(b, fallback) {
   if (!isDayuse(b)) return null;
+  // 캘린더에서 들어온 예약은 금액을 지어내지 않는다(태경님 2026-12-16 "예약 문자에 가격없으면 가격 적지마" · "싹 빼").
+  //   제목에 적힌 금액('카드5만')은 화면이 직접 읽어 보여 주고(public/booking-price.js), 없으면 비워 둔다.
+  if (isInbound(b)) return null;
   if (toWon(b.pricePerNight) > 0) return null;
   const price = toWon(fallback);
   return price > 0 ? price : DAYUSE_DEFAULT_PRICE;
+}
+// 캘린더(구글 일정·ICS)에서 들어온 예약인가
+function isInbound(b) {
+  return !!b && (b.source === 'calendar' || b.source === 'ics');
 }
 
 // 요금이 비어 있는 대실 예약에만 기본 요금을 채운다(제자리 수정 후 같은 객체를 돌려준다).
@@ -41,14 +48,16 @@ function fillDayusePrice(b, fallback) {
   return b;
 }
 
-// 표시용 — 대실이면 비어 있어도 기본 요금을 돌려준다(저장 데이터가 예전 것이어도 카드에 요금이 보인다).
+// 표시용 — 대실이면 비어 있어도 기본 요금을 돌려준다.
+//   단 캘린더 유입 예약은 돌려주지 않는다 — 그 기본가가 실제 결제액처럼 보이던 문제(2026-12-16 "싹 빼").
 function dayusePriceOf(b, fallback) {
   if (!b) return 0;
   const own = toWon(b.pricePerNight);
-  if (own > 0) return own;
+  if (own > 0) return isInbound(b) ? 0 : own;
   if (!isDayuse(b)) return 0;
+  if (isInbound(b)) return 0;
   const price = toWon(fallback);
   return price > 0 ? price : DAYUSE_DEFAULT_PRICE;
 }
 
-module.exports = { DAYUSE_DEFAULT_PRICE, toWon, isDayuse, missingDayusePrice, fillDayusePrice, dayusePriceOf };
+module.exports = { DAYUSE_DEFAULT_PRICE, toWon, isDayuse, isInbound, missingDayusePrice, fillDayusePrice, dayusePriceOf };

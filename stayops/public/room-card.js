@@ -22,6 +22,10 @@
   const B = (typeof module === 'object' && module.exports)
     ? require('./board-meta.js')
     : (root && root.StayOpsBoardMeta) || null;
+  // '실제로 확인된 금액' 판정(public/booking-price.js) — 캘린더 유입 예약의 기본가를 가린다.
+  const P = (typeof module === 'object' && module.exports)
+    ? require('./booking-price.js')
+    : (root && root.StayOpsBookingPrice) || null;
 
   function ymd(v) {
     const s = String(v == null ? '' : v).slice(0, 10);
@@ -125,11 +129,23 @@
   //   구글 캘린더에서 들어온 예약(source:'calendar')은 채널이 cash/card 로 잡혀 있어도
   //   카드판에 금액을 그리지 않는다 — 그 금액은 서버가 채운 객실 기본가라 현장에서 받은 돈이 아니다
   //   (태경님 2026-12-13: B0148 '503디럭스-채수현(때)차5012' 에 85,000원이 엉뚱하게 붙었다).
-  //   '오늘 일정' 목록의 금액 표시는 그대로 둔다(그 화면은 daily-view 가 따로 그린다).
-  function isCalendarSourced(b) { return !!b && b.source === 'calendar'; }
+  //   '오늘 일정' 목록도 같은 규칙으로 바뀌었다(2026-12-16 "싹 빼") — daily-view 가 booking-price 를 쓴다.
+  //   nameAmounts/nameHasAmount가 '카드5만' 같은 이름 속 금액을 이미 금액으로 읽으므로,
+  //   카드판에 금액을 겹쳐 그리지 않는다.
+  function isCalendarSourced(b) { return !!b && (b.source === 'calendar' || b.source === 'ics'); }
+  // 카드판에 그릴 결제 금액 — 현금·카드 채널만, 그리고 **실제로 확인된 금액만**.
+  //   캘린더에서 들어온 예약의 pricePerNight/totalPrice 는 서버가 채운 객실 기본가라(85,000·45,000·
+  //   대실 30,000) 현장에서 받은 돈이 아니다 — 금액을 직접 넣었다는 표시가 없으면 그리지 않는다
+  //   (태경님 2026-12-16: "이거 왜 다 85000원으로 나와?" · "예약 문자에 가격없으면 가격 적지마" · "싹 빼").
+  function knownAmountOf(b) {
+    if (!b || !isCashCard(b)) return 0;
+    if (!isCalendarSourced(b)) return bookingAmount(b);
+    const manual = P && P.hasManualPrice ? P.hasManualPrice(b) : (b.amountManual === true || b.priceManual === true);
+    return manual ? bookingAmount(b) : 0;
+  }
   function guestNameWithAmount(b, formatName) {
     const name = displayName(b, formatName);
-    const amount = (isCashCard(b) && !isCalendarSourced(b)) ? bookingAmount(b) : 0;
+    const amount = knownAmountOf(b);
     if (!amount) return { name, amount: 0, amountText: '' };
     if (nameHasAmount(name)) return { name, amount, amountText: '' };
     return { name, amount, amountText: amountText(amount) };
@@ -280,6 +296,7 @@
     isDayuse,
     isCashCard,
     isCalendarSourced,
+    knownAmountOf,
     bookingAmount,
     amountText,
     nameAmounts,

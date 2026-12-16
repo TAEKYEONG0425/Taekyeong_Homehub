@@ -98,7 +98,8 @@ function laterTime(minutesAhead = 60) {
   const start = Math.min(23 * 60 + 30, NOW_MIN + minutesAhead);
   return { startHour: Math.floor(start / 60), startMin: start % 60, endHour: 23, endMin: 59 };
 }
-const CAN_USE_LATER_TIME = NOW_MIN < 23 * 60 + 20;
+// 수 있게 남겨 두어야 한다(21시가 넘으면 셋 다 23:30으로 잘려 순서 시험이 무의미해진다).
+const CAN_USE_LATER_TIME = NOW_MIN + 185 < 23 * 60 + 30;
 async function roomCellCount(roomId) {
   const grid = (await api('/api/rooms/grid?date=' + TODAY)).body;
   for (const f of grid.floors) {

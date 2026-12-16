@@ -149,7 +149,9 @@ test('가져오기: 예시 5개 + 미배정 2개 저장, 개인 일정 1개 제�
   assert.deepEqual(byId['ev-2'].timeRange, { startHour: 15, endHour: 20 });
   assert.equal(byId['ev-2'].checkIn, '2026-12-26');
   assert.equal(byId['ev-2'].checkOut, '2026-12-26');
-  assert.equal(byId['ev-2'].pricePerNight, 30000); // 대실 기본 요금 30,000원 (태경님 2026-12-13)
+  // 제목에 금액이 없는 예약은 금액을 지어내지 않는다(태경님 2026-12-16 "예약 문자에 가격없으면 가격 적지마" · "싹 빼").
+  //   대실 기본 30,000원도 캘린더 유입 예약에는 채우지 않는다.
+  assert.equal(byId['ev-2'].pricePerNight, null);
   assert.equal(byId['ev-3'].roomId, 'R509');
   assert.equal(byId['ev-4'].channel, 'kkulstay');
   assert.equal(byId['ev-5'].guestName, 'daeseop kim');
