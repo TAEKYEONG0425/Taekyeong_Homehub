@@ -23,6 +23,8 @@ const unassignedFilter = require('./public/unassigned-filter');
 const calsync = require('./lib/calsync');
 const calwebhook = require('./lib/calwebhook');
 const calinbound = require('./lib/calinbound');
+// 새 예약 푸시(FCM HTTP v1) — lib/fcm.js. 서비스 계정 JSON·기기 토큰은 서버 로컬에만 둔다.
+const fcm = require('./lib/fcm');
 const calevents = require('./lib/calevents');
 // 대실 줄 방(태경님 2026-12-16) — 판단은 lib/dayuse-queue.js, 저장·캘린더·화면은 이 파일.
 const dayuseQueueLib = require('./lib/dayuse-queue');
@@ -59,6 +61,47 @@ function saveChannelSecrets(obj) {
   try { fs.chmodSync(SECRETS_FILE, 0o600); } catch (_) { /* ignore */ }
 }
 let channelSecrets = loadChannelSecrets();
+
+// ---- 새 예약 푸시(FCM) -----------------------------------------------------
+// '해밀' 안드로이드 앱(com.taekyeong.haemil)이 카톡처럼 새 예약 알림을 받는다.
+//  · 기기 토큰: data/push-tokens.json (state.json 옆, gitignore 된 data/ 안, chmod 600)
+//  · 서비스 계정: FIREBASE_SA_PATH (기본 /home/ubuntu/stayops/.secrets/firebase-sa.json) —
+//    저장소·GitHub 에는 절대 올리지 않는다.
+//  · FCM 설정이 없으면 조용히 꺼진 상태로 돈다(등록 API는 503, 예약 기능은 그대로).
+const PUSH_TOKENS_FILE = process.env.PUSH_TOKENS_FILE
+  ? path.resolve(process.env.PUSH_TOKENS_FILE)
+  : path.join(path.dirname(STATE_FILE), 'push-tokens.json');
+const pushTokens = fcm.createTokenStore(PUSH_TOKENS_FILE);
+const FCM_CONFIG = fcm.loadConfig({ saPath: process.env.FIREBASE_SA_PATH });
+const pushNotifier = fcm.createNotifier({
+  config: FCM_CONFIG,
+  store: pushTokens,
+  deps: {
+    // CONFIG 는 아래에서 정의되므로 값은 부를 때 읽는다.
+    get motelName() { return CONFIG.motelName; },
+    get rooms() { return CONFIG.rooms; },
+    get channels() { return CONFIG.channels; },
+    log: (...a) => { try { console.log('[stayops][push]', ...a); } catch (_) { /* 무시 */ } },
+  },
+});
+
+// 새로 만들어진 예약만 알린다 — 응답을 막지 않고, 실패는 로그·상태에만 남긴다.
+function queueBookingPush(list, reason) {
+  const items = (list || []).filter(b => b && b.id);
+  if (!items.length) return;
+  pushNotifier.notify(items, reason).catch((err) => {
+    pushNotifier.state.lastError = (err && err.message) || String(err);
+    try { console.log('[stayops][push] 실패:', pushNotifier.state.lastError); } catch (_) { /* 무시 */ }
+  });
+}
+function pushStatusView() {
+  const st = pushNotifier.state;
+  return {
+    ...fcm.describe(FCM_CONFIG, { devices: pushTokens.count(), tokensFile: PUSH_TOKENS_FILE }),
+    lastAt: st.lastAt, lastReason: st.lastReason, lastBookingIds: st.lastBookingIds,
+    lastSent: st.lastSent, lastFailed: st.lastFailed, lastError: st.lastError, sentTotal: st.sentTotal,
+  };
+}
 
 // ---- Config (editable: motel name, rooms, base prices) --------------------
 // 해밀스테이 실제 호실: 3층 301,302,303,305,306,307,308,309 /
@@ -2136,6 +2179,40 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/version' && req.method === 'GET') {
       return send(res, 200, { ok: true, rev: stateRev, at: lastStateChangeAt, clients: sseClients.size });
     }
+    // ---- 새 예약 푸시(FCM) 기기 등록 ------------------------------------------
+    // POST /api/push/register { token, deviceName?, appVersion? }
+    //   → 201(새 기기)/200(이미 있던 기기) { ok:true, registered:true, added, devices, token:'abcd1234…wxyz', fcm:{enabled,projectId} }
+    //   앱(해밀)이 FirebaseMessaging.getToken() 으로 받은 FCM 등록 토큰을 보낸다.
+    //   같은 토큰은 중복 저장하지 않는다(updatedAt 만 갱신).
+    if (p === '/api/push/register' && req.method === 'POST') {
+      let body;
+      try { body = await readJson(req); } catch (_) { return send(res, 400, { ok: false, error: 'invalid_json' }); }
+      const token = String((body && body.token) || '').trim();
+      if (!fcm.isUsableToken(token)) {
+        return send(res, 400, { ok: false, error: 'bad_token', hint: 'FCM 등록 토큰(token)이 필요합니다.' });
+      }
+      const out = pushTokens.add(token, {
+        deviceName: body.deviceName, appVersion: body.appVersion, platform: 'android',
+      });
+      return send(res, out.added ? 201 : 200, {
+        ok: true, registered: true, added: out.added, devices: out.count,
+        token: fcm.maskToken(token),
+        fcm: { enabled: Boolean(FCM_CONFIG.enabled), projectId: FCM_CONFIG.projectId || null },
+        note: out.added ? '이 기기로 새 예약 알림을 보냅니다.' : '이미 등록된 기기입니다.',
+      });
+    }
+    // DELETE /api/push/register { token } 또는 ?token=... → 이 기기로 더 보내지 않는다.
+    if (p === '/api/push/register' && req.method === 'DELETE') {
+      let body = {};
+      try { body = await readJson(req); } catch (_) { body = {}; }
+      const token = String((body && body.token) || url.searchParams.get('token') || '').trim();
+      const out = pushTokens.remove(token);
+      return send(res, 200, { ok: true, removed: out.removed, devices: out.count });
+    }
+    // GET /api/push/status → FCM 설정·기기 수·마지막 발송 요약(비밀값 없음).
+    if (p === '/api/push/status' && req.method === 'GET') {
+      return send(res, 200, { ok: true, ...pushStatusView() });
+    }
     if (p === '/api/status') {
       const today = businessToday();
       // ?date=YYYY-MM-DD — 화면이 보고 있는 날짜(주간 달력 선택일)의 일반 일정을 함께 준다.
@@ -2146,7 +2223,7 @@ const server = http.createServer(async (req, res) => {
       const activeBlocks = channelBlocks.filter(b => b.active);
       const sampleData = bookings.some(b => b.source === 'mock');
       // ?date= 로 받은 날짜의 일반 일정(예약이 아닌 구글 캘린더 일정 — 점검·청소·비품·메모성)도 함께 준다.
-      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorScheduleView(), overbookedCount: over.size, overbookedIds: [...over], unassignedCount: unassignedLive(today).length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, dayuseQueue: dayuseQueueLib.view(dayuseQueue, { rooms: CONFIG.rooms, today }), rev: stateRev, sseClients: sseClients.size });
+      return send(res, 200, { motelName: CONFIG.motelName, today, businessDayStartHour: 11, sampleData, persisted: true, stateFile: 'data/state.json', seeded, roomsTotal: CONFIG.rooms.length, remainingToday: remaining(null, today), bookingsTotal: bookings.filter(b => b.status === 'confirmed').length, bookingsToday: bookingsOnDate(today).length, channels: CONFIG.channels.length, radiusKmDefault: defaultRadiusKm(), competitorSchedule: competitorScheduleView(), overbookedCount: over.size, overbookedIds: [...over], unassignedCount: unassignedLive(today).length, channelBlocks: activeBlocks, calendarWritesPending: pendingCalendarWrites().length, calendarWritesDelayed: delayedCalendarWrites().length, calendarDelaySec: Math.round(CAL_DELAY_MS / 1000), calendarMode: CAL_IMMEDIATE ? 'instant' : 'delayed', undoCount: undoHistory.length, undoLast: undoHistory.length ? { id: undoHistory[undoHistory.length - 1].id, summary: undoHistory[undoHistory.length - 1].summary } : null, calendarWebhook: calwebhook.describe(CAL_WEBHOOK), calendarInbound: state.calendarInbound || null, generalEvents: genEvents, generalEventsDate: statusDate, generalEventsCount: genEvents.length, generalEventsTotal: genStore.events.length, generalEventsSyncedAt: genStore.at || null, memoCount: memos.length, dayuseQueue: dayuseQueueLib.view(dayuseQueue, { rooms: CONFIG.rooms, today }), rev: stateRev, sseClients: sseClients.size, push: pushStatusView() });
     }
     // ---- 일반 일정(예약이 아닌 캘린더 일정) 한 날짜치 ---------------------------
     // GET /api/calendar-events?date=YYYY-MM-DD
@@ -3099,6 +3176,8 @@ const server = http.createServer(async (req, res) => {
       }
       // 즉시 반영: 웹훅이 있으면 이 요청안에서 바로 만들어 eventId를 받아 둔다.
       if (createWrite) { await flushWritesNow([createWrite]); persist(); }
+      // 새 예약 알림 — 이 요청에서 실제로 만들어진 예약 1건만 보낸다(수정·재시작에는 울리지 않는다).
+      queueBookingPush([nb], 'manual');
       const over = overbookedIds();
       const calendarCreate = createWrite ? {
         status: calendarWriteStatus(createWrite),
@@ -3893,6 +3972,8 @@ const server = http.createServer(async (req, res) => {
         created.push(nb);
       }
       if (created.length) persist();
+      // 새 예약 알림 — 이번에 새로 만든 것만(이미 가져온 이벤트·중복은 위에서 걸러졌다).
+      if (created.length) queueBookingPush(created, 'calendar-import');
       const over = overbookedIds();
       const blockDates = [...new Set(created.flatMap(b => b.kind === 'dayuse' ? [b.checkIn] : datesInRange(b.checkIn, b.checkOut)))];
       const blockChanges = refreshAutoBlocks(blockDates);
@@ -3943,6 +4024,9 @@ const server = http.createServer(async (req, res) => {
       let autoBlockChanges = [];
       if (!dryRun) {
         persist();
+        // 새 예약 알림 — 동기화로 '이번에 새로 생긴' 예약만 보낸다.
+        // (서버 재시작·초기 전체 동기화에서 기존 예약이 다시 울리지 않도록 report.created 만 본다.)
+        if (report.created.length) queueBookingPush(report.created, 'calendar-sync');
         const touched = [...report.created, ...report.updated.map(u => ({ id: u.id })), ...report.cancelled.map(c => ({ id: c.id }))];
         const dates = [...new Set(touched.flatMap(x => {
           const b = bookings.find(y => y.id === x.id);
@@ -4016,6 +4100,8 @@ const server = http.createServer(async (req, res) => {
       });
       let autoBlockChanges = [];
       if (!dryRun) {
+        // 새 예약 알림 — 웹훅 수신으로 이번에 새로 들어온 예약만.
+        if (report.created.length) queueBookingPush(report.created, 'calendar-webhook');
         const touched = [...report.created, ...report.updated.map(u => ({ id: u.id })), ...report.cancelled.map(c => ({ id: c.id }))];
         const dates = [...new Set(touched.flatMap(x => {
           const b = bookings.find(y => y.id === x.id);
@@ -4314,6 +4400,8 @@ const server = http.createServer(async (req, res) => {
         created.push(nb);
       }
       if (created.length) persist();
+      // 새 예약 알림 — ICS로 새로 확정된 예약만.
+      if (created.length) queueBookingPush(created, 'ics');
       const blockDates = [...new Set(created.flatMap(b => datesInRange(b.checkIn, b.checkOut)))];
       const blockChanges = refreshAutoBlocks(blockDates);
       if (blockChanges.length) persist();
