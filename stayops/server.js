@@ -4147,9 +4147,7 @@ const server = http.createServer(async (req, res) => {
         missThreshold: report.missThreshold,
         today: report.today,
         note: dryRun ? '미리보기입니다. 저장하지 않았습니다.'
-          : (report.cancelHeld.length
-            ? `캘린더 변경을 예약에 반영했습니다. 당일/투숙 중 예약 ${report.cancelHeld.length}건은 목록에서 빠졌지만 자동 취소하지 않고 보류했습니다.`
-            : '캘린더 변경을 예약에 반영했습니다.'),
+          : '캘린더 변경을 예약에 반영했습니다.',
       });
     }
     // 인버운드 웹훅 상태(마지막 수신 요약) — 브리지 토큰 필요

@@ -119,9 +119,9 @@ node scripts/push-calendar.js --file events.json --window 2026-12-01,2027-02-01 
   - **연속 누락 가드(2026-12-12, 505호 오탐 재발 방지)** — 전체 목록에서 1회 빠진 것은 일시적 누락으로 보고
     유지한다(`missed`, `booking.calendarMissCount=1`). **연속 `missThreshold`회(기본 2회, `STAYOPS_CAL_MISS_THRESHOLD`로 조정)**
     빠져야 취소하고, 다시 목록에 나타나면 카운터를 0으로 되돌린다(`missReset`).
-  - **당일 보호** — 오늘 체크인·체크아웃·투숙 중(오늘 묵고 호실 배정됨) 예약은 몇 번을 빠져도
-    인바운드 동기화가 자동 취소하지 않고 `cancelHeld`에 이유와 함께 남긴다(멀쩡한 방이 빈방이 되는 일 방지).
-    보류 문구는 예약의 `calendarHoldReason`에 남고, 다시 목록에 나타나면 지워진다.
+  - **당일 보호 폐지(2026-12-17, 태경님 "투숙 중 예약이라도 취소되면 취소야")** — 오늘 체크인·체크아웃·투숙 중
+    예약도 다른 예약과 똑같이 연속 `missThreshold`회 누락되면 `cancelled`로 취소한다. 캘린더에서 일정을 지운 것이면
+    투숙 중이어도 그게 취소다. (`cancelHeld`는 응답 모양 호환용 빈 배열로만 남는다.)
   - `dryRun:true`는 계산만 하고 저장하지 않는다.
   - `removeMock:true`는 샘플 예약(`source='mock'`)을 지운다(실데이터 전환 1회용).
   - 응답에는 `missed`·`cancelHeld`·`missThreshold`·`today`가 함께 온다. 웹훅 상태(`webhook-sync/status`)의
@@ -290,8 +290,7 @@ STAYOPS_CAL_WEBHOOK_CONFIG=<경로>                       파일 경로 지정
    드래그로 옮긴 방이 구버전 캘린더 제목 때문에 되돌아가는 일을 막는다. 응답의 `roomProtected`에 남는다.
 4. **연속 누락 가드 (505호 오탐 재발 방지, 2026-12-12)** — 전체 목록에서 **1회** 빠진 것은 유지하고,
    **연속 2회(기본)** 빠져야 취소한다(`calendarMissCount`, 다시 나타나면 0으로 리셋).
-   **오늘 체크인·체크아웃·투숙 중(호실 배정)** 예약은 몇 번을 빠져도 자동 취소하지 않고
-   `cancelHeld`(이유·누락 횟수)와 `calendarHoldReason`만 남긴다 — 당일 손님이 있는 방이 빈방이 되지 않게.
+   **오늘 체크인·체크아웃·투숙 중** 예약도 예외 없이 같은 규칙을 따른다(2026-12-17 당일 보류 폐지).
 
 ```
 POST /api/calendar/webhook-sync
