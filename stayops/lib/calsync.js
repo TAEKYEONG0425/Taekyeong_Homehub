@@ -232,7 +232,12 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
   const removable = events.length > 0 && cancelMissing !== false;
   for (const b of bookings) {
     if (b.source !== 'calendar' || !b.calendarEventId) continue;
-    if (b.status === 'cancelled') continue;
+    if (b.status === 'cancelled') {
+      // 이미 취소된 예약 — 아래 루프가 건너뛰므로 예전 '당일 보류' 메모가 영원히 남는다.
+      // 2026-12-17 보류 폐지에 맞춰 다음 동기화에서 한 번 정리한다(B0586 같은 수동 취소 건).
+      if (!dryRun && b.calendarHoldReason) delete b.calendarHoldReason;
+      continue;
+    }
     if (seen.has(normEventId(b.calendarEventId))) continue;
     if (!removable) { report.cancelledOutsideWindow += 1; continue; }
     const overlaps = start && end

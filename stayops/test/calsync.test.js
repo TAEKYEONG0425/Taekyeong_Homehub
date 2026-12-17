@@ -229,3 +229,24 @@ test('sync: 대실(dayuse)도 같은 날짜로 들어가고 예약 제목 형식
   assert.equal(d.checkOut, '2027-03-10');
   assert.deepEqual(d.timeRange.startHour, 15);
 });
+
+test('sync(단위): 이미 취소된 예약에 남은 옛 "당일 보류" 메모를 지운다(2026-12-17 보류 폐지)', () => {
+  const calsync = require('../lib/calsync');
+  const state = {
+    nextBooking: 2,
+    roomTypes: [{ id: 'deluxe', name: '디럭스' }],
+    rooms: [{ id: 'R305', typeId: 'deluxe' }],
+    bookings: [
+      {
+        id: 'B0001', source: 'calendar', calendarEventId: 'old1', status: 'cancelled',
+        checkIn: '2026-12-16', checkOut: '2026-12-19', kind: 'stay', roomId: 'R305', typeId: 'deluxe',
+        guestName: '정명기', calendarMissCount: 68,
+        calendarHoldReason: '당일/투숙 중 예약이라 자동 취소를 보류했습니다(캘린더 연속 누락 68회).',
+      },
+    ],
+  };
+  const report = calsync.reconcile(state, { events: [], now: new Date('2026-12-17T09:00:00Z'), today: '2026-12-17' });
+  assert.equal(state.bookings[0].calendarHoldReason, undefined, '보류 메모가 지워져야 함');
+  assert.equal(state.bookings[0].status, 'cancelled', '취소 상태는 그대로');
+  assert.equal(report.counts.cancelHeld, 0);
+});
