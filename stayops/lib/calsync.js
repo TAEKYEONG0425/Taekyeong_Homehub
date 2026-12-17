@@ -20,9 +20,10 @@
 //    한 번만 빠진 것은 일시적 누락(트리거 타이밍·목록 잘림)일 수 있으므로 바로 취소하지
 //    않고, **연속 missThreshold회(기본 2회) 이상** 빠졌을 때만 취소한다. 다시 목록에
 //    나타나면 calendarMissCount를 0으로 되돌린다.
-//  - 당일 보호: 오늘 체크인·체크아웃·투숙 중(오늘 묵고 호실 배정됨) 예약은 몇 번을
-//    빠져도 인바운드 동기화로 자동 취소하지 않고 경고만 남긴다(멀쩡한 방이 빈방이
-//    되는 것을 막는다). 보류한 예약은 report.cancelHeld에 남는다.
+//  - 당일 보호 폐지(2026-12-17, 태경님 "투숙 중 예약이라도 취소되면 취소야"): 오늘 체크인·
+//    체크아웃·투숙 중 예약도 다른 예약과 똑같이 연속 missThreshold회 누락되면 취소한다.
+//    '직원이 캘린더에서 일정을 지웠다'는 뜻이므로 투숙 중이어도 그대로 취소가 맞다.
+//    (일회성 오탐을 막는 연속 누락 가드는 그대로 둔다.)
 //
 // 이벤트 ID는 Calendar API id와 CalendarApp id가 '@google.com' 접미사만 다를 수
 // 있어 접미사를 떼고 비교한다(같은 일정을 다른 id로 두 번 만들지 않게).
@@ -35,20 +36,6 @@ const MISS_THRESHOLD_DEFAULT = (() => {
   if (!Number.isFinite(n) || n < 1) return 2;
   return Math.min(10, Math.floor(n));
 })();
-// '오늘'의 예약인가 — 당일 체크인·체크아웃·투숙 중이면 보호 대상.
-// 영업일 기준(11시 넘어가면 다음 날)으로 판단한다.
-function staysToday(b, today) {
-  if (!b || !today) return false;
-  if (b.kind === 'dayuse') return b.checkIn === today;
-  if (!b.checkIn || !b.checkOut) return false;
-  return (b.checkIn <= today && today < b.checkOut) || b.checkOut === today;
-}
-// 지금 그 호실에 묵고 있는 중인가(호실 배정 + 오늘 밤 투숙).
-function inHouseToday(b, today) {
-  if (!b || !b.roomId || !today) return false;
-  if (b.kind === 'dayuse') return b.checkIn === today;
-  return b.checkIn <= today && today < b.checkOut;
-}
 
 // gog Calendar API 결과는 start/end 가 {date} 또는 {dateTime} 객체다.
 // 예전 import 페이로드는 문자열이었다. 둘 다 받는다.
@@ -140,8 +127,9 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
     excluded: [], duplicates: [], cancelledOutsideWindow: 0, roomProtected: [],
     // 휴지통으로 지운 예약(deleted) — 캘린더 일정이 아직 남아 있어도 되살리지 않는다.
     suppressed: [],
-    // 연속 누락 가드 — 아직 취소하지 않고 기다리는 예약(missed)과 당일/투숙 중이라
-    // 자동 취소를 보류한 예약(cancelHeld), 다시 나타나 카운터가 리셋된 수(missReset).
+    // 연속 누락 가드 — 아직 취소하지 않고 기다리는 예약(missed)과 다시 나타나 카운터가
+    // 리셋된 수(missReset). cancelHeld는 2026-12-17 당일/투숙 중 보류를 폐지해 항상 빈
+    // 배열이다(예전 응답 모양을 쓰는 쪽이 깨지지 않게 이름만 남긴다).
     missed: [], cancelHeld: [], missReset: 0, missThreshold: threshold, today: todayStr,
     // StayOps 표식([STAYOPS_BOOKING:id])으로 이미 있는 수기 예약에 일정을 연결한 건수.
     linked: [],
@@ -252,21 +240,8 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
       : false;
     if (!overlaps) { report.cancelledOutsideWindow += 1; continue; }
     const missCount = Number(b.calendarMissCount || 0) + 1;
-    // 당일 체크인·체크아웃·투숙 중 예약은 몇 번 빠져도 자동 취소하지 않는다.
-    // (505호처럼 당일 손님이 있는 방이 목록 누락 한 번으로 빈방이 되던 문제 방지)
-    if (staysToday(b, todayStr) || inHouseToday(b, todayStr)) {
-      if (!dryRun) {
-        b.calendarMissCount = missCount;
-        b.calendarMissAt = report.at;
-        b.calendarHoldReason = `당일/투숙 중 예약이라 자동 취소를 보류했습니다(캘린더 연속 누락 ${missCount}회).`;
-      }
-      report.cancelHeld.push({
-        id: b.id, title: b.calendarTitle, checkIn: b.checkIn, checkOut: b.checkOut,
-        roomId: b.roomId || null, missCount,
-        reason: '당일 체크인·체크아웃·투숙 중(호실 배정) 예약은 인바운드 동기화로 자동 취소하지 않습니다.',
-      });
-      continue;
-    }
+    // 당일 체크인·체크아웃·투숙 중 예약도 따로 보호하지 않는다(2026-12-17).
+    // 캘린더에서 일정을 지운 것이면 그게 바로 취소다 — 연속 누락 가드만 지킨다.
     if (missCount < threshold) {
       // 1회 누락은 일시적일 수 있다 — 유지하고 다음 동기화에서 다시 본다.
       if (!dryRun) {
@@ -284,6 +259,8 @@ function reconcile(state, { events = [], window: win = null, dryRun = false, roo
       b.cancelledReason = `calendar-sync: 캘린더에서 사라짐(연속 ${missCount}회 누락)`;
       b.calendarMissCount = missCount;
       b.calendarSyncedAt = report.at;
+      // 예전 '당일 보류' 시절 메모가 남아 있으면 지운다(취소된 예약에 보류 문구가 남지 않게).
+      delete b.calendarHoldReason;
     }
     report.cancelled.push({ id: b.id, title: b.calendarTitle, checkIn: b.checkIn, checkOut: b.checkOut, missCount });
   }
@@ -316,4 +293,4 @@ function resetMissCount(b, report) {
   delete b.calendarHoldReason;
 }
 
-module.exports = { reconcile, normalizeEvent, isoDate, changedFields, normEventId, staysToday, inHouseToday, bookingMarkerId, MISS_THRESHOLD_DEFAULT };
+module.exports = { reconcile, normalizeEvent, isoDate, changedFields, normEventId, bookingMarkerId, MISS_THRESHOLD_DEFAULT };

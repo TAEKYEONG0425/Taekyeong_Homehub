@@ -222,7 +222,7 @@ test('보호: 1분 지연 큐에 대기 중인 호실 변경을 구버전 캘린
   assert.ok(String(e1.calendarTitle).startsWith('305'), `로컬 제목 유지: ${e1.calendarTitle}`);
 });
 
-test('보호: 당일·투숙 중 예약은 full 목록에서 빠져도 자동 취소하지 않고 보류한다(505호 재발 방지)', async () => {
+test('취소: 투숙 중 예약이라도 full 목록에서 연속 2회 빠지면 자동 취소한다(2026-12-17 보류 폐지)', async () => {
   const today = (await api('/api/status')).body.today;
   const add = (n) => {
     const d = new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, Number(today.slice(8, 10)) + n);
@@ -235,25 +235,30 @@ test('보호: 당일·투숙 중 예약은 full 목록에서 빠져도 자동 �
   });
   assert.equal(made.body.counts.created, 1);
   const id = made.body.created[0].id;
-  // 그 일정이 전체 목록에서 두 번 연속 빠졌다
+  // 그 일정이 전체 목록에서 빠졌다 — 1회는 연속 누락 가드로 유지
   const list = [ev('e51', '506디럭스-다른손님(때)도', add(1), add(2))];
-  await post({ events: list, window: win });
+  const first = await post({ events: list, window: win });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.counts.cancelled, 0, '1회 누락은 취소하지 않음');
+  assert.ok(first.body.missed.some(x => x.id === id));
+  // 두 번째 연속 누락 → 취소
   const second = await post({ events: list, window: win });
   assert.equal(second.status, 200);
-  assert.equal(second.body.counts.cancelled, 0, '당일 투숙 중 예약은 취소 금지');
-  assert.ok(second.body.counts.cancelHeld >= 1);
-  assert.equal(second.body.cancelHeld[0].id, id);
-  assert.ok(second.body.cancelHeld[0].missCount >= 2);
+  assert.equal(second.body.counts.cancelled, 1, '투숙 중 예약도 연속 2회 누락이면 취소');
+  assert.equal(second.body.counts.cancelHeld, 0, '보류는 더 이상 없다');
+  assert.equal(second.body.cancelled[0].id, id);
   const st = await syncStatus();
-  assert.ok(st.body.last.cancelHeld.some(x => x.id === id), '상태 API에 보류 기록이 남아야 함');
+  assert.ok(!(st.body.last.cancelHeld || []).some(x => x.id === id), '보류 기록은 남지 않음');
   const saved = await api(`/api/bookings?from=${add(-1)}&to=${add(1)}`);
   const mine = saved.body.find(b => b.id === id);
-  assert.equal(mine.status, 'confirmed');
-  assert.match(String(mine.calendarHoldReason), /보류/);
-  // 다시 목록에 나타나면 보류 메모가 지워진다
-  await post({ events: [ev('e50', '505디럭스-오늘투숙(때)도', add(-1), add(1))], window: win });
-  const back = await api(`/api/bookings?from=${add(-1)}&to=${add(1)}`);
-  assert.equal(back.body.find(b => b.id === id).calendarHoldReason, undefined);
+  assert.equal(mine.status, 'cancelled');
+  assert.match(String(mine.cancelledReason), /연속 2회 누락/);
+  assert.equal(mine.calendarHoldReason, undefined);
+  // 다시 캘린더에 나타나면 되살아난다
+  const back = await post({ events: [ev('e50', '505디럭스-오늘투숙(때)도', add(-1), add(1))], window: win });
+  assert.equal(back.status, 200);
+  const after = await api(`/api/bookings?from=${add(-1)}&to=${add(1)}`);
+  assert.equal(after.body.find(b => b.id === id).status, 'confirmed');
 });
 
 test('상태 API: 마지막 수신 요약과 이력(secret 미노출)', async () => {

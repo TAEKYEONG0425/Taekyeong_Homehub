@@ -156,41 +156,43 @@ test('sync: 다시 목록에 나타나면 누락 카운터가 0으로 리셋된�
   assert.equal(after.body.counts.missed, 1);
 });
 
-test('sync: 당일 체크인·체크아웃·투숙 중 예약은 몇 번 누락돼도 자동 취소하지 않는다', async () => {
+test('sync: 당일 체크인·투숙 중 예약이라도 연속 2회 누락되면 자동 취소한다(2026-12-17 보류 폐지)', async () => {
   const today = (await api('/api/status')).body.today;
   const win = { from: addDaysStr(today, -2), to: addDaysStr(today, 3) };
   const inHouse = addDaysStr(today, -1), out = addDaysStr(today, 1);
-  const todayCheckin = addDaysStr(today, 2);
+  const todayCheckin = today;
+  const laterCheckin = addDaysStr(today, 2);
   const created = await sync({
     events: [
       ev('e30', '305디럭스-투숙중(때)도', inHouse, out),
-      ev('e31', '306디럭스-오늘입실(때)도', today, addDaysStr(today, 1)),
-      ev('e32', `307디럭스-모레입실(때)도`, todayCheckin, addDaysStr(todayCheckin, 1)),
+      ev('e31', '306디럭스-오늘입실(때)도', todayCheckin, addDaysStr(today, 1)),
+      ev('e32', '307디럭스-모레입실(때)도', laterCheckin, addDaysStr(laterCheckin, 1)),
     ],
     window: win,
   });
   assert.equal(created.body.counts.created, 3);
-  // 투숙 중·오늘 입실·모레 입실을 모두 목록에서 빼고 두 번 동기화
+  // 세 예약을 모두 목록에서 빼고 두 번 동기화 — 1회 누락은 아직 취소하지 않는다.
   const other = [ev('e33', '308디럭스-다른손님(때)도', addDaysStr(today, 1), addDaysStr(today, 2))];
-  await sync({ events: other, window: win });
+  const first = await sync({ events: other, window: win });
+  assert.equal(first.body.counts.cancelled, 0, '1회 누락으로는 취소하지 않음(연속 누락 가드)');
+  assert.ok(first.body.counts.missed >= 3, JSON.stringify(first.body.missed));
   const second = await sync({ events: other, window: win });
-  assert.equal(second.body.counts.cancelled, 1, '당일·투숙 중이 아닌 예약(e32)만 취소');
-  assert.ok(second.body.counts.cancelHeld >= 2, JSON.stringify(second.body.cancelHeld));
-  const held = second.body.cancelHeld.map(x => x.id);
-  assert.equal(held.length, 2, '투숙 중·당일 체크인 예약만 보호(모레 입실은 취소)');
+  assert.equal(second.body.counts.cancelled, 3, '투숙 중·당일 입실 예약도 2회 누락이면 취소');
+  assert.equal(second.body.counts.cancelHeld, 0, '보류는 더 이상 없다');
   const list = await api(`/api/bookings?from=${inHouse}&to=${addDaysStr(today, 3)}`);
   const e30 = list.body.find(b => b.calendarEventId === 'e30');
   const e31 = list.body.find(b => b.calendarEventId === 'e31');
   const e32 = list.body.find(b => b.calendarEventId === 'e32');
-  assert.equal(e30.status, 'confirmed', '투숙 중 예약 유지');
-  assert.equal(e31.status, 'confirmed', '당일 체크인 예약 유지');
-  assert.equal(e32.status, 'cancelled', '당일이 아닌 예약은 2회 누락에 취소');
-  assert.match(String(e30.calendarHoldReason), /보류/);
-  // 보호된 예약이 다시 목록에 나타나면 보류 메모도 지워진다
+  assert.equal(e30.status, 'cancelled', '투숙 중 예약도 취소');
+  assert.equal(e31.status, 'cancelled', '당일 체크인 예약도 취소');
+  assert.equal(e32.status, 'cancelled', '모레 입실 예약도 2회 누락에 취소');
+  assert.match(String(e30.cancelledReason), /연속 2회 누락/);
+  assert.equal(e30.calendarHoldReason, undefined, '보류 메모는 남기지 않음');
+  // 다시 캘린더에 나타나면 살아난다.
   const back = await sync({ events: [ev('e30', '305디럭스-투숙중(때)도', inHouse, out)], window: win });
   assert.equal(back.status, 200);
   const again = await api(`/api/bookings?from=${inHouse}&to=${out}`);
-  assert.equal(again.body.find(b => b.calendarEventId === 'e30').calendarHoldReason, undefined);
+  assert.equal(again.body.find(b => b.calendarEventId === 'e30').status, 'confirmed', '다시 나타나면 되살아남');
 });
 
 test('sync: 빈 목록이면 아무것도 취소하지 않는다', async () => {
