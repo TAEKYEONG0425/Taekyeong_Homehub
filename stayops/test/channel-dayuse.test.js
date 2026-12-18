@@ -4,7 +4,7 @@
 //   여기어때는 `capabilities.dayuse = false` 라 대실 줄이 화면에서 '미지원'이었고,
 //   꿀스테이는 대실 탭 선택까지만 하고 수량·현황이 숙박 탭에만 묶여 있었다.
 //   파트너센터 화면 코드로 확인한 값(여기어때): 달력 탭은 「숙박」(stay)·「대실」(hire),
-//   대실 달력 주소는 /reservation/calendar/hire/YYYY-MM, 날짜 칸은 label[for="day13"],
+//   (2026-12-18 개편) 달력 주소는 /reservation/calendar?type=stay|hire&month=YYYY-MM — 예전 경로형은 404,
 //   아래 버튼은 숙박·대실 모두 [판매]/[마감] (고른 탭 안에서만 적용).
 //
 // 여기서 보는 것(실제 사이트는 열지 않는다 — 페이지를 흉내 낸 실행기로 확인):
@@ -95,7 +95,7 @@ function fakePage(state) {
       if (s.includes('hasPw') && s.includes('venue')) return { url: this.current, hasPw: false, onLogin: false, venue: true };
       // 여기어때 달력 긁기
       if (s.includes('calendar-item-wrapper__information-contents')) {
-        const hire = /\/calendar\/hire\//.test(this.current);
+        const hire = (/[?&]type=hire/.test(this.current) || /\/calendar\/hire\//.test(this.current));
         return {
           url: this.current, title: '예약캘린더', via: 'cell',
           tab: hire ? state.hireTab || '대실' : '숙박', tabs: state.hireTab === '없음' ? ['숙박'] : ['숙박', '대실'],
@@ -108,7 +108,7 @@ function fakePage(state) {
       }
       // 여기어때 활성 탭 확인
       if (s.includes('.segmented__item.is-active') && s.includes('tabs')) {
-        const hire = /\/calendar\/hire\//.test(this.current);
+        const hire = (/[?&]type=hire/.test(this.current) || /\/calendar\/hire\//.test(this.current));
         if (hire && state.hireTab === '없음') return { url: this.current, tab: '숙박', tabs: ['숙박'], path: '/reservation/calendar/hire/' };
         return { url: this.current, tab: hire ? '대실' : '숙박', tabs: ['숙박', '대실'], path: this.current };
       }
@@ -170,8 +170,8 @@ test('여기어때 readMonth: 숙박 달력과 대실(/hire/) 달력을 함께 �
   const types = r.days[DATE].products.map((p) => p.type).sort();
   assert.deepEqual(types, ['dayuse', 'mini'], '숙박(미니룸)과 대실(디럭스)이 같은 날짜에 함께');
   const urls = page.calls.filter((c) => c[0] === 'goto').map((c) => c[1]);
-  assert.ok(urls.some((u) => u.includes('/calendar/stay/')), '숙박 달력');
-  assert.ok(urls.some((u) => u.includes('/calendar/hire/')), '대실 달력(/hire/)');
+  assert.ok(urls.some((u) => /[?&]type=stay/.test(u) && u.includes('month=2026-12')), '숙박 달력(?type=stay)');
+  assert.ok(urls.some((u) => /[?&]type=hire/.test(u) && u.includes('month=2026-12')), '대실 달력(?type=hire)');
 
   // 이 값이 화면에 그대로 들어가면 대실 줄은 '미지원'이 아니라 실제 숫자로 그려진다
   const st = {};
@@ -210,7 +210,7 @@ test('여기어때 대실 마감: /hire/ 대실 탭에서 날짜를 고르고 [�
   assert.equal(r.evidence.steps[0].usedButton, '마감');
   assert.deepEqual(state.clicks.filter((c) => c === '마감'), ['마감']);
   const urls = page.calls.filter((c) => c[0] === 'goto').map((c) => c[1]);
-  assert.ok(urls[0].includes('/calendar/hire/'), '대실만 바꿀 때는 대실 달력부터 연다');
+  assert.ok(/[?&]type=hire/.test(urls[0]), '대실만 바꿀 때는 대실 달력부터 연다');
 });
 
 test('여기어때 숙박+대실 함께: 탭별로 나눠 실행하고 둘 다 재조회로 확인한다', async () => {
@@ -226,8 +226,8 @@ test('여기어때 숙박+대실 함께: 탭별로 나눠 실행하고 둘 다 �
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(r.evidence.steps.map((s) => s.tab), ['숙박', '대실']);
   const urls = page.calls.filter((c) => c[0] === 'goto').map((c) => c[1]);
-  assert.ok(urls.some((u) => u.includes('/calendar/stay/')));
-  assert.ok(urls.some((u) => u.includes('/calendar/hire/')));
+  assert.ok(urls.some((u) => /[?&]type=stay/.test(u)));
+  assert.ok(urls.some((u) => /[?&]type=hire/.test(u)));
 });
 
 test('여기어때 [-] 로 0실까지 내리면(마감) — 0실 저장이 아니라 [마감] 버튼으로 닫는다', async () => {
