@@ -17,14 +17,32 @@
 //    로그인 세션이 없으면 session_expired 로 멈춘다.
 //    아고다 로그인은 이메일로 오는 보안 링크를 눌러야 끝나므로 자동 로그인을 켜지 않았다
 //    (실행기 PC에서 한 번 직접 로그인 → 그 프로필의 세션이 유지된다).
+//
+// 2026-12-19 — '자체 CMS 방식' 내부 API 우선(lib/channels/executor/internal-api.js):
+//   ① 달력 화면이 스스로 불러온 JSON 응답을 캡처해 날짜별 재고·요금·판매상태를 읽는다(source:'internal-api').
+//   ② data/channels/agoda-api.json(또는 STAYOPS_AGODA_API) 에 read/update 템플릿이 있으면
+//      로그인된 크롬 안 fetch(쿠키 포함)로 직접 부른다. 쓰기 템플릿이 없으면 기존 DOM 클릭 경로 그대로.
+//   ③ API·캡처에서 못 읽으면 지금까지의 DOM 스크래핑으로 안전하게 폴백한다.
 'use strict';
 const parsers = require('../parsers');
 const helpers = require('./helpers');
+const internalApi = require('../internal-api');
 
 const BASE = 'https://portal.agoda.com';
 const PROPERTY = '84905909';
 const URL_CALENDAR = `${BASE}/mldc/en-us/app/ari/calendar/${PROPERTY}`;
 const CAPABILITIES = { read: 'beta', open: true, close: true, price: 'beta', allotment: true, dayuse: false, multiDate: true };
+
+// 내부 JSON → StayOps 상품 매핑(해밀스테이는 아고다에 미니룸 1개만 올라가 있다 — 2026-12-12 확인).
+const API_SPEC = {
+  channel: 'agoda',
+  defaultType: 'mini',
+  defaultName: '미니룸',
+  roomType: (name) => { const r = roomOf(name); return r ? r.type : null; },
+};
+// 인증·분석용 잡음 응답은 달력 스캔에서 뺀다.
+const API_EXCLUDE = /(login|logout|signin|sign-in|oauth|analytics|tracking|telemetry|beacon|metrics|audit)/i;
+const API_LOGIN_URL_RE = /(login|signin|sign-in)/i;
 
 // 객실 이름 → StayOps 타입. (해밀스테이는 아고다에 미니룸 1개만 올라가 있다 — 2026-12-12 확인)
 const ROOMS = [
@@ -35,6 +53,60 @@ const ROOMS = [
 function roomOf(text) {
   for (const r of ROOMS) if (r.re.test(String(text || ''))) return r;
   return null;
+}
+
+// ---- 내부 API 우선 읽기 ------------------------------------------------------
+// 반환: { ok:true, days, via:'internal-api', endpoint } | { ok:false, code } | { ok:false, code:'no_api_data' }
+async function readViaApi(page, { month, apiConfig } = {}) {
+  const tpl = apiConfig && apiConfig.read;
+  if (tpl && tpl.url) {
+    const vars = {
+      channel: 'agoda', month, date: `${month}-01`, from: `${month}-01`, to: internalApi.monthEnd(month),
+      propertyId: PROPERTY,
+    };
+    const r = await internalApi.callTemplate(page, tpl, vars, { siteName: '아고다', loginUrlRe: API_LOGIN_URL_RE });
+    if (!r.ok) {
+      if (internalApi.isBlockingCode(r.code)) return { ok: false, code: r.code, error: r.reason, via: 'internal-api' };
+      // endpoint_missing·api_error 는 캡처/DOM 폴백으로 넘어간다
+    } else {
+      const data = internalApi.calendarFromApiResult(r, { month, spec: API_SPEC });
+      if (data.count > 0) return { ok: true, days: data.days, url: r.url, via: 'internal-api', endpoint: r.url };
+    }
+  }
+  const entries = await internalApi.readCapture(page);
+  const found = internalApi.extractFromEntries(entries, { month, spec: API_SPEC, excludeRe: API_EXCLUDE });
+  if (found.count > 0) return { ok: true, days: found.days, url: null, via: 'internal-api', endpoint: found.endpoints[0] || null };
+  return { ok: false, code: 'no_api_data' };
+}
+
+// API 템플릿에 넣을 값 — 날짜/상태/잔여/요금.
+function apiVars({ dates, date, month, rule } = {}) {
+  const list = Array.isArray(dates) ? dates.slice().sort() : [date];
+  const open = rule && rule.open != null ? rule.open === true : null;
+  return {
+    channel: 'agoda', month: month || null, propertyId: PROPERTY,
+    date: date || list[0], dates: list, from: list[0], to: list[list.length - 1],
+    open, closed: open == null ? null : !open,
+    allotment: rule && rule.allotment != null ? Number(rule.allotment) : null,
+    remaining: rule && rule.allotment != null ? Number(rule.allotment) : null,
+    price: rule && rule.price != null ? Number(rule.price) : null,
+  };
+}
+
+// 설정된 update 템플릿으로 내부 API 쓰기(쿠키 포함 fetch). 실패하면 부르는 쪽이 DOM 으로 폴백한다.
+async function applyViaApi(page, { dates, rule, apiConfig, month } = {}) {
+  const tpl = apiConfig && apiConfig.update;
+  const sorted = (dates || []).slice().sort();
+  const perDate = tpl.perDate === true || (sorted.length > 1 && tpl.batch !== true);
+  const groups = perDate ? sorted.map((d) => [d]) : [sorted];
+  const steps = { via: 'internal-api', endpoint: tpl.url, method: String(tpl.method || 'POST').toUpperCase(), perDate, calls: [] };
+  for (const group of groups) {
+    const vars = apiVars({ dates: group, date: group[0], month, rule });
+    const r = await internalApi.callTemplate(page, tpl, vars, { siteName: '아고다', loginUrlRe: API_LOGIN_URL_RE });
+    steps.calls.push({ date: group[0], dates: group.length > 1 ? group : undefined, ok: Boolean(r.ok), status: r.status == null ? null : r.status });
+    if (!r.ok) return { ok: false, code: r.code, error: r.reason || '아고다 내부 API 적용에 실패했습니다.', steps };
+  }
+  return { ok: true, steps };
 }
 
 // 날짜 셀(글자)만 뽑는다. data-date 속성이 있으면 그 값을 그대로 쓴다.
@@ -112,10 +184,26 @@ async function openCalendar(page, month) {
   return { ok: true, url: check.url, shownMonth: shown || null };
 }
 
-// 한 달치 현황 읽기
-async function readMonth(page, { month } = {}) {
+// 한 달치 현황 읽기 — 내부 API/캡처 우선, 없으면 DOM 스크래핑 폴백.
+async function readMonth(page, { month, api } = {}) {
+  const apiConfig = internalApi.resolveApiConfig('agoda', { api });
+  await internalApi.ensureCapture(page);
   const opened = await openCalendar(page, month);
   if (!opened.ok) return { ok: false, code: opened.code, error: opened.error, url: opened.url };
+
+  const viaApi = await readViaApi(page, { month, apiConfig });
+  if (viaApi.ok) {
+    let href = opened.url;
+    try { if (typeof page.url === 'function') href = (await page.url()) || href; } catch (_) { /* 무시 */ }
+    return {
+      ok: true, month, days: viaApi.days, url: href || opened.url,
+      source: 'internal-api', via: viaApi.via, endpoint: viaApi.endpoint || null, shownMonth: opened.shownMonth || null,
+    };
+  }
+  if (viaApi.code && internalApi.isBlockingCode(viaApi.code)) {
+    return { ok: false, code: viaApi.code, error: viaApi.error || '아고다 로그인 세션이 만료되었습니다.', via: 'internal-api', url: opened.url };
+  }
+
   const raw = await page.eval(SCRAPE);
   const days = {};
   let parsedCells = 0;
@@ -259,8 +347,8 @@ async function applyPanel(page, { open, allotment, price }) {
 }
 
 // 실행 후 다시 읽어 확인 — 사이트가 실제로 바뀐 경우에만 applied:true
-async function verify(page, { dates, rules, month }) {
-  const after = await readMonth(page, { month });
+async function verify(page, { dates, rules, month, api } = {}) {
+  const after = await readMonth(page, { month, api });
   const verify = [];
   if (!after.ok) {
     return { after, verify: [], unknown: true, why: after.error };
@@ -282,7 +370,7 @@ async function verify(page, { dates, rules, month }) {
 }
 
 // 작업 실행 — 반드시 '실행 후 다시 읽어' 확인한다.
-async function apply(page, { dates, rules, allowWrite, month } = {}) {
+async function apply(page, { dates, rules, allowWrite, month, api } = {}) {
   if (!allowWrite) return { ok: false, code: 'not_allowed', error: '쓰기 허용(--allow-live)이 없어 실행하지 않았습니다.' };
   const types = Object.keys(rules || {});
   if (types.length === 0) return { ok: false, code: 'no_rules', error: '바꿀 항목이 없습니다.' };
@@ -292,8 +380,40 @@ async function apply(page, { dates, rules, allowWrite, month } = {}) {
     return { ok: false, code: 'unsupported_mix', error: '아고다는 한 번에 열기와 닫기를 섞어 적용할 수 없습니다(타입별로 나눠 실행).' };
   }
   const monthOf = month || String(dates[0]).slice(0, 7);
+  const apiConfig = internalApi.resolveApiConfig('agoda', { api });
+  await internalApi.ensureCapture(page);
   const opened = await openCalendar(page, monthOf);
   if (!opened.ok) return { ok: false, code: opened.code, error: opened.error };
+  // 아고다에 올린 객실은 1개(미니룸) — 숫자가 필요한 대표 규칙 1개를 적용한다.
+  const primary = Object.keys(rules).find((t) => rules[t].allotment != null || rules[t].price != null) || types[0];
+  const rule = rules[primary] || {};
+
+  // 내부 API 쓰기 템플릿이 설정되어 있으면 클릭 없이 먼저 시도한다(성공도 재조회로 확인).
+  if (apiConfig && apiConfig.update && apiConfig.update.url) {
+    const apiWrite = await applyViaApi(page, { dates, rule, apiConfig, month: monthOf });
+    if (apiWrite.ok) {
+      const v = await verify(page, { dates, rules, month: monthOf, api });
+      const allOk = v.verify.length > 0 && v.verify.every((x) => x.ok);
+      return {
+        ok: true, applied: allOk,
+        evidence: {
+          live: v.after && v.after.ok ? { month: monthOf, days: v.after.days, url: v.after.url, source: v.after.source || 'executor' } : null,
+          verification: v.verify,
+          steps: { ...apiWrite.steps, appliedType: primary, rules },
+          note: allOk
+            ? '내부 API로 반영했고 재조회에서 변경이 확인되었습니다.'
+            : (v.unknown
+              ? `내부 API로 반영했지만 아고다 포털을 다시 읽지 못해 확인하지 못했습니다 — ${v.why || ''} 아고다 파트너 포털에서 눈으로 확인해 주세요.`
+              : '내부 API로 반영했지만 재조회에서 확인되지 않았습니다 — 요금제(Open·요금)까지 확인해 주세요.'),
+        },
+      };
+    }
+    if (internalApi.isBlockingCode(apiWrite.code)) {
+      return { ok: false, code: apiWrite.code, error: apiWrite.error || '아고다 내부 API 적용에 실패했습니다.', partial: { steps: apiWrite.steps || null } };
+    }
+    // endpoint_missing·api_error → 아래 DOM 클릭 경로로 폴백
+  }
+
   const sel = await selectDates(page, dates, monthOf);
   if (!sel.ok) {
     return {
@@ -310,17 +430,15 @@ async function apply(page, { dates, rules, allowWrite, month } = {}) {
       partial: { selected: sel.hits, selectedVia: sel.via },
     };
   }
-  // 아고다에 올린 객실은 1개(미니룸) — 숫자가 필요한 대표 규칙 1개를 패널에 적용한다.
-  const primary = Object.keys(rules).find((t) => rules[t].allotment != null || rules[t].price != null) || types[0];
-  const rule = rules[primary] || {};
+  // 대표 규칙(위에서 고른 primary/rule)을 패널에 적용한다.
   const done = await applyPanel(page, { open: rule.open, allotment: rule.allotment, price: rule.price });
   if (!done.ok) {
     return { ok: false, code: done.code, error: done.error, partial: { selected: sel.hits, selectedVia: sel.via, steps: done.steps || null } };
   }
-  const v = await verify(page, { dates, rules, month: monthOf });
+  const v = await verify(page, { dates, rules, month: monthOf, api });
   const allOk = v.verify.length > 0 && v.verify.every((x) => x.ok);
   const evidence = {
-    live: v.after && v.after.ok ? { month: monthOf, days: v.after.days, url: v.after.url, source: 'executor' } : null,
+    live: v.after && v.after.ok ? { month: monthOf, days: v.after.days, url: v.after.url, source: v.after.source || 'executor' } : null,
     verification: v.verify,
     steps: { ...done.steps, selected: sel.hits, selectedVia: sel.via, appliedType: primary, rules },
     note: allOk

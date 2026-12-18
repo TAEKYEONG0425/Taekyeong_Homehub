@@ -138,6 +138,35 @@ systemctl status stayops-bridge; tail -f /home/ubuntu/stayops/bridge.log
 |---|---|---|
 | 아고다 | `portal.agoda.com` 로그인 → **이메일로 온 보안 로그인 링크** 클릭 | 비밀번호만으로 끝나지 않음(이메일 인증). `ycs.agoda.com` 은 `portal.agoda.com` 으로 넘어갑니다 |
 | 네이버 | `partner.booking.naver.com` 로그인 → **새 기기 로그인 알림/캡차** 통과 | 기기 인증·캡차는 자동으로 풀지 않습니다 |
+
+## 9. 내부 API 우선('자체 CMS 방식') · 세션 유지 (2026-12-19)
+
+### 읽기·쓰기 순서
+
+1. **캡처한 JSON 응답**(`lib/channels/executor/internal-api.js`) — 페이지가 `fetch`/`XMLHttpRequest` 로 받은
+   JSON 을 `window.__stayopsApi.log` 에 남기고, 날짜별 재고·요금·판매상태를 찾아 `days` 로 옮긴다.
+   성공하면 응답 `source: 'internal-api'` 로 표시된다(아고다·네이버).
+2. **직접 내부 API**(선택) — `data/channels/<id>-api.json` 또는 `STAYOPS_AGODA_API`·`STAYOPS_NAVER_API` 에
+   `read`/`update` 템플릿(`{{dates}}`, `{{open}}`, `{{allotment}}`, `{{price}}`…)을 넣으면 페이지 안
+   `fetch(credentials:'include')` 로 직접 부른다. 반영 뒤 반드시 다시 읽어 확인하고 그때만 `applied: true`.
+3. **DOM 폴백** — 캡처·설정으로 못 읽으면 지금까지의 DOM 스크래핑·클릭 경로 그대로.
+
+### 차단 코드
+
+`session_expired`(401/로그인 리다이렉트) · `captcha_required`(자동입력 방지) · `otp_required`(2단계) ·
+`bot_challenge`(Cloudflare) · `account_locked` · `endpoint_missing`(→ DOM 폴백) · `api_unavailable`.
+
+### 자동 세션 유지(keep-alive)
+
+- 기본 주기 **40분** (`STAYOPS_KEEPALIVE_MS`, 최소 60초 · 30~45분 권장), 최근 읽음 기준 **약 26.7분**(주기의 2/3).
+- 정상 세션이 확인된 채널만 `sync` 를 넣는다. 인증·보안 차단 코드 채널은 제외(절대 자동 재시도 안 함).
+- **쓰기 작업(close/open·bulk-apply)이 대기 중이면 비켜 준다** (`write_queued`) — 마감·열기를 막지 않는다.
+- 같은 주기 안의 최근 실패는 건너뛴다(`recent_error`).
+- `POST /api/channels/keepalive`(브리지 토큰) → 응답의 `health.channels[]`:
+  `{ channel, state, run, reason, code, nextAt }` (`state`: due|fresh|blocked|session_expired|no_session|pending|write_queued|error),
+  `health.transport`: `home-agent`(집 PC 크롬) | `local-executor`(서버 로컬 크롬).
+- 로그인 세션 만료(`session_expired`)는 사람이 다시 로그인해야 풀리므로 자동 유지를 시도하지 않는다.
+- `GET /api/channels/keepalive` → 마지막 실행 시각·생성 수·채널별 health.
 | 꿀스테이 | `pms.coolstay.co.kr/motel-biz-pc/login` 로그인(아이디/비밀번호) | 비밀번호 로그인은 되지만 점주 계정 확인이 필요할 수 있음 |
 | (공통) | 실행기 화면에서 `node scripts/channel-login.js --check` 로 5곳 세션 확인 | 세션이 만료되면 `session_expired` 로 멈추고 화면에 안내가 뜹니다 |
 
