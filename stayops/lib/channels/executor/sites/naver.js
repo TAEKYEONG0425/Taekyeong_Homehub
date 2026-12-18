@@ -16,10 +16,19 @@
 //
 // 읽기는 **공개 예약 페이지**로도 가능하다(로그인 없이 볼 수 있는 값). 그래서 쓰기 뒤 확인(재조회)도
 // 공개 페이지로 한 번 더 본다 — 파트너센터 화면이 낯설어도 실제 손님 화면이 바뀌었는지 알 수 있다.
+//
+// 2026-12-19 — '자체 CMS 방식' 내부 API 우선(lib/channels/executor/internal-api.js):
+//   ① 공개 달력·파트너센터가 스스로 불러온 JSON 응답을 캡처해 날짜별 재고·판매상태를 읽는다(source:'internal-api').
+//   ② data/channels/naver-api.json(또는 STAYOPS_NAVER_API) 에 read/update 템플릿이 있으면
+//      로그인된 크롬 안 fetch(쿠키 포함)로 직접 부른다. 쓰기 템플릿이 없으면 기존 DOM 클릭 경로 그대로.
+//   ③ 캡차·2단계·로그인 화면은 captcha_required / otp_required / session_expired 로 구분해 멈춘다
+//      (2026-12-19 Oracle IP 에서 네이버 영수증 캡차가 본 캡처 사례 포함).
+//   ④ API·캡처에서 못 읽으면 지금까지의 공개 달력 DOM 스크래핑으로 안전하게 폴백한다.
 'use strict';
 const parsers = require('../parsers');
 const helpers = require('./helpers');
 const guards = require('../guards');
+const internalApi = require('../internal-api');
 
 const BIZ = '878582';
 const ITEM = '4979160';
@@ -27,6 +36,69 @@ const LOGIN_URL = 'https://nid.naver.com/nidlogin.login';
 const PARTNER_URL = `https://partner.booking.naver.com/bizes/${BIZ}`;
 const PUBLIC_URL = `https://booking.naver.com/booking/5/bizes/${BIZ}/items/${ITEM}`;
 const CAPABILITIES = { read: true, open: 'beta', close: 'beta', price: 'beta', allotment: 'beta', dayuse: false, multiDate: 'beta' };
+
+// 내부 JSON → StayOps 상품 매핑(해밀스테이는 네이버 예약 상품이 디럭스 1개).
+const API_SPEC = {
+  channel: 'naver',
+  defaultType: 'deluxe',
+  defaultName: '디럭스',
+  roomType: (name) => (/deluxe|디럭스|standard|스탠다드|twin|트윈|double|더블|room|객실/i.test(String(name || '')) ? 'deluxe' : null),
+};
+const API_EXCLUDE = /(login|nid\.naver|nidlogin|oauth|analytics|tracking|telemetry|beacon|metrics|receipt)/i;
+const API_LOGIN_URL_RE = /(nid\.naver\.com|nidlogin|login|signin)/i;
+
+// ---- 내부 API 우선 읽기 ------------------------------------------------------
+async function readViaApi(page, { month, apiConfig } = {}) {
+  const tpl = apiConfig && apiConfig.read;
+  if (tpl && tpl.url) {
+    const vars = {
+      channel: 'naver', month, date: `${month}-01`, from: `${month}-01`, to: internalApi.monthEnd(month),
+      bizes: BIZ, itemId: ITEM,
+    };
+    const r = await internalApi.callTemplate(page, tpl, vars, { siteName: '네이버', loginUrlRe: API_LOGIN_URL_RE });
+    if (!r.ok) {
+      if (internalApi.isBlockingCode(r.code)) return { ok: false, code: r.code, error: r.reason, via: 'internal-api' };
+    } else {
+      const data = internalApi.calendarFromApiResult(r, { month, spec: API_SPEC });
+      if (data.count > 0) return { ok: true, days: data.days, url: r.url, via: 'internal-api', endpoint: r.url };
+    }
+  }
+  const entries = await internalApi.readCapture(page);
+  const found = internalApi.extractFromEntries(entries, { month, spec: API_SPEC, excludeRe: API_EXCLUDE });
+  if (found.count > 0) return { ok: true, days: found.days, url: null, via: 'internal-api', endpoint: found.endpoints[0] || null };
+  return { ok: false, code: 'no_api_data' };
+}
+
+// API 템플릿에 넣을 값 — 날짜/재고(0=마감)/상태.
+function apiVars({ dates, date, month, rule, stock } = {}) {
+  const list = Array.isArray(dates) ? dates.slice().sort() : [date];
+  const open = rule && rule.open != null ? rule.open === true : null;
+  const count = stock != null ? Number(stock) : (rule && rule.allotment != null ? Number(rule.allotment) : (open === false ? 0 : 1));
+  return {
+    channel: 'naver', month: month || null,
+    date: date || list[0], dates: list, from: list[0], to: list[list.length - 1],
+    open, closed: open == null ? null : !open,
+    stock: count, remaining: count, allotment: count,
+    price: rule && rule.price != null ? Number(rule.price) : null,
+    bizes: BIZ, itemId: ITEM,
+  };
+}
+
+// 설정된 update 템플릿으로 내부 API 쓰기. 실패하면 부르는 쪽이 DOM 경로로 폴백한다.
+async function applyViaApi(page, { dates, rule, stock, apiConfig, month } = {}) {
+  const tpl = apiConfig && apiConfig.update;
+  const sorted = (dates || []).slice().sort();
+  const perDate = tpl.perDate === true || (sorted.length > 1 && tpl.batch !== true);
+  const groups = perDate ? sorted.map((d) => [d]) : [sorted];
+  const steps = { via: 'internal-api', endpoint: tpl.url, method: String(tpl.method || 'POST').toUpperCase(), perDate, calls: [] };
+  for (const group of groups) {
+    const vars = apiVars({ dates: group, date: group[0], month, rule, stock });
+    const r = await internalApi.callTemplate(page, tpl, vars, { siteName: '네이버', loginUrlRe: API_LOGIN_URL_RE });
+    steps.calls.push({ date: group[0], dates: group.length > 1 ? group : undefined, ok: Boolean(r.ok), status: r.status == null ? null : r.status });
+    if (!r.ok) return { ok: false, code: r.code, error: r.reason || '네이버 내부 API 적용에 실패했습니다.', steps };
+  }
+  return { ok: true, steps };
+}
 
 const SCRAPE_PUBLIC = `(() => {
   const days = [];
@@ -138,7 +210,9 @@ async function login(page, { loginId, password } = {}) {
 // 2026-12-12 실서버: 데이터센터 IP·새 브라우저에서는 공개 달력도 nid.naver.com 로그인으로 넘어간다.
 //  → 그때 저장된 아이디/비밀번호가 있으면 login() 으로 실제 로그인하고, 대상 페이지로 **다시** 들어가 읽는다.
 //    기기 인증·캡차로 막히면 ui_changed 가 아니라 otp_required / captcha_required / bot_challenge 로 알린다.
-async function readPublic(page, { month, login: creds } = {}) {
+async function readPublic(page, { month, login: creds, api } = {}) {
+  const apiConfig = internalApi.resolveApiConfig('naver', { api });
+  await internalApi.ensureCapture(page);
   await page.goto(PUBLIC_URL, { settleMs: 3000 });
   let loggedIn = null;
   if (await onLoginPage(page)) {
@@ -165,6 +239,23 @@ async function readPublic(page, { month, login: creds } = {}) {
       };
     }
   }
+  // ① 내부 API 우선 — 페이지가 불러온 JSON 응답 캡처 또는 설정된 읽기 엔드포인트.
+  const viaApi = await readViaApi(page, { month, apiConfig });
+  if (viaApi.ok) {
+    let href = null;
+    try { if (typeof page.url === 'function') href = await page.url(); } catch (_) { /* 무시 */ }
+    return {
+      ok: true, month, days: viaApi.days, url: href || undefined,
+      source: 'internal-api', via: viaApi.via, endpoint: viaApi.endpoint || null, loggedIn,
+    };
+  }
+  if (viaApi.code && internalApi.isBlockingCode(viaApi.code)) {
+    let href = null;
+    try { if (typeof page.url === 'function') href = await page.url(); } catch (_) { /* 무시 */ }
+    return { ok: false, code: viaApi.code, error: viaApi.error || '네이버 로그인 세션이 만료되었습니다.', url: href };
+  }
+
+  // ② 공개 달력 DOM 스크래핑(기존 경로)
   const raw = await page.eval(SCRAPE_PUBLIC);
   const days = {};
   for (const d of (raw && raw.days) || []) {
@@ -181,6 +272,22 @@ async function readPublic(page, { month, login: creds } = {}) {
     });
   }
   if (!Object.keys(days).length) {
+    // 화면이 캡차·2단계 인증·로그인 화면이면 그 코드로 멈춘다(2026-12-19 — Oracle IP 캡차 사례).
+    try {
+      const state = await guards.readLoginState(page);
+      const cls = guards.classifyLoginPage(state, '네이버');
+      if (internalApi.isBlockingCode(cls.code)) {
+        return { ok: false, code: cls.code, error: cls.error, hint: cls.hint, url: raw && raw.url };
+      }
+      if (state && (state.hasPassword || /nid\.naver\.com|nidlogin/i.test(String(state.url || '')))) {
+        return {
+          ok: false, code: 'session_expired',
+          error: '네이버 로그인 화면으로 되돌아갔습니다(세션 만료).',
+          hint: '실행기에서 partner.booking.naver.com 에 직접 로그인한 뒤 다시 조회해 주세요.',
+          url: raw && raw.url,
+        };
+      }
+    } catch (_) { /* 분류 실패 시 기존 ui_changed */ }
     return {
       ok: false, code: 'ui_changed',
       error: '네이버 공개 예약 달력에서 날짜별 상태를 읽지 못했습니다.',
@@ -191,8 +298,8 @@ async function readPublic(page, { month, login: creds } = {}) {
   return { ok: true, month, days, url: raw && raw.url, source: 'public-page', loggedIn };
 }
 
-async function readMonth(page, { month, login: creds } = {}) {
-  return readPublic(page, { month, login: creds });
+async function readMonth(page, { month, login: creds, api } = {}) {
+  return readPublic(page, { month, login: creds, api });
 }
 
 // ---- 쓰기(재고로 열기·닫기·객실 수) ----------------------------------------
@@ -203,7 +310,15 @@ async function readMonth(page, { month, login: creds } = {}) {
 async function openStockDialog(page) {
   const steps = [];
   const guard = await isLoggedIn(page);
-  if (!guard.ok) return { ok: false, code: 'session_expired', error: guard.reason };
+  if (!guard.ok) {
+    // 화면이 캡차·2단계·잠금이면 그 코드를 그대로 알린다(단순 session_expired 로 뭉개지 않는다).
+    try {
+      const state = await guards.readLoginState(page);
+      const cls = guards.classifyLoginPage(state, '네이버');
+      if (internalApi.isBlockingCode(cls.code)) return { ok: false, code: cls.code, error: cls.error, hint: cls.hint };
+    } catch (_) { /* 분류 실패 시 기존 session_expired */ }
+    return { ok: false, code: 'session_expired', error: guard.reason };
+  }
   steps.push({ goto: PARTNER_URL });
 
   const tab = await helpers.clickByText(page, ['예약'], { exact: true });
@@ -289,8 +404,8 @@ async function fillStockDialog(page, { dates, stock }) {
   return { ok: true, steps };
 }
 
-async function verify(page, { dates, rules, month, login: creds }) {
-  const after = await readPublic(page, { month, login: creds });
+async function verify(page, { dates, rules, month, login: creds, api } = {}) {
+  const after = await readPublic(page, { month, login: creds, api });
   if (!after.ok) return { after, verify: [], unknown: true, why: after.error };
   const verify = [];
   for (const date of dates) {
@@ -310,7 +425,7 @@ async function verify(page, { dates, rules, month, login: creds }) {
   return { after, verify, unknown: false };
 }
 
-async function apply(page, { dates, rules, allowWrite, month, login: creds } = {}) {
+async function apply(page, { dates, rules, allowWrite, month, login: creds, api } = {}) {
   if (!allowWrite) return { ok: false, code: 'not_allowed', error: '쓰기 허용(--allow-live)이 없어 실행하지 않았습니다.' };
   const types = Object.keys(rules || {});
   if (types.length === 0) return { ok: false, code: 'no_rules', error: '바꿀 항목이 없습니다.' };
@@ -323,14 +438,46 @@ async function apply(page, { dates, rules, allowWrite, month, login: creds } = {
   const primary = Object.keys(rules).find((t) => rules[t].allotment != null || rules[t].price != null) || 'deluxe';
   const rule = rules[primary] || {};
   const stock = rule.open === false ? 0 : (rule.allotment != null ? rule.allotment : 1);
+  const apiConfig = internalApi.resolveApiConfig('naver', { api });
+  await internalApi.ensureCapture(page);
 
   await page.goto(PARTNER_URL, { settleMs: 2500 });
+
+  // 내부 API 쓰기 템플릿이 설정되어 있으면 클릭 없이 먼저 시도한다(성공도 재조회로 확인).
+  if (apiConfig && apiConfig.update && apiConfig.update.url) {
+    const guard = await isLoggedIn(page);
+    if (guard.ok) {
+      const apiWrite = await applyViaApi(page, { dates, rule, stock, apiConfig, month: monthOf });
+      if (apiWrite.ok) {
+        const v = await verify(page, { dates, rules, month: monthOf, login: creds, api });
+        const allOk = v.verify.length > 0 && v.verify.every((x) => x.ok);
+        return {
+          ok: true, applied: allOk,
+          evidence: {
+            live: v.after && v.after.ok ? { month: monthOf, days: v.after.days, url: v.after.url, source: v.after.source || 'public-page' } : null,
+            verification: v.verify,
+            steps: { ...apiWrite.steps, stock, dates, appliedType: primary, rules },
+            note: allOk
+              ? '내부 API로 반영했고 공개 예약 화면 재조회에서 확인되었습니다.'
+              : (v.unknown
+                ? `내부 API로 반영했지만 공개 예약 달력을 다시 읽지 못해 확인하지 못했습니다 — ${v.why || ''} 네이버 예약 화면에서 눈으로 확인해 주세요.`
+                : '내부 API로 반영했지만 공개 예약 화면에서 확인되지 않았습니다(반영 지연일 수 있음 — 1~2분 뒤 다시 조회).'),
+          },
+        };
+      }
+      if (internalApi.isBlockingCode(apiWrite.code)) {
+        return { ok: false, code: apiWrite.code, error: apiWrite.error || '네이버 내부 API 적용에 실패했습니다.', partial: { steps: apiWrite.steps || null } };
+      }
+      // endpoint_missing·api_error → 아래 DOM 경로로 폴백
+    }
+  }
+
   const opened = await openStockDialog(page);
   if (!opened.ok) return { ok: false, code: opened.code, error: opened.error, partial: { steps: opened.steps || null, hint: opened.hint || null } };
   const filled = await fillStockDialog(page, { dates, stock });
   if (!filled.ok) return { ok: false, code: filled.code, error: filled.error, partial: { steps: { ...opened.steps, ...filled.steps } } };
 
-  const v = await verify(page, { dates, rules, month: monthOf, login: creds });
+  const v = await verify(page, { dates, rules, month: monthOf, login: creds, api });
   const allOk = v.verify.length > 0 && v.verify.every((x) => x.ok);
   return {
     ok: true,

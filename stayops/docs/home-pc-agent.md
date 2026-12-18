@@ -189,3 +189,59 @@ cd stayops && TZ=Asia/Seoul npm test
 - **잘못된 토큰 거부**: 401 로 끊고, 맞는 토큰만 붙는지(헤더·쿼리·서브프로토콜 네 가지 길)
 - **끊김 후 지수 백오프 재연결**: 서버가 죽어 있는 동안 `1s → 2s → 4s` 로 다시 시도하고, 서버가 뜨면 스스로 붙는지
 - **허용 목록**: `/etc/passwd` 같은 경로를 에이전트가 거절하는지
+
+---
+
+## 6. 프런트 PC 24시간 상시 운영 (Windows · DESKTOP-17U3QDS)
+
+프런트 PC(Windows)에서 에이전트를 항상 켜 두면, 서버·실행기가 그 PC의 진짜 크롬(집 회선·실제 프로필)으로
+아고다·네이버를 읽고 씁니다. 파일 3개만 받아 `.env` 를 쓰면 되고, `npm install` 은 없습니다.
+
+### 6-1. 한 줄 설치 (일반 PowerShell, 관리자 아님)
+
+Node.js 22 LTS 가 설치돼 있어야 합니다(`node -v`). 아래 **한 줄**을 그대로 붙여넣고 `<토큰>` 만
+서버의 `STAYOPS_HOME_AGENT_TOKEN` 값으로 바꿉니다.
+
+```powershell
+$d="$env:USERPROFILE\stayops-agent"; New-Item -ItemType Directory -Force $d | Out-Null; $base='https://raw.githubusercontent.com/TAEKYEONG0425/Taekyeong_Homehub/main/stayops/agent'; 'home-pc-agent.mjs','start-stayops-agent.bat','.env.example' | ForEach-Object { Invoke-WebRequest "$base/$_" -OutFile "$d\$_" -UseBasicParsing }; Set-Content "$d\.env" "STAYOPS_SERVER_WS_URL=wss://stayops.193-123-164-212.sslip.io/api/home-agent/ws`nSTAYOPS_HOME_AGENT_TOKEN=<토큰>" -Encoding ASCII; Write-Host "설치 완료: $d"
+```
+
+### 6-2. 한 줄 실행
+
+```powershell
+node "$env:USERPROFILE\stayops-agent\home-pc-agent.mjs"
+```
+
+또는 `%USERPROFILE%\stayops-agent\start-stayops-agent.bat` 더블클릭. 창을 닫으면 연결만 끊기고
+크롬(로그인 세션)은 그대로 남습니다. 처음 한 번, 그 창에서 열린 크롬으로
+`portal.agoda.com` · `partner.booking.naver.com` 에 직접 로그인해 두면 세션이 그 프로필에 유지됩니다.
+
+### 6-3. 로그온 때 자동 시작 (관리자 PowerShell 한 줄)
+
+```powershell
+$d="$env:USERPROFILE\stayops-agent"; $a=New-ScheduledTaskAction -Execute 'node.exe' -Argument "`"$d\home-pc-agent.mjs`"" -WorkingDirectory $d; $t=New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; Register-ScheduledTask -TaskName 'StayOpsHomeAgent' -Action $a -Trigger $t -Force
+```
+
+- 끄려면: `Unregister-ScheduledTask -TaskName 'StayOpsHomeAgent' -Confirm:$false`
+- 콘솔 없이 돌리려면 같은 작업에 `-WindowStyle Hidden` 래퍼(`wscript`/`mshta`)를 쓰거나, 에이전트를
+  서비스처럼 쓰지 않고 이 작업으로만 띄워 두세요(에이전트는 끊기면 스스로 1s→2s→…→60s 백오프로 다시 붙습니다).
+
+### 6-4. 24시간 상시 운영을 위한 Windows 설정
+
+```powershell
+# 절전·최대 절전 끄기(모니터만 10분 뒤 꺼짐) — 프런트 PC가 잠들면 터널이 끊깁니다
+powercfg /change standby-timeout-ac 0; powercfg /change hibernate-timeout-ac 0; powercfg /change monitor-timeout-ac 10
+```
+
+- 네트워크가 끊겼다 돌아오면 에이전트가 자동으로 다시 붙습니다(최대 60초 간격 재시도).
+- 서버 마지막 연결 시각 → `GET /api/home-agent/status` (`lastSeenAt`, `agent.hostname`).
+
+### 6-5. 서버에서 확인
+
+```bash
+curl -s localhost:3000/api/home-agent/status
+# → {"ok":true,"connected":true,"agent":{"hostname":"DESKTOP-17U3QDS","platform":"win32 …","chromePort":9222}}
+curl -s -H "x-stayops-bridge: $(cat /workspace/.secrets/stayops-bridge-token 2>/dev/null)" localhost:3000/api/channels/keepalive
+# → 세션 유지 40분 주기·채널별 health·transport("home-agent" 이면 집 PC 크롬으로 돌고 있다는 뜻)
+```
+

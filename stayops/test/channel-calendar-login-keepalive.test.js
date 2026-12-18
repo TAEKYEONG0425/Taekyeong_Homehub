@@ -350,9 +350,10 @@ test('자동 세션 유지 설정: 임시 STATE_FILE(테스트)에서는 타이�
   assert.equal(keepalive.keepAliveEnabled({ STATE_FILE: tmpState, STAYOPS_KEEPALIVE: '1' }), true);
   assert.equal(keepalive.keepAliveEnabled({}), true);
   assert.equal(keepalive.keepAliveEnabled({ STAYOPS_KEEPALIVE: '0' }), false);
-  assert.equal(keepalive.intervalMs({}), 90 * 60 * 1000);
+  assert.equal(keepalive.intervalMs({}), 40 * 60 * 1000, '기본 주기 40분(30~45분 대역)');
+  assert.equal(keepalive.freshMs({}), Math.round(40 * 60 * 1000 * (2 / 3)));
   assert.equal(keepalive.intervalMs({ STAYOPS_KEEPALIVE_MS: '300000' }), 300000);
-  assert.equal(keepalive.intervalMs({ STAYOPS_KEEPALIVE_MS: '10' }), 90 * 60 * 1000, '너무 짧은 값은 무시');
+  assert.equal(keepalive.intervalMs({ STAYOPS_KEEPALIVE_MS: '10' }), 40 * 60 * 1000, '너무 짧은 값은 무시');
 });
 
 test('화면 연결: 카드마다 [다시 로그인/새로고침] 버튼과 상태 문구를 그린다(캐시 버스트 포함)', () => {
@@ -475,4 +476,17 @@ test('자동 세션 유지 API: 정상 세션 채널만 sync 를 넣고, 차단 
   assert.equal(decisions.kkulstay.reason, 'no_session', '세션을 모르는 채널은 깨우지 않는다');
   assert.ok(r.body.jobs.every((j) => j.action === 'sync'), '가벼운 현황 읽기만 넣는다');
   assert.ok(r.body.jobs.every((j) => j.channel !== 'nol' && j.channel !== 'agoda'));
+  // 채널별 건강 상태가 함께 온다(2026-12-19): state·reason·code 가 채널마다 붙는다.
+  assert.ok(r.body.health && Array.isArray(r.body.health.channels), 'health.channels');
+  assert.equal(r.body.health.cadenceMinutes, 40);
+  const healthBy = Object.fromEntries(r.body.health.channels.map((x) => [x.channel, x]));
+  assert.equal(healthBy.nol.state, 'blocked');
+  assert.equal(healthBy.agoda.state, 'blocked');
+  assert.equal(healthBy.kkulstay.state, 'no_session');
+  assert.equal(healthBy.yeogi.state, 'due');
+  // 마지막 건강 상태는 GET 으로도 읽힌다.
+  const info = await bridgeGet('/api/channels/keepalive');
+  assert.equal(info.status, 200);
+  assert.equal(info.body.health.cadenceMinutes, 40);
+  assert.ok(info.body.health.transport === 'home-agent' || info.body.health.transport === 'local-executor');
 });

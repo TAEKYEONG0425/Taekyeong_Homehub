@@ -567,7 +567,43 @@ claim·complete·heartbeat·queue 는 모두 **401**로 거절한다(실수로 �
   서버 `lib/home-agent/*`). 집 PC 는 들어오는 포트를 새로 열지 않고, 서버는 `/json/version`·`/json/list` 읽기와
   `/devtools/...` 탭 중계만 시킬 수 있다. 토큰(`STAYOPS_HOME_AGENT_TOKEN`)이 없으면 터널을 열지 않는다.
   실행기는 `STAYOPS_HOME_AGENT_ENABLED=1|require` 로 집 PC 크롬을 고르고, 화면은 `집 PC 연결됨/끊김` 배지를
-  SSE 로 바로 반영한다. 자세한 설치·Caddy Basic Auth 예외: [`docs/home-pc-agent.md`](docs/home-pc-agent.md).
+  SSE 로 바로 반영한다. 자세한 설치·Caddy Basic Auth 예외·프런트 PC 24시간 한 줄 설치: [`docs/home-pc-agent.md`](docs/home-pc-agent.md).
+
+### 아고다·네이버 내부 API 우선('자체 CMS 방식', 2026-12-19)
+
+아고다(`lib/channels/executor/sites/agoda.js`)·네이버(`lib/channels/executor/sites/naver.js`)는 이제
+**화면 클릭보다 먼저** 로그인된 크롬 안에서 내부 JSON API 를 쓴다(`lib/channels/executor/internal-api.js`).
+
+1. **응답 캡처(설정 없이 바로 동작)** — 실행기가 페이지를 열 때 `fetch`/`XMLHttpRequest` 가 받은 JSON 응답을
+   `window.__stayopsApi.log` 에 남긴다(`Page.addScriptToEvaluateOnNewDocument` 로 새 문서에도 심음 — 요청 30건·본문
+   120KB 상한). 달력이 스스로 불러온 JSON 에서 날짜별 판매상태·잔여·요금·판매수를 찾아 `days` 로 옮긴다
+   (`source:'internal-api'`). 찾지 못하면 지금까지의 DOM 스크래핑으로 폴백한다(`source:'executor'`/`'public-page'`).
+2. **직접 엔드포인트(선택)** — 템플릿을 넣으면 페이지 안 `fetch(credentials:'include')` 로 직접 부른다.
+   - 파일: `data/channels/agoda-api.json` · `data/channels/naver-api.json` (GitHub 미포함)
+   - 또는 환경변수 `STAYOPS_AGODA_API` · `STAYOPS_NAVER_API` (같은 JSON 문자열)
+
+   ```json
+   {
+     "read":   { "url": "https://portal.agoda.com/.../calendar?month={{month}}", "method": "GET" },
+     "update": {
+       "url": "https://portal.agoda.com/.../availability", "method": "PUT", "batch": true,
+       "body": { "dates": "{{dates}}", "status": "{{closed}}", "allotment": "{{allotment}}", "rate": "{{price}}" }
+     }
+   }
+   ```
+
+   자리표시자: `{{date}}`(첫 날짜) `{{dates}}`(배열) `{{from}}` `{{to}}` `{{month}}` `{{open}}` `{{closed}}`
+   `{{allotment}}`/`{{remaining}}` `{{price}}` `{{stock}}`(네이버=마감이면 0) `{{propertyId}}`(아고다 84905909)
+   `{{bizes}}`/`{{itemId}}`(네이버 878582·4979160). `update` 에 `"batch": true` 면 날짜를 한 번에 보내고,
+   없으면 날짜마다 한 번씩 보낸다. 쓰기 뒤에는 반드시 다시 읽어 확인하고 그때만 `applied: true` 다.
+
+- 응답 분류: `401`·로그인 리다이렉트 → `session_expired`, 캡차 문구 → `captcha_required`,
+  보안 확인 → `bot_challenge`, 404/405 → `endpoint_missing`(→ DOM 폴백), 5xx/무응답 → `api_unavailable`.
+- 세션 유지(`lib/channels/keepalive.js`): 기본 주기 **40분**(`STAYOPS_KEEPALIVE_MS` 로 변경, 30~45분 권장).
+  close/open·bulk-apply 같은 **쓰기 작업이 대기 중이면 비켜 주고**(`write_queued`), 같은 주기 안의 최근 실패는
+  건너뛴다(`recent_error`). 인증·보안 차단 채널은 절대 자동 재시도하지 않는다.
+  상태·채널별 건강은 `POST /api/channels/keepalive` 응답의 `health` 와 `GET /api/channels/keepalive` 로 본다
+  (`state`: `due|fresh|blocked|session_expired|no_session|pending|write_queued|error`, `transport`: `home-agent|local-executor`).
 
 ### 브리지 실행 순서(금콩)
 

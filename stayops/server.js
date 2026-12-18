@@ -699,12 +699,15 @@ function unassignedLive(today) {
 // ---- 자동 세션 유지(keep-alive) ---------------------------------------------
 // 2026-12-12 태경 님 #7: 파트너센터 세션이 몇 시간 쓰지 않으면 만료된다. 정상 세션인 채널만
 // 주기적으로 가벼운 sync(현황 읽기)를 넣어 세션을 따뜻하게 유지한다.
+// 2026-12-19: 기본 주기 40분(30~45분 대역) · 쓰기 작업 대기 중이면 비켜 줌(write_queued) ·
+//            채널별 건강 상태(health)를 POST/GET /api/channels/keepalive 로 내려준다.
 //  · 이미 정상(hasSession:true 또는 status 'live')인 채널만 대상 — 모르는 채널을 깨우려 로그인하지 않는다.
 //  · 인증·보안 차단(bad_credentials·bot_challenge·otp_required·captcha_required·account_locked 등)은
 //    **절대 제외** — 비밀번호를 반복해 넣어 계정을 잠그는 일을 막는다(lib/channels/keepalive.js).
 //  · 이미 대기 중인 작업이 있으면 건너뛰고, 최근에 읽은 채널도 건너뛴다.
-const channelKeepAliveInfo = { enabled: false, intervalMs: channelKeepAlive.intervalMs(process.env), lastRunAt: null, lastRun: null, created: 0, lastSkipped: [] };
+const channelKeepAliveInfo = { enabled: false, intervalMs: channelKeepAlive.intervalMs(process.env), freshMs: channelKeepAlive.freshMs(process.env), lastRunAt: null, lastRun: null, created: 0, lastSkipped: [], health: null, homeAgentConnected: null };
 let channelKeepAliveTimer = null;
+const KEEPALIVE_PENDING_STATUSES = ['pending_bridge', 'claimed', 'running', 'needs_approval'];
 function runChannelKeepAlive({ now = Date.now(), reason = 'timer', dryRun = false } = {}) {
   const date = businessToday();
   const fresh = channelKeepAlive.freshMs(process.env);
@@ -716,9 +719,13 @@ function runChannelKeepAlive({ now = Date.now(), reason = 'timer', dryRun = fals
     const view = channelLive.channelView(state, c.id, { date, now });
     const sess = liveSession(state, c.id, now);
     const st = queue.channelStatus(state, c.id, { today: date });
+    // 쓰기(close/open·bulk-apply)가 대기 중이면 유지 작업은 비켜 준다(쓰기를 막지 않는다).
+    const pendingWriteJobs = (state.channelJobs || []).filter((j) => j.channel === c.id && j.action !== 'sync' && KEEPALIVE_PENDING_STATUSES.includes(j.status)).length;
+    // keepalive 가 방금 넣은 sync 작업은 '대기 중'으로 치지 않는다 — 그래야 다음 주기에 또 막히지 않는다.
+    const pendingSyncJobs = (state.channelJobs || []).filter((j) => j.channel === c.id && j.action === 'sync' && j.requestedBy !== 'keepalive' && KEEPALIVE_PENDING_STATUSES.includes(j.status)).length;
     const decided = channelKeepAlive.decide({
       channel: c.id, now, entry, session: sess, status: view.status,
-      pendingJobs: st.pendingJobs,
+      pendingJobs: pendingSyncJobs, pendingWriteJobs,
       errorCode: (sess && sess.code) || channelKeepAlive.errorCodeOf(entry),
       error: view.error || (entry && entry.error) || null,
       intervalMs: interval, freshMs: fresh,
@@ -738,17 +745,21 @@ function runChannelKeepAlive({ now = Date.now(), reason = 'timer', dryRun = fals
     skipped = queued.skipped || [];
     if (created.length) persist();
   }
+  const homeAgentConnected = (() => { try { return Boolean(homeAgentHub.status().connected); } catch (_) { return null; } })();
   channelKeepAliveInfo.lastRunAt = new Date(now).toISOString();
   channelKeepAliveInfo.lastRun = reason;
   channelKeepAliveInfo.created = created.length;
-  channelKeepAliveInfo.lastSkipped = decisions.filter((x) => !x.run).map((x) => ({ channel: x.channel, reason: x.reason, code: x.code || null }));
-  return { date, reason, targets, created, skipped, decisions, dryRun };
+  channelKeepAliveInfo.lastSkipped = decisions.filter((x) => !x.run).map((x) => ({ channel: x.channel, reason: x.reason, state: x.state || x.reason, code: x.code || null }));
+  channelKeepAliveInfo.homeAgentConnected = homeAgentConnected;
+  channelKeepAliveInfo.health = channelKeepAlive.healthOf(decisions, { now, intervalMs: interval, freshMs: fresh, homeAgentConnected });
+  return { date, reason, targets, created, skipped, decisions, dryRun, health: channelKeepAliveInfo.health };
 }
 // 자동 타이머 — 운영(기본 state.json)에서는 켜지고, 테스트처럼 임시 STATE_FILE 이면 꺼진다.
-// STAYOPS_KEEPALIVE=1 강제 / =0 정지, 주기는 STAYOPS_KEEPALIVE_MS(기본 90분).
+// STAYOPS_KEEPALIVE=1 강제 / =0 정지, 주기는 STAYOPS_KEEPALIVE_MS(기본 40분).
 function startChannelKeepAlive() {
   channelKeepAliveInfo.enabled = channelKeepAlive.keepAliveEnabled(process.env);
   channelKeepAliveInfo.intervalMs = channelKeepAlive.intervalMs(process.env);
+  channelKeepAliveInfo.freshMs = channelKeepAlive.freshMs(process.env);
   if (!channelKeepAliveInfo.enabled) {
     console.log('[keepalive] 자동 세션 유지 꺼짐(테스트/설정)');
     return null;
@@ -2699,9 +2710,20 @@ const server = http.createServer(async (req, res) => {
       const dryRun = body.dryRun === true;
       const r = runChannelKeepAlive({ reason: body.reason || 'manual', dryRun });
       return send(res, 200, {
-        ok: true, enabled: channelKeepAliveInfo.enabled, intervalMs: channelKeepAliveInfo.intervalMs,
-        date: r.date, targets: r.targets, jobs: r.created, skipped: r.skipped, decisions: r.decisions, dryRun,
+        ok: true, enabled: channelKeepAliveInfo.enabled, intervalMs: channelKeepAliveInfo.intervalMs, freshMs: channelKeepAliveInfo.freshMs,
+        date: r.date, targets: r.targets, jobs: r.created, skipped: r.skipped, decisions: r.decisions, health: r.health, dryRun,
         note: '정상 세션이 확인된 채널만 가벼운 현황 읽기를 넣습니다. 인증·보안 차단 채널은 제외합니다.',
+      });
+    }
+    // 자동 세션 유지 상태·채널별 건강(health) — 마지막 실행 결과와 주기.
+    if (p === '/api/channels/keepalive' && req.method === 'GET') {
+      if (!bridgeAuthed()) return needBridge();
+      return send(res, 200, {
+        ok: true,
+        enabled: channelKeepAliveInfo.enabled, intervalMs: channelKeepAliveInfo.intervalMs, freshMs: channelKeepAliveInfo.freshMs,
+        lastRunAt: channelKeepAliveInfo.lastRunAt, lastRun: channelKeepAliveInfo.lastRun, created: channelKeepAliveInfo.created,
+        lastSkipped: channelKeepAliveInfo.lastSkipped, health: channelKeepAliveInfo.health,
+        note: '정상 세션이 확인된 채널만 40분 안팎 주기로 가벼운 현황 읽기를 넣어 세션을 유지합니다.',
       });
     }
     // 채널별 로그인 세션 상태(화면 안내용).
