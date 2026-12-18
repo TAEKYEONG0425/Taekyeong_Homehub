@@ -15,6 +15,20 @@
 //
 // 2026-12-12: 열기·닫기(숙박/대실) 실행을 켰다. 객실 수·금액 입력 창은 구조가 아직 확정되지
 //   않아 'beta' 로 두고, 창을 못 찾으면 needs_check 로 멈춘다(현장에서 한 번 보고 셀렉터 보정).
+//
+// 2026-12-18 실서버 확인(자체 CMS 수준 안정화):
+//   · sync 는 달력 글자로 잘 읽는데 `close-today`(apply)만 "날짜 칸을 찾지 못했습니다"로 실패했다.
+//     원인: 달력 칸은 `div.col.cell` 이고 칸 안에 '판매' 글자가 들어 있는 작은 div 들이 또 있어,
+//     helpers.selectDays 의 '가장 안쪽 덩어리' 고르기가 날짜 숫자가 없는 조각만 남겨 버렸다.
+//     → selectDates 를 이 사이트 전용으로 바꿨다: `div.col.cell` 의 `span.number`(날짜)로 칸을 찾고
+//       선택 표시(배경 rgb(255,238,238))가 없을 때만 `span.number` 를 눌러 고른다(두 번 눌러 풀리지 않게).
+//   · 내부 JSON API(참고 — 앱이 부르는 주소, 2026-12-18 확인):
+//       GET https://partnergw.prod.coolstay.co.kr/coolstay/ownerweb/motels/rooms/sales
+//           ?motel_key=<매장키>&search_type=ST1602&search_extra=YYYYMMDD&item_type=010102(숙박)|010101(대실)
+//       응답 result.daily_room_sales[].room_sales[] → { room_name, item_type, sale_yn(Y/N), total_amount(잔여),
+//         sales_amount(판매), discount_price/standard_price(판매가), stay_time, start_time, end_time }
+//       하루 단위 조회이고 헤더 `app-token`(앱 메모리 토큰)이 필요해 토큰을 꺼내 쓰지 않는다 —
+//       한 달 전체는 이 화면 달력(DOM)을 그대로 읽는 편이 안전하고 정확하다.
 'use strict';
 const parsers = require('../parsers');
 const helpers = require('./helpers');
@@ -23,6 +37,38 @@ const BASE = 'https://pms.coolstay.co.kr';
 const URL_CALENDAR = `${BASE}/motel-biz-pc/calendar`;
 const URL_DASHBOARD = `${BASE}/motel-biz-pc/dashboard`;
 const CAPABILITIES = { read: 'beta', open: true, close: true, price: 'beta', allotment: 'beta', dayuse: true, multiDate: true };
+// 내부 API(참고·테스트용) — 매장키는 응답(auth/refresh)에서 확인한 대구 대봉 해밀스테이.key
+const MOTEL_KEY = 'P_KCST_20230502094811_cflQUh';
+const API_SALES = 'https://partnergw.prod.coolstay.co.kr/coolstay/ownerweb/motels/rooms/sales';
+const ITEM_TYPE = { stay: '010102', dayuse: '010101' };
+
+// 내부 API 응답(하루치) → StayOps 상품 목록. (지금 읽기는 달력 DOM 을 쓰지만, API 구조를 테스트·확장용으로 둔다)
+function parseKkulstaySalesApi(json, { tab = 'stay' } = {}) {
+  const days = {};
+  for (const day of (json && json.result && json.result.daily_room_sales) || []) {
+    const dateRaw = String(day.date || '');
+    if (!/^\d{8}$/.test(dateRaw)) continue;
+    const date = `${dateRaw.slice(0, 4)}-${dateRaw.slice(4, 6)}-${dateRaw.slice(6, 8)}`;
+    const products = [];
+    for (const r of day.room_sales || []) {
+      const open = r.sale_yn === 'Y';
+      const remaining = Number.isFinite(Number(r.total_amount)) ? Number(r.total_amount) : null;
+      const sold = Number.isFinite(Number(r.sales_amount)) ? Number(r.sales_amount) : null;
+      const price = Number.isFinite(Number(r.discount_price)) && Number(r.discount_price) > 0 ? Number(r.discount_price) : Number(r.standard_price) || null;
+      let type;
+      if (tab === 'dayuse' || r.item_type === ITEM_TYPE.dayuse) type = 'dayuse';
+      else if (/미니/.test(r.room_name || '')) type = 'mini';
+      else type = 'deluxe';
+      products.push({
+        name: String(r.room_name || '객실').trim(), type,
+        state: open ? (remaining === 0 ? '매진' : '판매') : '마감',
+        open: open ? true : false, price, remaining, sold,
+      });
+    }
+    if (products.length) days[date] = { products };
+  }
+  return days;
+}
 
 const TYPE_LABEL = { deluxe: '디럭스', mini: '미니룸', dayuse: '대실' };
 const TYPE_ALIASES = {
@@ -193,10 +239,47 @@ async function readMonth(page, { month } = {}) {
   return out;
 }
 
+// 날짜 칸 고르기 — 2026-12-18 수정: div.col.cell 의 span.number(날짜)로 찾는다.
+//  · 이미 선택된 칸(배경 rgb(255,238,238))은 다시 누르지 않는다 — 두 번 누르면 선택이 풀린다.
+//  · 못 찾으면 예전 공통 도우미(helpers.selectDays)로 물러난다.
 async function selectDates(page, dates, month) {
   for (const d of dates) {
-    if (!String(d).startsWith(month)) return { ok: false, hits: [], reason: `${d}는 ${month} 달력이 아닙니다(한 달 단위로만 선택).` };
+    if (!String(d).startsWith(month)) return { ok: false, hits: [], via: 'none', reason: `${d}는 ${month} 달력이 아닙니다(한 달 단위로만 선택).` };
   }
+  const numbers = dates.map((d) => Number(String(d).slice(8, 10)));
+  let hits = [];
+  try {
+    hits = await page.eval(`(() => {
+      const want = ${JSON.stringify(numbers)};
+      const norm = (s) => String(s == null ? '' : s).replace(/[ \\t\\n\\u00a0]+/g, ' ').trim();
+      const vis = (el) => __s.isVisible(el);
+      const cells = [...document.querySelectorAll('div.col.cell')].filter(vis);
+      const fallbackCells = () => [...document.querySelectorAll('div')].filter((el) => {
+        if (!vis(el)) return false;
+        const ls = String(el.innerText || '').split(/[\\r\\n]+/).map(norm).filter(Boolean);
+        return ls.length > 2 && ls.length < 40 && /^\d{1,2}$/.test(ls[0]) && /디럭스|미니룸|대실|STAY|객실/.test(ls.join(' '));
+      }).sort((a, b) => String(a.innerText).length - String(b.innerText).length);
+      const hit = [];
+      for (const dd of want) {
+        let cell = cells.find((c) => {
+          const n = norm(((c.querySelector('span.number') || {}).innerText) || '');
+          return Number(n) === dd;
+        });
+        if (!cell) cell = fallbackCells().find((c) => Number(String(c.innerText || '').split(/[\\r\\n]+/).map(norm).filter(Boolean)[0]) === dd);
+        if (!cell) continue;
+        if (cell.closest && cell.closest('[role="dialog"], .modal, [class*="Modal"]')) continue;
+        const bg = String(getComputedStyle(cell).backgroundColor || '').replace(/\\s+/g, '');
+        const selected = bg === 'rgb(255,238,238)' || cell.getAttribute('aria-checked') === 'true';
+        if (!selected) {
+          const target = cell.querySelector('span.number') || cell;
+          __s.clickEl(target);
+        }
+        hit.push(dd);
+      }
+      return hit;
+    })()`);
+  } catch (_) { hits = []; }
+  if (Array.isArray(hits) && hits.length) return { ok: true, hits, via: 'cell' };
   let sel = await helpers.selectDays(page, dates, month, { requireText: '잔여|판매|마감' });
   let via = sel.via;
   if (!sel.ok) {
@@ -421,5 +504,7 @@ module.exports = {
   dashboardUrl: URL_DASHBOARD,
   loginUrl: `${BASE}/motel-biz-pc/login`,
   capabilities: CAPABILITIES,
-  isLoggedIn, login, readMonth, apply,
+  isLoggedIn, login, readMonth, apply, selectDates,
+  // 내부 API(참고) — 구조 확인·단위 테스트용
+  MOTEL_KEY, API_SALES, ITEM_TYPE, parseKkulstaySalesApi,
 };
