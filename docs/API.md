@@ -1098,7 +1098,8 @@ https://trigger.macrodroid.com/<deviceId>/<identifier>?value=...
 | --- | --- | --- |
 | `PORT` / `HOST` | `8787` / `0.0.0.0` | 서버 주소 |
 | `HOMEHUB_DATA_DIR` | `data` | 상태·캐시 파일 폴더 |
-| `HA_URL` / `HA_TOKEN` | – | 있으면 Home Assistant REST 실제 호출, 없으면 시뮬레이션 |
+| `HA_BASE_URL` / `HA_TOKEN` | – | Home Assistant REST API 주소·장기 액세스 토큰(예전 `HA_URL`도 호환). 있으면 HA 기기 카드·제어·하이브리드 AI 라우팅이 켜지고, 없으면 `설정 전`으로 조용히 안내 |
+| `HA_TIMEOUT_MS` / `HA_CACHE_TTL_MS` | `4000` / `10000` | HA 요청 제한 시간·기기 목록 캐시(1초~2분) |
 | `THINQ_TOKEN` | – | LG ThinQ Connect PAT. 있으면 실제 기기 조회·제어 |
 | `THINQ_URL` | `https://api-kic.lgthinq.com` | ThinQ API 주소 |
 | `THINQ_COUNTRY` / `THINQ_CLIENT_ID` | `KR` / `taekyeong-homehub` | `x-country`·`x-client-id` 헤더 |
@@ -1399,3 +1400,55 @@ TV는 LG ThinQ Connect 공식 API 목록에 없습니다. 지금까지는 링콩
 | `none`(기본) | 조작하지 않고 이력에 이유만 남김 | – |
 
 새 플러그(Tapo·Shelly·HA switch 등)는 `lib/smartplug.mjs`의 `setPower(on)` 하나만 맞춰 붙이면 됩니다.
+
+## 21. Home Assistant 연동 — 기기 목록·제어·하이브리드 AI 라우팅
+
+`HA_BASE_URL`·`HA_TOKEN`이 있으면 Home Assistant REST API(`/api/`·`/api/states`·`/api/services/{domain}/{service}`)로 기기를 읽고 제어합니다. 설정이 없으면 `configured: false`로 아무 요청도 보내지 않고, 화면은 `설정 전` 안내만 보여 줍니다. 토큰은 응답·로그·오류 문구 어디에도 나가지 않습니다.
+
+### `GET /api/ha/health`
+
+`GET {HA_BASE_URL}/api/`에 `Authorization: Bearer <HA_TOKEN>`으로 물어 결과를 돌려줍니다(항상 HTTP 200).
+
+```json
+{ "ok": true, "configured": true, "reachable": true, "message": "API running." }
+{ "ok": false, "configured": false, "reachable": false, "message": "Home Assistant가 아직 설정되지 않았어요. (HA_BASE_URL · HA_TOKEN)" }
+{ "ok": false, "configured": true, "reachable": false, "code": "ha_unauthorized", "status": 401, "message": "Home Assistant 토큰이 올바르지 않아요. (HA_TOKEN)" }
+```
+
+### `GET /api/ha/devices`
+
+`GET {HA_BASE_URL}/api/states`에서 `light`·`switch`·`climate`·`media_player`·`fan`·`cover`·`sensor`·`binary_sensor`만 골라 카드로 정리합니다. `HA_CACHE_TTL_MS`(기본 10초) 동안 캐시하고 `?refresh=1`이면 새로 읽습니다.
+
+```json
+{
+  "ok": true, "configured": true, "reachable": true, "count": 9,
+  "devices": [{
+    "entity_id": "light.living_room", "domain": "light", "name": "거실 조명",
+    "state": "on", "attributes": { "brightness": 180, "brightness_pct": 71 },
+    "controllable": true
+  }],
+  "syncedAt": "2026-12-25T01:54:00.000Z"
+}
+```
+
+- `controllable`: `light`·`switch`·`climate`·`media_player`·`fan`·`cover`는 `true`, `sensor`·`binary_sensor`는 `false`(읽기 전용).
+- `attributes`에는 UI에 필요한 값만 담습니다(밝기, 온도·hvac_modes, 볼륨·source, percentage, current_position, 단위 등). `supported_features` 같은 원본 속성은 싣지 않습니다.
+- 설정 전·연결 실패도 HTTP 200에 `ok:false` + `message`입니다.
+
+### `POST /api/ha/control`
+
+```json
+{ "entity_id": "light.desk_lamp", "action": "turn_on", "brightness_pct": 70 }
+```
+
+- `entity_id`는 `도메인.객체` 형식의 **제어 가능한 도메인**만 받습니다(아니면 `400 invalid_entity`·`not_controllable`).
+- 허용 동작(도메인별): `light` `turn_on`/`turn_off`/`toggle`/`set_brightness`(`brightness_pct` 0~100) · `switch` `turn_on`/`turn_off`/`toggle` · `climate` `turn_on`/`turn_off`/`set_temperature`(5~40℃)/`set_hvac_mode`(`off`·`heat`·`cool`·`heat_cool`·`auto`·`dry`·`fan_only`, 한국어 별칭 허용) · `media_player` `turn_on`/`turn_off`/`toggle`/`volume_set`(`volume_level` 0~1 또는 `volume_pct` 0~100)/`volume_mute`/`media_play`·`pause`·`play_pause`·`next_track`·`previous_track`·`stop`/`select_source` · `fan` `turn_on`/`turn_off`/`toggle`/`set_percentage`(0~100) · `cover` `open_cover`/`close_cover`/`stop_cover`/`toggle`/`set_position`(0~100).
+- 검증을 통과하면 `POST {HA_BASE_URL}/api/services/{domain}/{service}`를 부르고 `{ ok, entity_id, domain, service, action, data, message }`를 돌려줍니다. 범위 밖 숫자·모르는 동작은 400, HA 오류는 502입니다.
+
+### 하이브리드 AI 라우팅
+
+HA가 **설정되어 있고 실제로 닿을 때만** 자유 질문(`/api/voice`의 `unparsed`·`/api/voice-audio`)의 AI 프롬프트에 짧은 기기 목록(`[Home Assistant 기기]` + `[홈브레인 기기]`)과 `[명령 라우팅]` 지시를 곁들입니다. AI는 `{"speech":"…","actions":[{"route":"ha","entity_id":"…","action":"…"},{"route":"homebrain","kind":"light","room":"bedroom2","action":"turn_off"}]}` 형식으로 답하고, 서버는 `validateHybridActions`로 **목록에 있는 기기·허용 동작·숫자 범위**만 통과시켜 HA는 `/api/services/…`, 홈브레인은 기존 실행기로 실행합니다. 목록 밖 기기·읽기 전용 센서·모르는 route는 `rejected`에 담고 실행하지 않습니다(응답 `hybrid:true`·`ok:false`). HA가 없거나 연결되지 않으면 이 지시와 목록을 넣지 않고 기존처럼 AI의 말만 돌려줍니다.
+
+### 화면
+
+제어판의 **Home Assistant** 섹션은 상태 배지(`설정 전` / `HA 연결됨` / `연결 끊김`), `연결 확인`(`/api/ha/health`), `새로고침`, 도메인별 기기 카드(전원·밝기·온도·모드·볼륨·음소거·커버)를 보여 줍니다. 설정 전에는 `HA_BASE_URL · HA_TOKEN 설정 시 기기 자동 표시` 안내만 나오고, 제어 실패는 카드 아래 오류 칸에 그대로 표시됩니다.

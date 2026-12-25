@@ -4,7 +4,7 @@
  * 외부 패키지 없이 Node 18+ 표준 모듈만 쓴다.
  *
  *   node server.mjs
- *   PORT=8787 HA_URL=http://homeassistant.local:8123 HA_TOKEN=... node server.mjs
+ *   PORT=8787 HA_BASE_URL=http://homeassistant.local:8123 HA_TOKEN=... node server.mjs
  */
 import http from 'node:http';
 import { loadConfig } from './lib/config.mjs';

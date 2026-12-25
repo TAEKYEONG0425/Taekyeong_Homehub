@@ -3806,3 +3806,64 @@ body.night .hb-heat + .hb-heat { border-top-color: #2a333b; }
   .hb-knob { width: 26px; height: 26px; }
   .hb-switch[aria-checked="true"] .hb-knob { transform: translateX(24px); }
 }
+
+/* Home Assistant — HA_BASE_URL·HA_TOKEN 설정 시 기기 카드를 도메인별로 묶어 보여 준다 */
+#ha-badge[data-state="connected"] { color: #2f7d6a; background: #e9f5f1; border-color: #cfe8e0; }
+#ha-badge[data-state="error"] { color: #9a3b36; background: #fbeae8; border-color: #f2cfcb; }
+#ha-badge[data-state="off"],
+#ha-badge[data-state="unknown"] { color: #7d6b57; background: #f4ede2; border-color: #e8dcc8; }
+.ha-toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; flex-wrap: wrap; }
+.ha-toolbar .thinq-refresh { min-height: 38px; padding: 0 14px; font-size: 12.5px; }
+.ha-error {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fbeae8;
+  border: 1px solid #f2cfcb;
+  color: #8a3a34;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.ha-error[hidden] { display: none; }
+.ha-grid { display: flex; flex-direction: column; gap: 14px; }
+.ha-group { display: flex; flex-direction: column; gap: 8px; }
+.ha-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ha-group-head h3 { margin: 0; font-size: 14px; font-weight: 800; letter-spacing: -.01em; color: var(--ink); }
+.ha-group-count { font-size: 11.5px; color: var(--muted); }
+.ha-group-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.ha-card { gap: 8px; padding: 13px 15px; }
+.ha-card[data-on="true"] { border-color: #cfe8e0; }
+.ha-card .thinq-titles h3 { font-size: 14px; }
+.ha-card .thinq-titles p { white-space: normal; overflow: visible; text-overflow: clip; }
+.ha-card .ha-state { font-weight: 700; color: var(--ink-2); }
+.ha-body { flex-direction: column; align-items: stretch; gap: 8px; }
+.ha-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; }
+.ha-line-label { font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.ha-temp { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ha-temp-value { font-size: 20px; font-weight: 800; letter-spacing: -.02em; color: var(--ink); }
+.ha-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.ha-chips .chip { min-height: 32px; padding: 0 11px; font-size: 12.5px; }
+.ha .thinq-hint code {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #f4ede2;
+  border: 1px solid #e8dcc8;
+  color: #6f5e4b;
+}
+body.night .ha-card[data-on="true"] { border-color: #24303a; }
+body.night .ha-error { background: #33211f; border-color: #5a3431; color: #f0c2bd; }
+body.night .ha .thinq-hint code { background: #202a33; border-color: #2c3742; color: #c8d2da; }
+
+@media (max-width: 620px) {
+  .ha-group-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 480px) {
+  .ha-grid { gap: 12px; }
+  .ha-group-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .ha-card { padding: 12px 13px; }
+  .ha-chips .chip { min-height: 36px; }
+}

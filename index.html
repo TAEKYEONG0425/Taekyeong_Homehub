@@ -536,6 +536,27 @@
               </p>
             </section>
 
+            <section class="section ha" id="ha" aria-labelledby="sec-ha-title">
+              <div class="section-head">
+                <h2 id="sec-ha-title">Home Assistant</h2>
+                <p class="section-sub" id="ha-status" role="status" aria-live="polite">Home Assistant 상태를 확인하는 중…</p>
+                <span class="thinq-badge" id="ha-badge" data-state="unknown">확인 중</span>
+              </div>
+
+              <div class="ha-toolbar">
+                <button class="thinq-refresh" type="button" id="ha-check" data-act="ha:health">연결 확인</button>
+              </div>
+              <p class="ha-error" id="ha-error" role="alert" hidden></p>
+              <div class="ha-grid" id="ha-list" role="group" aria-live="polite">
+                <p class="thinq-empty">Home Assistant 상태를 확인하는 중…</p>
+              </div>
+              <p class="thinq-hint" id="ha-note">
+                Home Assistant에 연결된 기기를 도메인별로 모아 보여 주고, 켜기·끄기·온도·밝기·볼륨을 보냅니다.
+                <code>HA_BASE_URL</code> · <code>HA_TOKEN</code> 설정 시 기기 자동 표시
+                <button class="thinq-refresh" type="button" id="ha-refresh" data-act="ha:refresh">새로고침</button>
+              </p>
+            </section>
+
             <section class="section frame-control" id="frame-control" aria-labelledby="sec-frame-title">
               <div class="section-head">
                 <h2 id="sec-frame-title">액자 사진</h2>
