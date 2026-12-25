@@ -42,6 +42,9 @@ const CONFIG = {
     thinqEnergy: '/api/thinq/energy',
     thinqEvents: '/api/thinq/events',
     homebrain: '/api/homebrain',
+    haHealth: '/api/ha/health',
+    haDevices: '/api/ha/devices',
+    haControl: '/api/ha/control',
     routines: '/api/routines',
     macrodroidConfig: '/api/macrodroid/config',
     macrodroidTest: '/api/macrodroid/test',
@@ -66,6 +69,8 @@ const CONFIG = {
   thinqPollMs: 30000,
   /** 홈브레인 조명·콘센트·난방 — 서버가 15초 캐시를 두므로 20초에 한 번이면 충분하다. */
   homebrainPollMs: 20000,
+  /** Home Assistant — 서버가 10초 캐시를 두므로 30초에 한 번만 읽는다(설정된 경우에만). */
+  haPollMs: 30000,
   /** 전력 사용량 — LG도 하루 한 번만 갱신하므로 한 시간에 한 번만 본다. */
   thinqEnergyPollMs: 3600000,
   officePollMs: 30000,
@@ -246,6 +251,15 @@ const state = {
     aptName: '', syncedAt: null, message: '',
     rooms: [], lights: [], sockets: [], heating: [],
     capabilities: { light: 0, wall_socket: 0, heating: 0, cooling: 0 },
+  },
+  /**
+   * Home Assistant — HA_BASE_URL·HA_TOKEN이 설정되면 기기 카드를 도메인별로 보여 준다.
+   * 설정 전·연결 끊김·제어 오류를 각각 구분해 상태 배지·안내·오류 칸에 보여 준다.
+   */
+  ha: {
+    configured: false, known: false, reachable: false, busy: false,
+    devices: [], count: 0, syncedAt: null, message: '', error: '',
+    health: null,
   },
   /** 시간 예약(루틴) — 서버가 들고 있는 예약 목록과 예약할 수 있는 기기 목록. */
   routines: [],
@@ -1477,6 +1491,17 @@ async function handleAction(act, el) {
     case 'hb:power': return hbPower(el);
     case 'hb:temp': return hbTemperature(el);
     case 'hb:mode': return hbMode(el);
+    case 'ha:health': return checkHAHealth();
+    case 'ha:refresh': return loadHA({ refresh: true, quiet: false });
+    case 'ha:power': return haPower(el);
+    case 'ha:temp': return haTemperature(el);
+    case 'ha:mode': return haMode(el);
+    case 'ha:brightness': return haBrightness(el);
+    case 'ha:fan': return haFanPercentage(el);
+    case 'ha:volume': return haVolume(el);
+    case 'ha:mute': return haMute(el);
+    case 'ha:media': return haMedia(el);
+    case 'ha:cover': return haCover(el);
     default: return undefined;
   }
 }
@@ -5003,6 +5028,372 @@ function hbMode(el) {
   );
 }
 
+/* ---------------------------------------------------------------- Home Assistant (HA)
+   HA_BASE_URL·HA_TOKEN이 설정된 서버에서 기기 목록을 받아 도메인별로 보여 준다.
+   설정 전·연결 끊김·제어 오류를 각각 구분해 배지·안내·오류 칸에 표시한다.
+*/
+
+const HA_DOMAIN_ORDER = ['light', 'switch', 'climate', 'media_player', 'fan', 'cover', 'sensor', 'binary_sensor'];
+const HA_DOMAIN_LABELS = {
+  light: '조명', switch: '스위치', climate: '공조', media_player: '미디어',
+  fan: '선풍기', cover: '커버', sensor: '센서', binary_sensor: '이진 센서',
+};
+const HA_DOMAIN_ICONS = { light: '💡', switch: '🔌', climate: '🌡️', media_player: '📺', fan: '🌀', cover: '🪟', sensor: '📟', binary_sensor: '📟' };
+const HA_HVAC_LABELS = { off: '꺼짐', heat: '난방', cool: '냉방', heat_cool: '자동', auto: '자동', dry: '제습', fan_only: '송풍' };
+const HA_HVAC_MODES = ['off', 'heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only'];
+
+function haDeviceById(entityId) {
+  return (state.ha.devices || []).find((item) => item && String(item.entity_id) === String(entityId)) || null;
+}
+
+function haAttrs(device) {
+  return device && device.attributes && typeof device.attributes === 'object' ? device.attributes : {};
+}
+
+function haDomainLabel(domain) {
+  return HA_DOMAIN_LABELS[domain] || String(domain || '기기');
+}
+
+function haIsOn(device) {
+  const s = String((device && device.state) || '');
+  if (!s || s === 'off' || s === 'unavailable' || s === 'unknown') return false;
+  if (device && device.domain === 'cover') return s === 'open' || s === 'opening';
+  if (device && device.domain === 'media_player') return !['standby'].includes(s);
+  if (device && (device.domain === 'sensor' || device.domain === 'binary_sensor')) return false;
+  return true;
+}
+
+function haStateLabel(device) {
+  const s = String((device && device.state) || 'unknown');
+  const a = haAttrs(device);
+  const domain = device && device.domain;
+  if (s === 'unavailable') return '연결 안 됨';
+  if (s === 'unknown') return '알 수 없음';
+  if (domain === 'climate') {
+    const mode = HA_HVAC_LABELS[s] || s;
+    const parts = [];
+    if (Number.isFinite(Number(a.current_temperature))) parts.push(`현재 ${a.current_temperature}℃`);
+    if (Number.isFinite(Number(a.temperature))) parts.push(`목표 ${a.temperature}℃`);
+    return parts.length ? `${mode} · ${parts.join(' · ')}` : mode;
+  }
+  if (domain === 'media_player') {
+    return { playing: '재생 중', paused: '일시정지', idle: '대기', off: '꺼짐', on: '켜짐', standby: '대기', buffering: '불러오는 중' }[s] || s;
+  }
+  if (domain === 'cover') {
+    const base = { open: '열림', closed: '닫힘', opening: '여는 중', closing: '닫는 중' }[s] || s;
+    return Number.isFinite(Number(a.current_position)) ? `${base} · 위치 ${a.current_position}%` : base;
+  }
+  if (domain === 'sensor') {
+    return `${s}${a.unit_of_measurement ? ` ${a.unit_of_measurement}` : ''}`;
+  }
+  if (domain === 'light') {
+    if (s === 'on' && Number.isFinite(Number(a.brightness_pct))) return `켜짐 · 밝기 ${a.brightness_pct}%`;
+  }
+  if (domain === 'fan') {
+    if (s === 'on' && Number.isFinite(Number(a.percentage))) return `켜짐 · 세기 ${a.percentage}%`;
+  }
+  if (domain === 'binary_sensor') return s === 'on' ? '감지됨' : s === 'off' ? '없음' : s;
+  return s === 'on' ? '켜짐' : s === 'off' ? '꺼짐' : s;
+}
+
+function haSwitchHtml(device) {
+  const on = haIsOn(device);
+  const label = `${device.name || device.entity_id} ${on ? '끄기' : '켜기'}`;
+  return `<button class="hb-switch" type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}" data-act="ha:power" data-entity="${esc(device.entity_id)}" data-on="${on ? 'false' : 'true'}"><span class="hb-knob" aria-hidden="true"></span></button>`;
+}
+
+/** HA 기기 카드 하나 — 도메인에 맞는 조작 버튼을 붙이고 센서는 읽기 전용으로 둔다. */
+function haCard(device) {
+  const domain = device.domain;
+  const attrs = haAttrs(device);
+  const on = haIsOn(device);
+  const entity = esc(device.entity_id);
+  const name = device.name || device.entity_id;
+  const controls = [];
+  if (device.controllable) {
+    if (domain === 'light') {
+      controls.push(`<div class="ha-line"><span class="ha-line-label">전원</span>${haSwitchHtml(device)}</div>`);
+      controls.push(`<div class="chip-row ha-chips">${[30, 60, 100].map((value) => `<button class="chip thinq-chip" type="button" data-act="ha:brightness" data-entity="${entity}" data-value="${value}">${value}%</button>`).join('')}</div>`);
+    } else if (domain === 'switch') {
+      controls.push(`<div class="ha-line"><span class="ha-line-label">전원</span>${haSwitchHtml(device)}</div>`);
+    } else if (domain === 'climate') {
+      const temp = Number.isFinite(Number(attrs.temperature)) ? Number(attrs.temperature) : null;
+      controls.push(`<div class="ha-temp">
+        <button class="round-btn" type="button" data-act="ha:temp" data-entity="${entity}" data-delta="-1" aria-label="${esc(name)} 온도 낮추기">−</button>
+        <span class="ha-temp-value">${temp === null ? '–' : `${temp}℃`}</span>
+        <button class="round-btn" type="button" data-act="ha:temp" data-entity="${entity}" data-delta="1" aria-label="${esc(name)} 온도 높이기">+</button>
+        ${haSwitchHtml(device)}
+      </div>`);
+      const modes = (Array.isArray(attrs.hvac_modes) ? attrs.hvac_modes : []).filter((mode) => HA_HVAC_MODES.includes(mode));
+      if (modes.length) {
+        controls.push(`<div class="chip-row ha-chips">${modes.map((mode) => `<button class="chip thinq-chip" type="button" data-act="ha:mode" data-entity="${entity}" data-mode="${esc(mode)}" aria-pressed="${String(device.state) === mode}">${esc(HA_HVAC_LABELS[mode] || mode)}</button>`).join('')}</div>`);
+      }
+    } else if (domain === 'media_player') {
+      controls.push(`<div class="ha-line"><span class="ha-line-label">전원</span>${haSwitchHtml(device)}</div>`);
+      const volume = Number.isFinite(Number(attrs.volume_level)) ? Number(attrs.volume_level) : null;
+      if (volume !== null) {
+        controls.push(`<div class="ha-temp">
+          <button class="round-btn" type="button" data-act="ha:volume" data-entity="${entity}" data-delta="-0.1" aria-label="${esc(name)} 볼륨 줄이기">−</button>
+          <span class="ha-temp-value">${Math.round(volume * 100)}%</span>
+          <button class="round-btn" type="button" data-act="ha:volume" data-entity="${entity}" data-delta="0.1" aria-label="${esc(name)} 볼륨 올리기">+</button>
+          <button class="chip thinq-chip" type="button" data-act="ha:mute" data-entity="${entity}" data-muted="${attrs.is_volume_muted ? 'true' : 'false'}" aria-pressed="${attrs.is_volume_muted ? 'true' : 'false'}">${attrs.is_volume_muted ? '음소거 해제' : '음소거'}</button>
+        </div>`);
+      }
+      controls.push(`<div class="chip-row ha-chips"><button class="chip thinq-chip" type="button" data-act="ha:media" data-entity="${entity}" data-action="media_play_pause">재생/일시정지</button></div>`);
+    } else if (domain === 'fan') {
+      controls.push(`<div class="ha-line"><span class="ha-line-label">전원</span>${haSwitchHtml(device)}</div>`);
+      controls.push(`<div class="chip-row ha-chips">${[30, 60, 100].map((value) => `<button class="chip thinq-chip" type="button" data-act="ha:fan" data-entity="${entity}" data-value="${value}">${value}%</button>`).join('')}</div>`);
+    } else if (domain === 'cover') {
+      controls.push(`<div class="chip-row ha-chips">
+        <button class="chip thinq-chip" type="button" data-act="ha:cover" data-entity="${entity}" data-action="open_cover">열기</button>
+        <button class="chip thinq-chip" type="button" data-act="ha:cover" data-entity="${entity}" data-action="stop_cover">정지</button>
+        <button class="chip thinq-chip" type="button" data-act="ha:cover" data-entity="${entity}" data-action="close_cover">닫기</button>
+      </div>`);
+    }
+  }
+  const body = controls.length
+    ? `<div class="thinq-body ha-body">${controls.join('')}</div>`
+    : '<div class="thinq-body ha-body"><span class="thinq-readonly">읽기 전용</span></div>';
+  return `
+  <article class="thinq-card ha-card" role="listitem" data-entity="${entity}" data-domain="${esc(domain)}" data-on="${on ? 'true' : 'false'}">
+    <header class="thinq-head">
+      <span class="thinq-icon" aria-hidden="true">${HA_DOMAIN_ICONS[domain] || '🏠'}</span>
+      <div class="thinq-titles">
+        <h3>${esc(name)}</h3>
+        <p><span class="ha-state">${esc(haStateLabel(device))}</span> · ${entity}</p>
+      </div>
+    </header>
+    ${body}
+  </article>`;
+}
+
+function renderHA() {
+  const list = $('#ha-list');
+  const badge = $('#ha-badge');
+  const statusEl = $('#ha-status');
+  const errEl = $('#ha-error');
+  const h = state.ha || {};
+  if (badge) {
+    badge.dataset.state = !h.known ? 'unknown' : !h.configured ? 'off' : h.reachable ? 'connected' : 'error';
+    badge.textContent = !h.known ? '확인 중' : !h.configured ? '설정 전' : h.reachable ? 'HA 연결됨' : '연결 끊김';
+  }
+  if (statusEl) {
+    const synced = h.syncedAt ? new Date(h.syncedAt) : null;
+    const syncedText = synced && !Number.isNaN(synced.getTime()) ? ` · ${clockText(synced)} 기준` : '';
+    if (!h.known) statusEl.textContent = 'Home Assistant 상태를 확인하는 중…';
+    else if (!h.configured) statusEl.textContent = '서버에 HA_BASE_URL · HA_TOKEN이 아직 설정되지 않았어요.';
+    else if (!h.reachable) statusEl.textContent = h.message || 'Home Assistant에 연결하지 못했어요.';
+    else statusEl.textContent = `${Number.isFinite(Number(h.count)) ? h.count : (h.devices || []).length}개 기기 연결됨${syncedText}`;
+  }
+  if (errEl) {
+    errEl.hidden = !h.error;
+    errEl.textContent = h.error || '';
+  }
+  if (!list) return;
+  if (!h.known) {
+    list.innerHTML = '<p class="thinq-empty">Home Assistant 상태를 확인하는 중…</p>';
+    return;
+  }
+  if (!h.configured) {
+    list.innerHTML = '<p class="thinq-empty">설정 전 — <code>HA_BASE_URL</code> · <code>HA_TOKEN</code> 설정 시 기기 자동 표시</p>';
+    return;
+  }
+  if (!h.reachable) {
+    list.innerHTML = `<p class="thinq-empty">${esc(h.message || 'Home Assistant에 연결하지 못했어요.')}</p>`;
+    return;
+  }
+  const devices = Array.isArray(h.devices) ? h.devices : [];
+  if (!devices.length) {
+    list.innerHTML = '<p class="thinq-empty">Home Assistant에 표시할 기기가 없어요.</p>';
+    return;
+  }
+  const domains = [...HA_DOMAIN_ORDER];
+  for (const device of devices) {
+    if (device && device.domain && !domains.includes(device.domain)) domains.push(device.domain);
+  }
+  list.innerHTML = domains.map((domain) => {
+    const items = devices.filter((device) => device && device.domain === domain);
+    if (!items.length) return '';
+    return `
+    <section class="ha-group" data-domain="${esc(domain)}" role="group" aria-label="${esc(haDomainLabel(domain))}">
+      <div class="ha-group-head">
+        <h3>${HA_DOMAIN_ICONS[domain] || '🏠'} ${esc(haDomainLabel(domain))}</h3>
+        <span class="ha-group-count">${items.length}개</span>
+      </div>
+      <div class="ha-group-grid">${items.map(haCard).join('')}</div>
+    </section>`;
+  }).join('');
+}
+
+/** HA 기기·상태 읽기 — 서버가 10초 캐시를 두므로 화면은 30초에 한 번만 부른다. */
+async function loadHA({ refresh = false, quiet = true } = {}) {
+  if (state.backend !== 'live') {
+    state.ha = { ...state.ha, known: true };
+    renderHA();
+    return false;
+  }
+  try {
+    const path = refresh ? `${CONFIG.endpoints.haDevices}?refresh=1` : CONFIG.endpoints.haDevices;
+    const res = await request('GET', path, null, 10000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok) throw new Error(body.message || `HTTP ${res && res.status}`);
+    const devices = Array.isArray(body.devices) ? body.devices : [];
+    state.ha = {
+      ...state.ha,
+      known: true,
+      configured: Boolean(body.configured),
+      reachable: Boolean(body.ok),
+      devices,
+      count: Number.isFinite(Number(body.count)) ? Number(body.count) : devices.length,
+      syncedAt: body.syncedAt || state.ha.syncedAt || null,
+      message: body.message || '',
+    };
+    renderHA();
+    if (refresh && !quiet) toast(body.ok ? 'Home Assistant 상태를 새로 읽었어요' : body.message || 'Home Assistant에 연결하지 못했어요', body.ok ? undefined : 'warn');
+    return Boolean(body.ok);
+  } catch (error) {
+    state.ha = { ...state.ha, known: true, reachable: false, message: 'Home Assistant 상태를 불러오지 못했어요.' };
+    renderHA();
+    if (refresh && !quiet) toast('Home Assistant 상태를 불러오지 못했어요.', 'warn');
+    return false;
+  }
+}
+
+/** '연결 확인' 버튼 — GET /api/ha/health로 실제 연결을 확인하고, 되면 기기 목록을 새로 읽는다. */
+async function checkHAHealth({ quiet = false } = {}) {
+  if (state.backend !== 'live') {
+    if (!quiet) toast('백엔드에 연결되면 Home Assistant를 확인할 수 있어요.', 'warn');
+    return false;
+  }
+  try {
+    const res = await request('GET', CONFIG.endpoints.haHealth, null, 10000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok) throw new Error(body.message || `HTTP ${res && res.status}`);
+    state.ha = {
+      ...state.ha,
+      known: true,
+      configured: Boolean(body.configured),
+      reachable: Boolean(body.reachable),
+      message: body.ok ? '' : (body.message || ''),
+      health: body,
+      error: body.ok ? '' : state.ha.error,
+    };
+    if (body.configured && body.reachable) {
+      await loadHA({ refresh: true, quiet: true });
+      if (!quiet) toast('Home Assistant 연결됨');
+      return true;
+    }
+    renderHA();
+    if (!quiet) toast(body.message || (body.configured ? 'Home Assistant에 연결하지 못했어요.' : 'Home Assistant 설정 전이에요.'), body.configured ? 'warn' : undefined);
+    return false;
+  } catch (error) {
+    state.ha = { ...state.ha, known: true, reachable: false, message: 'Home Assistant 연결을 확인하지 못했어요.' };
+    renderHA();
+    if (!quiet) toast('Home Assistant 연결을 확인하지 못했어요.', 'warn');
+    return false;
+  }
+}
+
+/** HA 제어 — POST /api/ha/control로 보내고 성공하면 카드를 다시 읽는다. 실패는 #ha-error에 남긴다. */
+async function haControl(entityId, action, params = {}, label) {
+  if (state.backend !== 'live') {
+    toast('백엔드에 연결되면 Home Assistant를 제어할 수 있어요.', 'warn');
+    return false;
+  }
+  if (state.ha.busy) return false;
+  const device = haDeviceById(entityId);
+  const name = (device && device.name) || entityId;
+  state.ha = { ...state.ha, busy: true, error: '' };
+  renderHA();
+  try {
+    const res = await request('POST', CONFIG.endpoints.haControl, { entity_id: entityId, action, ...params }, 10000);
+    const body = (res && res.data) || {};
+    if (!res || !res.ok || body.ok === false) throw new Error(body.message || `HTTP ${res && res.status}`);
+    state.ha = { ...state.ha, busy: false, error: '' };
+    toast(body.message || `${label || name} 완료`);
+    setBubble('done', String(body.message || `${label || name} 완료`), 4200);
+    await loadHA({ refresh: true, quiet: true });
+    return true;
+  } catch (error) {
+    const message = (error && error.message) ? error.message : `${label || name} 제어에 실패했어요.`;
+    state.ha = { ...state.ha, busy: false, error: message };
+    renderHA();
+    toast(message, 'warn');
+    return false;
+  }
+}
+
+function haPower(el) {
+  const entity = el.dataset.entity;
+  const nextOn = el.dataset.on === 'true';
+  const device = haDeviceById(entity);
+  return haControl(entity, nextOn ? 'turn_on' : 'turn_off', {}, `${(device && device.name) || entity} ${nextOn ? '켜기' : '끄기'}`);
+}
+
+function haTemperature(el) {
+  const entity = el.dataset.entity;
+  const delta = Number(el.dataset.delta) || 0;
+  const device = haDeviceById(entity);
+  const attrs = haAttrs(device);
+  const base = Number.isFinite(Number(attrs.temperature)) ? Number(attrs.temperature) : 22;
+  const lo = Math.max(5, Number.isFinite(Number(attrs.min_temp)) ? Number(attrs.min_temp) : 5);
+  const hi = Math.min(40, Number.isFinite(Number(attrs.max_temp)) ? Number(attrs.max_temp) : 40);
+  const next = Math.round(clamp(base + delta, lo, hi) * 10) / 10;
+  return haControl(entity, 'set_temperature', { temperature: next }, `${(device && device.name) || entity} ${next}℃`);
+}
+
+function haMode(el) {
+  const entity = el.dataset.entity;
+  const mode = el.dataset.mode;
+  const device = haDeviceById(entity);
+  return haControl(entity, 'set_hvac_mode', { hvac_mode: mode }, `${(device && device.name) || entity} ${HA_HVAC_LABELS[mode] || mode}`);
+}
+
+function haBrightness(el) {
+  const entity = el.dataset.entity;
+  const pct = Number(el.dataset.value) || 0;
+  const device = haDeviceById(entity);
+  return haControl(entity, 'set_brightness', { brightness_pct: pct }, `${(device && device.name) || entity} 밝기 ${pct}%`);
+}
+
+function haFanPercentage(el) {
+  const entity = el.dataset.entity;
+  const pct = Number(el.dataset.value) || 0;
+  const device = haDeviceById(entity);
+  return haControl(entity, 'set_percentage', { percentage: pct }, `${(device && device.name) || entity} 세기 ${pct}%`);
+}
+
+function haVolume(el) {
+  const entity = el.dataset.entity;
+  const delta = Number(el.dataset.delta) || 0;
+  const device = haDeviceById(entity);
+  const attrs = haAttrs(device);
+  const base = Number.isFinite(Number(attrs.volume_level)) ? Number(attrs.volume_level) : 0.5;
+  const next = Math.round(clamp(base + delta, 0, 1) * 100) / 100;
+  return haControl(entity, 'volume_set', { volume_level: next }, `${(device && device.name) || entity} 볼륨 ${Math.round(next * 100)}%`);
+}
+
+function haMute(el) {
+  const entity = el.dataset.entity;
+  const next = el.dataset.muted !== 'true';
+  const device = haDeviceById(entity);
+  return haControl(entity, 'volume_mute', { muted: next }, `${(device && device.name) || entity} ${next ? '음소거' : '음소거 해제'}`);
+}
+
+function haMedia(el) {
+  const entity = el.dataset.entity;
+  const action = el.dataset.action || 'media_play_pause';
+  const device = haDeviceById(entity);
+  return haControl(entity, action, {}, `${(device && device.name) || entity} 재생 제어`);
+}
+
+function haCover(el) {
+  const entity = el.dataset.entity;
+  const action = el.dataset.action || 'open_cover';
+  const device = haDeviceById(entity);
+  return haControl(entity, action, {}, `${(device && device.name) || entity} 커버 제어`);
+}
+
 /* ---------------------------------------------------------------- 시간 예약(루틴) */
 
 function routineTargetList() {
@@ -8268,6 +8659,7 @@ async function boot() {
   await loadTimetreeStatus();
   await loadThinq();
   await loadHomebrain();
+  await loadHA();
   await loadThinqEnergy({ quiet: true });
   await loadRoutines();
   await loadMacrodroid();
@@ -8301,6 +8693,10 @@ async function boot() {
   setInterval(() => {
     if (!document.hidden) loadHomebrain();
   }, CONFIG.homebrainPollMs);
+
+  setInterval(() => {
+    if (!document.hidden && state.ha.configured) loadHA();
+  }, CONFIG.haPollMs);
 
   setInterval(() => {
     if (!document.hidden) loadThinqEnergy({ quiet: true });
@@ -8376,6 +8772,11 @@ window.HomeHub = {
   homebrainControl,
   homebrainSlots,
   homebrainRoomName,
+  loadHA,
+  renderHA,
+  checkHAHealth,
+  haControl,
+  haDeviceById,
   loadThinqEnergy,
   renderThinqCountdowns,
   handleThinqEvents,
