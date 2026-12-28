@@ -1,0 +1,53 @@
+# Taekyeong_Homehub — systemd 서비스 템플릿
+#
+# scripts/deploy-oracle.sh 가 아래 자리표시자(APP_USER · APP_DIR · NODE_BIN · ENV_FILE)를
+# 실제 값으로 바꿔 /etc/systemd/system/homehub.service 로 설치합니다.
+# 직접 고치지 말고 이 템플릿을 고친 뒤 배포 스크립트를 다시 실행하세요.
+#
+[Unit]
+Description=Homehub (거실 홈허브 백엔드 · Taekyeong_Homehub)
+Documentation=https://github.com/TAEKYEONG0425/Taekyeong_Homehub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__APP_USER__
+Group=__APP_USER__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=-__ENV_FILE__
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--max-old-space-size=128
+Environment=TZ=Asia/Seoul
+ExecStart=__NODE_BIN__ server.mjs
+
+# 1GB RAM 오라클 VM — norr·dotbrowser-bridge·피클 서비스와 함께 돌도록 상한을 둔다.
+# 상한을 넘으면 커널이 이 서비스만 정리하고 Restart=always 로 다시 띄운다.
+MemoryHigh=160M
+MemoryMax=180M
+TasksMax=64
+Nice=5
+
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+KillSignal=SIGTERM
+
+# 권한 최소화 — 이 서비스는 저장소 폴더와 data/ 만 쓰면 된다.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=__APP_DIR__/data
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=homehub
+
+[Install]
+WantedBy=multi-user.target
